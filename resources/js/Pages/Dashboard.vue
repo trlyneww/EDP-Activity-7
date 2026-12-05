@@ -1,0 +1,254 @@
+<script setup>
+import { Head, router } from '@inertiajs/vue3';
+import AppLayout from '@/Layouts/AppLayout.vue';
+import Card from '@/Components/ui/Card.vue';
+import Badge from '@/Components/ui/Badge.vue';
+import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
+import {
+    ORDER_STATUS_LABELS,
+    ORDER_STATUS_BADGE_VARIANT,
+    ORDER_STATUS_DOT_CLASS,
+} from '@/lib/statusStyles';
+import {
+    TrendingUp,
+    ShoppingBag,
+    Sprout,
+    AlertTriangle,
+    Users,
+    Award,
+} from 'lucide-vue-next';
+
+const props = defineProps({
+    analytics: {
+        type: Object,
+        required: true,
+    },
+});
+
+const statusLabels = ORDER_STATUS_LABELS;
+const statusVariants = ORDER_STATUS_BADGE_VARIANT;
+
+const formatCurrency = (value) =>
+    new Intl.NumberFormat('en-PH', {
+        style: 'currency',
+        currency: 'PHP',
+    }).format(Number(value || 0));
+
+const selectStatus = (status) => {
+    router.get(
+        '/',
+        status && status !== 'delivered' ? { status } : {},
+        { preserveState: true, preserveScroll: true },
+    );
+};
+</script>
+
+<template>
+    <Head title="Dashboard" />
+
+    <AppLayout>
+        <template #header>
+            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
+                <div>
+                    <h1 class="font-display text-lg uppercase text-primary">Dashboard</h1>
+                    <p class="text-xs text-base-content/70">
+                        {{ analytics.is_realized_view ? 'Realized sales from delivered orders only' : 'Inspecting pending pipeline status (not yet realized sales)' }}
+                    </p>
+                </div>
+
+                <div class="join flex-wrap">
+                    <button
+                        v-for="row in analytics.status_breakdown"
+                        :key="row.status"
+                        type="button"
+                        :class="[
+                            'btn btn-xs sm:btn-sm join-item gap-1.5',
+                            analytics.active_status === row.status ? 'btn-primary' : 'btn-ghost bg-base-200',
+                        ]"
+                        @click="selectStatus(row.status)"
+                    >
+                        <span
+                            :class="['w-2 h-2 rounded-full inline-block', ORDER_STATUS_DOT_CLASS[row.status] ?? 'bg-slate-400']"
+                        />
+                        {{ statusLabels[row.status] ?? row.status }} ({{ row.order_count }})
+                    </button>
+                </div>
+            </div>
+        </template>
+
+        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
+            <div class="stat">
+                <div class="stat-figure text-primary">
+                    <TrendingUp class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">
+                    {{ analytics.is_realized_view ? 'Realized Net Revenue' : 'Projected Pipeline Value' }}
+                </div>
+                <div class="stat-value text-2xl text-base-content">
+                    {{ formatCurrency(analytics.kpis.net_revenue) }}
+                </div>
+                <div class="stat-desc text-base-content/65">
+                    Gross {{ formatCurrency(analytics.kpis.gross_revenue) }} · Disc {{ formatCurrency(analytics.kpis.total_discounts) }}
+                </div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-figure text-accent">
+                    <Award class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">
+                    {{ analytics.is_realized_view ? 'Realized Net Profit' : 'Projected Profit' }}
+                </div>
+                <div class="stat-value text-2xl text-primary">
+                    {{ formatCurrency(analytics.kpis.net_profit) }}
+                </div>
+                <div class="stat-desc text-base-content/65">
+                    Cost {{ formatCurrency(analytics.kpis.total_cost) }} · Comm {{ formatCurrency(analytics.kpis.total_commissions) }}
+                </div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-figure text-secondary">
+                    <ShoppingBag class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">
+                    {{ analytics.is_realized_view ? 'Delivered Orders' : 'Pipeline Orders' }}
+                </div>
+                <div class="stat-value text-2xl text-base-content">
+                    {{ analytics.kpis.total_orders }}
+                </div>
+                <div class="stat-desc text-base-content/65">
+                    {{ analytics.kpis.total_items_qty }} plants · Pending pipeline: {{ formatCurrency(analytics.kpis.pipeline_value) }} ({{ analytics.kpis.pending_orders_count }})
+                </div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-figure text-primary">
+                    <Sprout class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">Stock &amp; Customers</div>
+                <div class="stat-value text-2xl text-base-content">
+                    {{ analytics.kpis.total_stock_units }} units
+                </div>
+                <div class="stat-desc text-base-content/65">
+                    {{ analytics.kpis.total_plants }} varieties · {{ analytics.kpis.low_stock_count }} low · {{ analytics.kpis.total_customers }} customers
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card class="lg:col-span-2">
+                <template #header>
+                    <h2 class="text-sm font-semibold text-base-content">Monthly Revenue &amp; Profit Trend</h2>
+                </template>
+                <RevenueChart
+                    :data="analytics.monthly_trend"
+                    :undated-count="analytics.undated_orders_count"
+                />
+            </Card>
+
+            <Card>
+                <template #header>
+                    <h2 class="text-sm font-semibold text-base-content">Orders by Status</h2>
+                </template>
+                <div class="space-y-3">
+                    <div
+                        v-for="row in analytics.status_breakdown"
+                        :key="row.status"
+                        class="flex items-center justify-between rounded-box border border-primary/15 bg-base-200/70 px-3.5 py-2.5"
+                    >
+                        <div class="flex items-center gap-2.5">
+                            <Badge :variant="statusVariants[row.status] ?? 'default'">
+                                {{ statusLabels[row.status] ?? row.status }}
+                            </Badge>
+                            <span class="text-xs text-base-content/70">{{ row.order_count }} orders</span>
+                        </div>
+                        <span class="text-sm font-semibold text-base-content">
+                            {{ formatCurrency(row.net_revenue) }}
+                        </span>
+                    </div>
+                </div>
+            </Card>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card>
+                <template #header>
+                    <h2 class="text-sm font-semibold text-base-content">Top Selling Plants</h2>
+                </template>
+                <div class="space-y-3">
+                    <div
+                        v-for="plant in analytics.top_plants"
+                        :key="plant.id"
+                        class="flex items-center justify-between text-sm border-b border-primary/10 pb-2.5 last:border-0 last:pb-0"
+                    >
+                        <div class="min-w-0 pr-3">
+                            <div class="font-semibold text-base-content truncate">{{ plant.name }}</div>
+                            <div class="text-xs text-base-content/65">
+                                {{ plant.classification }} · {{ plant.units_sold }} sold
+                            </div>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <div class="font-semibold text-base-content">{{ formatCurrency(plant.revenue) }}</div>
+                            <div class="text-xs text-base-content/65">{{ plant.stock_quantity }} left</div>
+                        </div>
+                    </div>
+                </div>
+            </Card>
+
+            <Card>
+                <template #header>
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-sm font-semibold text-base-content">Top Personnel (Commissions)</h2>
+                        <Users class="w-4 h-4 text-base-content/50" />
+                    </div>
+                </template>
+                <div v-if="analytics.top_personnel.length === 0" class="text-sm text-base-content/65">
+                    No personnel assigned to orders yet.
+                </div>
+                <div v-else class="space-y-3">
+                    <div
+                        v-for="person in analytics.top_personnel"
+                        :key="person.id"
+                        class="flex items-center justify-between text-sm border-b border-primary/10 pb-2.5 last:border-0 last:pb-0"
+                    >
+                        <div class="min-w-0 pr-3">
+                            <div class="font-semibold text-base-content truncate">{{ person.full_name }}</div>
+                            <div class="text-xs text-base-content/65">{{ person.order_count }} assigned orders</div>
+                        </div>
+                        <div class="font-semibold text-primary shrink-0">
+                            {{ formatCurrency(person.commission_total) }}
+                        </div>
+                    </div>
+                </div>
+            </Card>
+
+            <Card>
+                <template #header>
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-sm font-semibold text-base-content">Low-Stock Alerts (≤ 5)</h2>
+                        <AlertTriangle class="w-4 h-4 text-warning" />
+                    </div>
+                </template>
+                <div v-if="analytics.low_stock_plants.length === 0" class="text-sm text-base-content/65">
+                    All plants are well stocked.
+                </div>
+                <div v-else class="space-y-2.5">
+                    <div
+                        v-for="plant in analytics.low_stock_plants"
+                        :key="plant.id"
+                        class="flex items-center justify-between text-sm border-b border-primary/10 pb-2 last:border-0 last:pb-0"
+                    >
+                        <div class="min-w-0 pr-3">
+                            <div class="font-semibold text-base-content truncate">{{ plant.name }}</div>
+                            <div class="text-xs text-base-content/65">{{ plant.classification }}</div>
+                        </div>
+                        <Badge :variant="plant.stock_quantity === 0 ? 'destructive' : 'warning'">
+                            {{ plant.stock_quantity }} left
+                        </Badge>
+                    </div>
+                </div>
+            </Card>
+        </div>
+    </AppLayout>
+</template>

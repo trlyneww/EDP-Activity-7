@@ -1,0 +1,99 @@
+@import 'tailwindcss';
+
+@font-face {
+    font-family: 'Holtwood One SC';
+    src: url('/fonts/HoltwoodOneSC-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+
+@plugin "daisyui" {
+    themes: false;
+}
+
+@custom-variant dark (&:where([data-theme=rootstock-dark], [data-theme=rootstock-dark] *));
+
+@plugin "daisyui/theme" {
+    name: "rootstock";
+    default: true;
+    prefersdark: false;
+    color-scheme: light;
+
+    --color-base-100: #fbffe4;
+    --color-base-200: #f2f7d4;
+    --color-base-300: #e1ebc0;
+    --color-base-content: #0c3b29;
+    --color-primary: #095d40;
+    --color-primary-content: #fbffe4;
+    --color-secondary: #2e7d5b;
+    --color-secondary-content: #fbffe4;
+    --color-accent: #c77d24;
+    --color-accent-content: #fbffe4;
+    --color-neutral: #07442f;
+    --color-neutral-content: #fbffe4;
+    --color-info: #0284c7;
+    --color-info-content: #f0f9ff;
+    --color-success: #15803d;
+    --color-success-content: #f0fdf4;
+    --color-warning: #d97706;
+    --color-warning-content: #fffbeb;
+    --color-error: #dc2626;
+    --color-error-content: #fef2f2;
+
+    --radius-selector: 0.5rem;
+    --radius-field: 0.5rem;
+    --radius-box: 0.75rem;
+    --size-selector: 0.25rem;
+    --size-field: 0.25rem;
+    --border: 1.5px;
+    --depth: 1;
+    --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+    name: "rootstock-dark";
+    default: false;
+    prefersdark: true;
+    color-scheme: dark;
+
+    --color-base-100: #0a241b;
+    --color-base-200: #071b14;
+    --color-base-300: #11382a;
+    --color-base-content: #f4f9dc;
+    --color-primary: #22a06b;
+    --color-primary-content: #041911;
+    --color-secondary: #48b885;
+    --color-secondary-content: #041911;
+    --color-accent: #e59a3c;
+    --color-accent-content: #1a1002;
+    --color-neutral: #0d2f23;
+    --color-neutral-content: #f4f9dc;
+    --color-info: #38bdf8;
+    --color-info-content: #082f49;
+    --color-success: #4ade80;
+    --color-success-content: #052e16;
+    --color-warning: #fbbf24;
+    --color-warning-content: #451a03;
+    --color-error: #f87171;
+    --color-error-content: #450a0a;
+
+    --radius-selector: 0.5rem;
+    --radius-field: 0.5rem;
+    --radius-box: 0.75rem;
+    --size-selector: 0.25rem;
+    --size-field: 0.25rem;
+    --border: 1.5px;
+    --depth: 1;
+    --noise: 0;
+}
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+@source '../js/**/*.vue';
+
+@theme {
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+    --font-display: 'Holtwood One SC', Georgia, serif;
+}

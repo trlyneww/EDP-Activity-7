@@ -1,18 +1,30 @@
 {
-  "name": "rootstock",
-  "version": "1.0.0",
-  "description": "RootStock - Plant Inventory Management System (SQLite)",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js",
-    "db:build": "node scripts/build_database.js"
-  },
-  "author": "Carl Justine Tuazon",
-  "license": "ISC",
-  "dependencies": {
-    "html2canvas": "^1.4.1"
-  },
-  "devDependencies": {
-    "xlsx": "^0.18.5"
-  }
+    "$schema": "https://www.schemastore.org/package.json",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "vite build",
+        "dev": "vite"
+    },
+    "devDependencies": {
+        "@tailwindcss/vite": "^4.0.0",
+        "concurrently": "^10.0.3",
+        "daisyui": "^5.8.3",
+        "laravel-vite-plugin": "^3.1",
+        "tailwindcss": "^4.0.0",
+        "vite": "^8.0.0"
+    },
+    "optionalDependencies": {
+        "@laravel/multiplex": "^0.4.1"
+    },
+    "dependencies": {
+        "@inertiajs/vue3": "^3.11.0",
+        "@vitejs/plugin-vue": "^6.1.1",
+        "class-variance-authority": "^0.7.1",
+        "clsx": "^2.1.1",
+        "lucide-vue-next": "^1.0.0",
+        "reka-ui": "^2.12.0",
+        "tailwind-merge": "^3.7.3",
+        "vue": "^3.5.47"
+    }
 }
