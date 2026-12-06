@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
+import ConfirmModal from '@/Components/ui/ConfirmModal.vue';
+import { useConfirm } from '@/composables/useConfirm';
 import {
     LayoutDashboard,
     ShoppingBag,
@@ -59,8 +61,19 @@ const navItems = [
     { label: 'Profile', href: '/profile', match: (url) => url.startsWith('/profile'), icon: UserCircle2 },
 ];
 
-const logout = () => {
-    router.post('/logout');
+const { confirmAction } = useConfirm();
+
+const logout = async () => {
+    const ok = await confirmAction({
+        title: 'Sign Out?',
+        message: 'Are you sure you want to sign out of RootStock?',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'warning',
+    });
+    if (ok) {
+        router.post('/logout');
+    }
 };
 </script>
 
@@ -169,5 +182,7 @@ const logout = () => {
                 </div>
             </aside>
         </div>
+
+        <ConfirmModal />
     </div>
 </template>

@@ -6,6 +6,8 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import { useConfirm } from '@/composables/useConfirm';
 import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -18,6 +20,10 @@ const props = defineProps({
 const searchInput = ref(props.filters.search ?? '');
 const classificationFilter = ref(props.filters.classification_id ?? '');
 const stockFilter = ref(props.filters.stock ?? 'all');
+const sortBy = ref(props.filters.sort ?? 'name');
+const sortDir = ref(props.filters.dir ?? 'asc');
+
+const { confirmAction } = useConfirm();
 
 const showPlantModal = ref(false);
 const editingPlantId = ref(null);
@@ -29,7 +35,7 @@ const plantForm = useForm({
     name: '',
     price: 0,
     pickup_price: '',
-    reseller_price: '',
+    discounted_price: '',
     cost_price: '',
     stock_quantity: 40,
 });
@@ -57,21 +63,30 @@ const openEditPlant = (plant) => {
     plantForm.name = plant.name;
     plantForm.price = plant.price;
     plantForm.pickup_price = plant.pickup_price ?? '';
-    plantForm.reseller_price = plant.reseller_price ?? '';
+    plantForm.discounted_price = plant.discounted_price ?? '';
     plantForm.cost_price = plant.cost_price ?? '';
     plantForm.stock_quantity = plant.stock_quantity;
     showPlantModal.value = true;
 };
 
-const submitPlant = () => {
+const submitPlant = async () => {
+    const isEditing = Boolean(editingPlantId.value);
+    const ok = await confirmAction({
+        title: isEditing ? 'Update Plant?' : 'Add New Plant?',
+        message: `Save changes for '${plantForm.name}'?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
     const payload = {
         ...plantForm.data(),
         pickup_price: plantForm.pickup_price === '' ? null : Number(plantForm.pickup_price),
-        reseller_price: plantForm.reseller_price === '' ? null : Number(plantForm.reseller_price),
+        discounted_price: plantForm.discounted_price === '' ? null : Number(plantForm.discounted_price),
         cost_price: plantForm.cost_price === '' ? null : Number(plantForm.cost_price),
     };
 
-    if (editingPlantId.value) {
+    if (isEditing) {
         plantForm.transform(() => payload).put(`/inventory/${editingPlantId.value}`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -94,8 +109,16 @@ const openRestock = (plant) => {
     restockForm.cost_price = plant.cost_price ?? '';
 };
 
-const submitRestock = () => {
+const submitRestock = async () => {
     if (!restockPlant.value) return;
+    const ok = await confirmAction({
+        title: 'Confirm Restock?',
+        message: `Add +${restockForm.quantity} unit(s) to '${restockPlant.value.name}'?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
     restockForm
         .transform((d) => ({
             quantity: Number(d.quantity),
@@ -109,7 +132,15 @@ const submitRestock = () => {
         });
 };
 
-const submitClassification = () => {
+const submitClassification = async () => {
+    const ok = await confirmAction({
+        title: 'Add Classification?',
+        message: `Create classification '${classForm.name}'?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
     classForm.post('/inventory/classifications', {
         preserveScroll: true,
         onSuccess: () => {
@@ -119,22 +150,44 @@ const submitClassification = () => {
     });
 };
 
-const deletePlant = (plant) => {
-    if (confirm(`Delete '${plant.name}' from inventory?`)) {
+const deletePlant = async (plant) => {
+    const ok = await confirmAction({
+        title: 'Delete Plant?',
+        message: `Delete '${plant.name}' from inventory?`,
+        detail: 'This action cannot be undone if the plant has no order history.',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'destructive',
+    });
+    if (ok) {
         router.delete(`/inventory/${plant.id}`, { preserveScroll: true });
     }
 };
 
 const applyFilters = () => {
+    const isDefaultSort = sortBy.value === 'name' && sortDir.value === 'asc';
     router.get(
         '/inventory',
         {
             search: searchInput.value || undefined,
             classification_id: classificationFilter.value || undefined,
             stock: stockFilter.value !== 'all' ? stockFilter.value : undefined,
+            sort: isDefaultSort ? undefined : sortBy.value,
+            dir: isDefaultSort ? undefined : sortDir.value,
         },
         { preserveState: true, replace: true },
     );
+};
+
+const numericSortCols = new Set(['price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity']);
+const toggleSort = (col) => {
+    if (sortBy.value === col) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    } else {
+        sortBy.value = col;
+        sortDir.value = numericSortCols.has(col) ? 'desc' : 'asc';
+    }
+    applyFilters();
 };
 
 const formatCurrency = (value) =>
@@ -216,13 +269,13 @@ const formatCurrency = (value) =>
                 <table class="table table-zebra table-sm">
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
-                            <th>Plant</th>
-                            <th>Classification</th>
-                            <th class="text-right">Retail</th>
-                            <th class="text-right">Pickup</th>
-                            <th class="text-right">Reseller</th>
-                            <th class="text-right">Cost (Prev)</th>
-                            <th class="text-center">Stock</th>
+                            <SortableHeader label="Plant" column="name" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Classification" column="classification" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Retail" column="price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Pickup / Reseller" column="pickup_price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Discounted" column="discounted_price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Cost (Prev)" column="cost_price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Stock" column="stock_quantity" align="center" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <th class="text-right">Actions</th>
                         </tr>
                     </thead>
@@ -232,7 +285,7 @@ const formatCurrency = (value) =>
                             <td class="text-xs text-base-content/75">{{ plant.classification_name }}</td>
                             <td class="text-right font-semibold text-base-content">{{ formatCurrency(plant.price) }}</td>
                             <td class="text-right text-xs text-base-content/75">{{ formatCurrency(plant.pickup_price) }}</td>
-                            <td class="text-right text-xs text-base-content/75">{{ formatCurrency(plant.reseller_price) }}</td>
+                            <td class="text-right text-xs font-medium text-primary">{{ formatCurrency(plant.discounted_price) }}</td>
                             <td class="text-right text-xs text-base-content/75">
                                 <span>{{ formatCurrency(plant.cost_price) }}</span>
                                 <span v-if="plant.previous_cost_price !== null" class="block text-[11px] text-base-content/50">
@@ -307,12 +360,12 @@ const formatCurrency = (value) =>
                             <Input v-model.number="plantForm.cost_price" type="number" step="0.01" min="0" />
                         </fieldset>
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Pickup Price</legend>
+                            <legend class="fieldset-legend text-xs font-semibold">Pickup / Reseller Price</legend>
                             <Input v-model.number="plantForm.pickup_price" type="number" step="0.01" min="0" />
                         </fieldset>
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Reseller Price</legend>
-                            <Input v-model.number="plantForm.reseller_price" type="number" step="0.01" min="0" />
+                            <legend class="fieldset-legend text-xs font-semibold">Discounted Price</legend>
+                            <Input v-model.number="plantForm.discounted_price" type="number" step="0.01" min="0" />
                         </fieldset>
                         <fieldset class="fieldset sm:col-span-2">
                             <legend class="fieldset-legend text-xs font-semibold">Stock Quantity</legend>

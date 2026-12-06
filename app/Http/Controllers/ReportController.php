@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Customer;
 use App\Models\ExportHistory;
 use App\Models\Order;
+use App\Services\ReportService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
@@ -23,152 +24,47 @@ class ReportController extends Controller
         'Customer Report',
     ];
 
-    public function index(Request $request): Response
+    public const TREND_PERIODS = ['daily', 'weekly', 'monthly', 'yearly'];
+
+    public function index(Request $request, ReportService $reports): Response
     {
-        $dateFrom = trim((string) $request->query('date_from', ''));
-        $dateTo = trim((string) $request->query('date_to', ''));
-        $rawStatus = (string) $request->query('status', 'delivered');
-        $status = in_array($rawStatus, OrderController::STATUSES, true) ? $rawStatus : 'delivered';
-
-        $applyOrderFilters = function ($query, string $prefix = '') use ($dateFrom, $dateTo, $status): void {
-            $col = fn (string $c) => $prefix !== '' ? "{$prefix}.{$c}" : $c;
-            $query->where($col('status'), $status);
-            if ($dateFrom !== '' || $dateTo !== '') {
-                $query->whereRaw($col('ordered_at')." GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
-                if ($dateFrom !== '') {
-                    $query->where($col('ordered_at'), '>=', $dateFrom);
-                }
-                if ($dateTo !== '') {
-                    $query->where($col('ordered_at'), '<=', $dateTo.' 23:59:59');
-                }
-            }
-        };
-
-        $orderTotalsQuery = DB::table('orders');
-        $applyOrderFilters($orderTotalsQuery);
-        $orderTotals = $orderTotalsQuery
-            ->selectRaw('COUNT(*) as order_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
-            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
-            ->first();
-
-        $itemTotalsQuery = DB::table('order_items')
-            ->join('orders', 'orders.id', '=', 'order_items.order_id')
-            ->join('plants', 'plants.id', '=', 'order_items.plant_id');
-        $applyOrderFilters($itemTotalsQuery, 'orders');
-        $itemTotals = $itemTotalsQuery
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
-            ->first();
-
-        $gross = (float) ($itemTotals->gross_revenue ?? 0);
-        $discounts = (float) ($orderTotals->discounts ?? 0);
-        $net = $gross - $discounts;
-        $cost = (float) ($itemTotals->cost ?? 0);
-        $commissions = (float) ($orderTotals->commissions ?? 0);
-
-        $byClassQuery = DB::table('order_items')
-            ->join('orders', 'orders.id', '=', 'order_items.order_id')
-            ->join('plants', 'plants.id', '=', 'order_items.plant_id')
-            ->leftJoin('classifications', 'classifications.id', '=', 'plants.classification_id');
-        $applyOrderFilters($byClassQuery, 'orders');
-        $byClassification = $byClassQuery
-            ->selectRaw("COALESCE(classifications.name, 'Uncategorized') as classification")
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue')
-            ->groupBy('classifications.name')
-            ->orderByDesc('revenue')
-            ->get()
-            ->map(fn ($r) => [
-                'classification' => $r->classification,
-                'units_sold' => (int) $r->units_sold,
-                'revenue' => round((float) $r->revenue, 2),
-            ])
-            ->values()
-            ->all();
-
-        $tierOrdersQuery = DB::table('orders');
-        $applyOrderFilters($tierOrdersQuery);
-        $tierDiscounts = $tierOrdersQuery
-            ->selectRaw('price_type, COUNT(*) as order_count, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
-            ->groupBy('price_type')
-            ->get()
-            ->keyBy('price_type');
-
-        $tierItemsQuery = DB::table('order_items')
-            ->join('orders', 'orders.id', '=', 'order_items.order_id')
-            ->join('plants', 'plants.id', '=', 'order_items.plant_id');
-        $applyOrderFilters($tierItemsQuery, 'orders');
-        $tierItems = $tierItemsQuery
-            ->selectRaw('orders.price_type, COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross')
-            ->groupBy('orders.price_type')
-            ->pluck('gross', 'price_type');
-
-        $byPriceTier = [];
-        foreach (OrderController::PRICE_TYPES as $tier) {
-            $ord = $tierDiscounts->get($tier);
-            $tierGross = (float) ($tierItems[$tier] ?? 0);
-            $tierDisc = (float) ($ord->discounts ?? 0);
-            $byPriceTier[] = [
-                'price_type' => $tier,
-                'order_count' => (int) ($ord->order_count ?? 0),
-                'revenue' => round($tierGross - $tierDisc, 2),
-            ];
-        }
-
-        $exports = ExportHistory::query()
-            ->with('exporter:id,username,name')
-            ->select(['id', 'file_name', 'report_type', 'exported_by_user_id', 'exported_at'])
-            ->selectRaw('LENGTH(file_data) as file_bytes')
-            ->orderByDesc('id')
-            ->get()
-            ->map(fn (ExportHistory $e) => [
-                'id' => $e->id,
-                'file_name' => $e->file_name,
-                'report_type' => $e->report_type,
-                'exported_by' => $e->exporter?->name ?? $e->exporter?->username ?? 'Admin',
-                'exported_at' => $e->exported_at?->toDateTimeString() ?? (string) $e->getRawOriginal('exported_at'),
-                'file_bytes' => (int) ($e->file_bytes ?? 0),
-            ]);
+        $data = $reports->getReportData(
+            dateFrom: trim((string) $request->query('date_from', '')),
+            dateTo: trim((string) $request->query('date_to', '')),
+            rawStatus: (string) $request->query('status', 'delivered'),
+            exportLimit: (int) $request->query('exports_limit', 5),
+        );
 
         return Inertia::render('Reports/Index', [
-            'summary' => [
-                'order_count' => (int) ($orderTotals->order_count ?? 0),
-                'units_sold' => (int) ($itemTotals->units_sold ?? 0),
-                'gross_revenue' => round($gross, 2),
-                'discounts' => round($discounts, 2),
-                'net_revenue' => round($net, 2),
-                'cost' => round($cost, 2),
-                'commissions' => round($commissions, 2),
-                'net_profit' => round($net - $cost - $commissions, 2),
-            ],
-            'byClassification' => $byClassification,
-            'byPriceTier' => $byPriceTier,
-            'exportHistory' => $exports,
+            ...$data,
             'reportTypes' => self::REPORT_TYPES,
-            'filters' => [
-                'date_from' => $dateFrom,
-                'date_to' => $dateTo,
-                'status' => $status,
-            ],
         ]);
     }
 
-    public function generate(Request $request): RedirectResponse
+    public function generate(Request $request, ReportService $reports): RedirectResponse
     {
         $validated = $request->validate([
-            'report_type' => ['required', Rule::in(self::REPORT_TYPES)],
+            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report'])],
             'date_from' => ['nullable', 'string', 'max:30'],
             'date_to' => ['nullable', 'string', 'max:30'],
             'status' => ['nullable', 'string', 'max:40'],
+            'trend_period' => ['nullable', Rule::in(self::TREND_PERIODS)],
         ]);
 
         $type = $validated['report_type'];
         $rawStatus = (string) ($validated['status'] ?? 'delivered');
         $status = in_array($rawStatus, OrderController::STATUSES, true) ? $rawStatus : 'delivered';
-        $csv = $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status);
-        $slug = strtolower(str_replace(' ', '_', $type));
+        $trendPeriod = in_array($validated['trend_period'] ?? 'daily', self::TREND_PERIODS, true)
+            ? (string) ($validated['trend_period'] ?? 'daily')
+            : 'daily';
+
+        $csv = $type === 'Sales Trend Report'
+            ? $this->buildTrendCsv($reports, $trendPeriod, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status)
+            : $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status);
+
+        $slug = $type === 'Sales Trend Report'
+            ? "sales_trend_{$trendPeriod}"
+            : strtolower(str_replace(' ', '_', $type));
         $fileName = "{$slug}_".now()->format('Ymd_His').'.csv';
 
         $pdo = DB::connection()->getPdo();
@@ -278,6 +174,53 @@ class ReportController extends Controller
                     ]);
                 }
             }
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return $csv;
+    }
+
+    private function buildTrendCsv(
+        ReportService $reports,
+        string $period,
+        string $dateFrom,
+        string $dateTo,
+        string $status,
+    ): string {
+        $data = $reports->getReportData(
+            dateFrom: $dateFrom,
+            dateTo: $dateTo,
+            rawStatus: $status,
+        );
+
+        $rows = match ($period) {
+            'weekly' => $data['weeklyTrend'],
+            'monthly' => $data['monthlyTrend'],
+            'yearly' => $data['yearlyTrend'],
+            default => $data['dailyTrend'],
+        };
+
+        $handle = fopen('php://temp', 'r+');
+        fputcsv($handle, ['Period', 'Orders', 'Units Sold', 'Net Revenue (PHP)', 'Net Profit (PHP)', 'Margin (%)']);
+
+        foreach ($rows as $row) {
+            $label = match ($period) {
+                'weekly' => "{$row['week']} ({$row['label']})",
+                'monthly' => $row['month'],
+                'yearly' => $row['year'],
+                default => $row['date'],
+            };
+            fputcsv($handle, [
+                $label,
+                $row['order_count'],
+                $row['units_sold'],
+                $row['revenue'],
+                $row['profit'],
+                $row['margin_pct'],
+            ]);
         }
 
         rewind($handle);

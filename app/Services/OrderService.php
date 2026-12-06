@@ -12,8 +12,8 @@ class OrderService
     public function resolveUnitPrice(Plant $plant, string $priceType): float
     {
         return match ($priceType) {
-            'pickup' => (float) ($plant->pickup_price ?? $plant->price),
-            'reseller' => (float) ($plant->reseller_price ?? $plant->price),
+            'pickup', 'reseller' => (float) ($plant->pickup_price ?? $plant->price),
+            'discounted' => (float) ($plant->discounted_price ?? $plant->price),
             default => (float) $plant->price,
         };
     }
@@ -37,9 +37,11 @@ class OrderService
                 /** @var Plant $plant */
                 $plant = $plants->get((int) $item['plant_id']);
                 $qty = (int) $item['quantity'];
-                $unitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
+                $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
                     ? (float) $item['unit_price']
                     : $this->resolveUnitPrice($plant, $priceType);
+                $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
+                $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
                 $costPrice = $plant->cost_price !== null ? (float) $plant->cost_price : null;
 
                 $gross += $unitPrice * $qty;
@@ -49,6 +51,7 @@ class OrderService
                     'plant_id' => $plant->id,
                     'quantity' => $qty,
                     'unit_price' => $unitPrice,
+                    'item_discount' => round($itemDiscount, 2),
                     'cost_price' => $costPrice,
                 ];
             }
@@ -81,6 +84,7 @@ class OrderService
                     'plant_id' => $item['plant_id'],
                     'quantity' => $item['quantity'],
                     'unit_price' => $item['unit_price'],
+                    'item_discount' => $item['item_discount'],
                     'cost_price' => $item['cost_price'],
                 ]);
 
@@ -121,9 +125,11 @@ class OrderService
                     /** @var Plant $plant */
                     $plant = $plants->get((int) $item['plant_id']);
                     $qty = (int) $item['quantity'];
-                    $unitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
+                    $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
                         ? (float) $item['unit_price']
                         : $this->resolveUnitPrice($plant, $priceType);
+                    $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
+                    $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
                     $costPrice = $plant->cost_price !== null ? (float) $plant->cost_price : null;
 
                     $gross += $unitPrice * $qty;
@@ -134,6 +140,7 @@ class OrderService
                         'plant_id' => $plant->id,
                         'quantity' => $qty,
                         'unit_price' => $unitPrice,
+                        'item_discount' => round($itemDiscount, 2),
                         'cost_price' => $costPrice,
                     ]);
 

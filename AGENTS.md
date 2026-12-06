@@ -54,4 +54,5 @@ Read `docs/README.md` to locate project knowledge before making domain or archit
 - `docs/business/` — Business context, pricing policies, and nursery workflows.
 - `docs/decisions/` — Recorded business and engineering decisions.
 - `docs/plans/` — Roadmaps and upcoming feature plans.
+- `docs/todos/` — Queued tasks and step-by-step to-do lists.
 - `docs/private/` — Local-only (gitignored) sales data and private notes, when present.

@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -22,6 +23,11 @@ class CustomerController extends Controller
     {
         $search = trim((string) $request->query('search', ''));
         $leadStatus = (string) $request->query('lead_status', '');
+
+        $allowedSorts = ['id', 'name', 'contact_no', 'address', 'lead_status', 'orders_count', 'total_spent'];
+        $rawSort = (string) $request->query('sort', 'id');
+        $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id';
+        $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
 
         $spendSubquery = DB::table('orders')
             ->leftJoin('order_items', 'orders.id', '=', 'order_items.order_id')
@@ -35,7 +41,7 @@ class CustomerController extends Controller
 
         $spendSubquery->groupBy('orders.customer_id');
 
-        $customers = Customer::query()
+        $query = Customer::query()
             ->leftJoinSub($spendSubquery, 'cs', 'cs.customer_id', '=', 'customers.id')
             ->leftJoinSub($discountSubquery, 'cd', 'cd.customer_id', '=', 'customers.id')
             ->withCount('orders')
@@ -43,17 +49,26 @@ class CustomerController extends Controller
                 'customers.*',
                 DB::raw('COALESCE(cs.gross_spent, 0) - COALESCE(cd.total_discount, 0) as total_spent'),
             ])
-            ->when($leadStatus !== '' && in_array($leadStatus, self::LEAD_STATUSES, true), fn ($q) => $q->where('lead_status', $leadStatus))
+            ->when($leadStatus !== '' && in_array($leadStatus, self::LEAD_STATUSES, true), fn ($q) => $q->where('customers.lead_status', $leadStatus))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($sub) use ($like): void {
-                    $sub->where('first_name', 'like', $like)
-                        ->orWhere('last_name', 'like', $like)
-                        ->orWhere('contact_no', 'like', $like)
-                        ->orWhere('address', 'like', $like);
+                    $sub->where('customers.first_name', 'like', $like)
+                        ->orWhere('customers.last_name', 'like', $like)
+                        ->orWhere('customers.contact_no', 'like', $like)
+                        ->orWhere('customers.address', 'like', $like);
                 });
-            })
-            ->orderByDesc('customers.id')
+            });
+
+        match ($sort) {
+            'name' => $query->orderBy('customers.first_name', $dir)->orderBy('customers.last_name', $dir)->orderByDesc('customers.id'),
+            'orders_count' => $query->orderBy('orders_count', $dir)->orderByDesc('customers.id'),
+            'total_spent' => $query->orderBy('total_spent', $dir)->orderByDesc('customers.id'),
+            'contact_no', 'address', 'lead_status' => $query->orderBy("customers.{$sort}", $dir)->orderByDesc('customers.id'),
+            default => $query->orderBy('customers.id', $dir),
+        };
+
+        $customers = $query
             ->paginate(25)
             ->withQueryString()
             ->through(fn (Customer $c) => [
@@ -85,6 +100,8 @@ class CustomerController extends Controller
             'filters' => [
                 'search' => $search,
                 'lead_status' => $leadStatus,
+                'sort' => $sort,
+                'dir' => $dir,
             ],
         ]);
     }
@@ -137,6 +154,18 @@ class CustomerController extends Controller
         $customer->update($request->validated());
 
         return back()->with('success', 'Customer record updated.');
+    }
+
+    public function updateStatus(Request $request, Customer $customer): RedirectResponse
+    {
+        $validated = $request->validate([
+            'lead_status' => ['required', Rule::in(self::LEAD_STATUSES)],
+        ]);
+
+        $customer->update(['lead_status' => $validated['lead_status']]);
+        $name = trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')) ?: "Customer #{$customer->id}";
+
+        return back()->with('success', "Lead status for '{$name}' updated.");
     }
 
     public function destroy(Customer $customer): RedirectResponse

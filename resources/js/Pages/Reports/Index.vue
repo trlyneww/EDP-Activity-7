@@ -1,18 +1,44 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
-import { Download, FileSpreadsheet } from 'lucide-vue-next';
+import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import { useConfirm } from '@/composables/useConfirm';
+import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
+import SalesTrendChart from '@/Components/Reports/SalesTrendChart.vue';
+import { PRICE_TYPE_LABELS } from '@/lib/statusStyles';
+import { TREND_PERIOD_OPTIONS, normalizeTrendSeries } from '@/lib/trendSeries';
+import {
+    Download,
+    FileSpreadsheet,
+    TrendingUp,
+    Award,
+    ShoppingBag,
+    Percent,
+    Sprout,
+    Users,
+    ChevronDown,
+} from 'lucide-vue-next';
 
 const props = defineProps({
     summary: { type: Object, required: true },
+    monthlyTrend: { type: Array, required: true },
+    dailyTrend: { type: Array, required: true },
+    weeklyTrend: { type: Array, default: () => [] },
+    yearlyTrend: { type: Array, default: () => [] },
+    undatedOrdersCount: { type: Number, default: 0 },
     byClassification: { type: Array, required: true },
     byPriceTier: { type: Array, required: true },
+    topPlants: { type: Array, required: true },
+    topCustomers: { type: Array, required: true },
+    leadFunnel: { type: Object, required: true },
     exportHistory: { type: Array, required: true },
+    exportHistoryTotal: { type: Number, default: 0 },
+    exportLimit: { type: Number, default: 5 },
     reportTypes: { type: Array, required: true },
     filters: { type: Object, required: true },
 });
@@ -22,24 +48,49 @@ const dateTo = ref(props.filters.date_to ?? '');
 const status = ref(props.filters.status || 'delivered');
 const generatingType = ref(null);
 
-const applyFilters = () => {
+const { confirmAction } = useConfirm();
+
+const applyFilters = (nextExportLimit = props.exportLimit) => {
     router.get(
         '/reports',
         {
             date_from: dateFrom.value || undefined,
             date_to: dateTo.value || undefined,
             status: status.value || undefined,
+            exports_limit: nextExportLimit !== 5 ? nextExportLimit : undefined,
         },
         { preserveState: true, replace: true },
     );
 };
 
-const generateReport = (reportType) => {
-    generatingType.value = reportType;
+const resetFilters = () => {
+    dateFrom.value = '';
+    dateTo.value = '';
+    status.value = 'delivered';
+    router.get('/reports', {}, { preserveState: true, replace: true });
+};
+
+const toggleExportLimit = () => {
+    const next = props.exportLimit > 5 ? 5 : 20;
+    applyFilters(next);
+};
+
+const generateReport = async (reportType, trendPeriod = null) => {
+    const periodLabel = trendPeriod ? ` (${trendPeriod})` : '';
+    const ok = await confirmAction({
+        title: 'Generate Report Export?',
+        message: `Generate '${reportType}${periodLabel}' CSV and save it to Export History?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
+    generatingType.value = reportType === 'Sales Trend Report' ? `trend-${trendPeriod}` : reportType;
     router.post(
         '/reports/export',
         {
             report_type: reportType,
+            trend_period: trendPeriod,
             date_from: dateFrom.value || null,
             date_to: dateTo.value || null,
             status: status.value || null,
@@ -53,6 +104,66 @@ const generateReport = (reportType) => {
     );
 };
 
+const activeTrendPeriod = ref('daily');
+const trendOptions = TREND_PERIOD_OPTIONS;
+
+const currentTrendMeta = computed(
+    () => trendOptions.find((t) => t.key === activeTrendPeriod.value) ?? trendOptions[0],
+);
+
+const normalizedTrendData = computed(() =>
+    normalizeTrendSeries(activeTrendPeriod.value, {
+        daily: props.dailyTrend,
+        weekly: props.weeklyTrend,
+        monthly: props.monthlyTrend,
+        yearly: props.yearlyTrend,
+    }),
+);
+
+const barPeriod = ref('monthly');
+const currentBarMeta = computed(
+    () => trendOptions.find((t) => t.key === barPeriod.value) ?? trendOptions[2],
+);
+const activeBarTrend = computed(() =>
+    normalizeTrendSeries(barPeriod.value, {
+        daily: props.dailyTrend,
+        weekly: props.weeklyTrend,
+        monthly: props.monthlyTrend,
+        yearly: props.yearlyTrend,
+    }),
+);
+
+const trendSort = ref({ col: 'key', dir: 'desc' });
+const toggleTrendSort = (col) => {
+    if (trendSort.value.col === col) {
+        trendSort.value.dir = trendSort.value.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        trendSort.value = { col, dir: 'desc' };
+    }
+};
+
+const sortedTrendRows = computed(() => {
+    const col = trendSort.value.col;
+    const mult = trendSort.value.dir === 'asc' ? 1 : -1;
+    return [...normalizedTrendData.value].sort((a, b) => {
+        const va = a[col];
+        const vb = b[col];
+        if (typeof va === 'number' && typeof vb === 'number') {
+            return (va - vb) * mult;
+        }
+        return String(va ?? '').localeCompare(String(vb ?? ''), undefined, { numeric: true, sensitivity: 'base' }) * mult;
+    });
+});
+
+const trendTotals = computed(() => {
+    const orders = normalizedTrendData.value.reduce((s, r) => s + r.order_count, 0);
+    const units = normalizedTrendData.value.reduce((s, r) => s + r.units_sold, 0);
+    const revenue = normalizedTrendData.value.reduce((s, r) => s + r.revenue, 0);
+    const profit = normalizedTrendData.value.reduce((s, r) => s + r.profit, 0);
+    const margin = revenue > 0 ? Number(((profit / revenue) * 100).toFixed(1)) : 0;
+    return { orders, units, revenue, profit, margin };
+});
+
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
 
@@ -61,17 +172,101 @@ const formatBytes = (bytes) => {
     const kb = bytes / 1024;
     return kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`;
 };
+
+const compareValues = (a, b, dir) => {
+    const mult = dir === 'asc' ? 1 : -1;
+    if (typeof a === 'number' && typeof b === 'number') {
+        return (a - b) * mult;
+    }
+    return String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' }) * mult;
+};
+
+const plantSort = ref({ col: 'revenue', dir: 'desc' });
+const togglePlantSort = (col) => {
+    if (plantSort.value.col === col) {
+        plantSort.value.dir = plantSort.value.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        plantSort.value = { col, dir: col === 'name' ? 'asc' : 'desc' };
+    }
+};
+const sortedTopPlants = computed(() =>
+    [...props.topPlants].sort((a, b) => compareValues(a[plantSort.value.col], b[plantSort.value.col], plantSort.value.dir)),
+);
+
+const customerSort = ref({ col: 'total_spent', dir: 'desc' });
+const toggleCustomerSort = (col) => {
+    if (customerSort.value.col === col) {
+        customerSort.value.dir = customerSort.value.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        customerSort.value = { col, dir: col === 'full_name' ? 'asc' : 'desc' };
+    }
+};
+const sortedTopCustomers = computed(() =>
+    [...props.topCustomers].sort((a, b) =>
+        compareValues(a[customerSort.value.col], b[customerSort.value.col], customerSort.value.dir),
+    ),
+);
+
+const exportSort = ref({ col: 'exported_at', dir: 'desc' });
+const toggleExportSort = (col) => {
+    if (exportSort.value.col === col) {
+        exportSort.value.dir = exportSort.value.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        exportSort.value = { col, dir: col === 'exported_at' || col === 'file_bytes' ? 'desc' : 'asc' };
+    }
+};
+const sortedExportHistory = computed(() =>
+    [...props.exportHistory].sort((a, b) =>
+        compareValues(a[exportSort.value.col], b[exportSort.value.col], exportSort.value.dir),
+    ),
+);
+
+const PREVIEW_LIMIT = 3;
+
+const expanded = ref({
+    trendTable: false,
+    classification: false,
+    priceTier: false,
+    topPlants: false,
+    topCustomers: false,
+    exports: false,
+});
+
+const toggleSection = (key) => {
+    expanded.value[key] = !expanded.value[key];
+};
+
+const visibleTrendRows = computed(() =>
+    expanded.value.trendTable ? sortedTrendRows.value : sortedTrendRows.value.slice(0, PREVIEW_LIMIT),
+);
+const visibleClassifications = computed(() =>
+    expanded.value.classification ? props.byClassification : props.byClassification.slice(0, PREVIEW_LIMIT),
+);
+const visiblePriceTiers = computed(() =>
+    expanded.value.priceTier ? props.byPriceTier : props.byPriceTier.slice(0, PREVIEW_LIMIT),
+);
+const visibleTopPlants = computed(() =>
+    expanded.value.topPlants ? sortedTopPlants.value : sortedTopPlants.value.slice(0, PREVIEW_LIMIT),
+);
+const visibleTopCustomers = computed(() =>
+    expanded.value.topCustomers ? sortedTopCustomers.value : sortedTopCustomers.value.slice(0, PREVIEW_LIMIT),
+);
+const visibleExports = computed(() =>
+    expanded.value.exports ? sortedExportHistory.value : sortedExportHistory.value.slice(0, PREVIEW_LIMIT),
+);
 </script>
 
 <template>
-    <Head title="Reports &amp; Exports" />
+    <Head title="Reports &amp; Analytics" />
 
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
                 <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Reports</h1>
-                    <p class="text-xs text-base-content/70">Live financial breakdowns and downloadable archive</p>
+                    <h1 class="font-display text-lg uppercase text-primary">Reports &amp; Analytics</h1>
+                    <p class="text-xs text-base-content/70">
+                        Sales performance, margins, customer funnel, and recent exports
+                    </p>
                 </div>
 
                 <div class="flex flex-wrap gap-2">
@@ -91,7 +286,7 @@ const formatBytes = (bytes) => {
         </template>
 
         <Card>
-            <form class="flex flex-wrap items-end gap-3" @submit.prevent="applyFilters">
+            <form class="flex flex-wrap items-end gap-3" @submit.prevent="applyFilters()">
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend text-xs font-semibold">From Date</legend>
                     <Input v-model="dateFrom" type="date" />
@@ -110,91 +305,534 @@ const formatBytes = (bytes) => {
                     </select>
                 </fieldset>
                 <Button type="submit" variant="secondary">Apply</Button>
+                <Button
+                    v-if="dateFrom || dateTo || status !== 'delivered'"
+                    type="button"
+                    variant="ghost"
+                    @click="resetFilters"
+                >
+                    Reset
+                </Button>
             </form>
         </Card>
 
         <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
             <div class="stat">
-                <div class="stat-title text-base-content/70">Orders / Units</div>
-                <div class="stat-value text-2xl">{{ summary.order_count }}</div>
-                <div class="stat-desc text-base-content/65">{{ summary.units_sold }} plants sold</div>
-            </div>
-            <div class="stat">
+                <div class="stat-figure text-primary">
+                    <TrendingUp class="w-6 h-6" />
+                </div>
                 <div class="stat-title text-base-content/70">Net Revenue</div>
                 <div class="stat-value text-2xl">{{ formatCurrency(summary.net_revenue) }}</div>
-                <div class="stat-desc text-base-content/65">Discounts: {{ formatCurrency(summary.discounts) }}</div>
+                <div class="stat-desc text-base-content/65">
+                    Gross {{ formatCurrency(summary.gross_revenue) }} · Disc {{ formatCurrency(summary.discounts) }}
+                </div>
             </div>
+
             <div class="stat">
-                <div class="stat-title text-base-content/70">Cost &amp; Commissions</div>
-                <div class="stat-value text-2xl">{{ formatCurrency(summary.cost + summary.commissions) }}</div>
-                <div class="stat-desc text-base-content/65">Cost {{ formatCurrency(summary.cost) }} · Comm {{ formatCurrency(summary.commissions) }}</div>
-            </div>
-            <div class="stat">
+                <div class="stat-figure text-accent">
+                    <Award class="w-6 h-6" />
+                </div>
                 <div class="stat-title text-base-content/70">Net Profit</div>
                 <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.net_profit) }}</div>
+                <div class="stat-desc text-base-content/65">
+                    Cost {{ formatCurrency(summary.cost) }} · Comm {{ formatCurrency(summary.commissions) }}
+                </div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-figure text-secondary">
+                    <ShoppingBag class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">Orders &amp; AOV</div>
+                <div class="stat-value text-2xl">{{ summary.order_count }}</div>
+                <div class="stat-desc text-base-content/65">
+                    {{ summary.units_sold }} plants · Avg {{ formatCurrency(summary.avg_order_value) }}/order
+                </div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-figure text-primary">
+                    <Percent class="w-6 h-6" />
+                </div>
+                <div class="stat-title text-base-content/70">Net Margin</div>
+                <div class="stat-value text-2xl text-primary">{{ summary.profit_margin_pct }}%</div>
+                <div class="stat-desc text-base-content/65">
+                    After plant cost &amp; commissions
+                </div>
             </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-sm font-semibold text-base-content">
+                            {{ currentTrendMeta.label }} Sales Trend Report
+                        </h2>
+                        <p class="text-xs text-base-content/65">{{ currentTrendMeta.subtitle }}</p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div class="join">
+                            <button
+                                v-for="opt in trendOptions"
+                                :key="opt.key"
+                                type="button"
+                                :class="[
+                                    'btn btn-xs join-item',
+                                    activeTrendPeriod === opt.key ? 'btn-primary' : 'btn-ghost bg-base-200',
+                                ]"
+                                @click="activeTrendPeriod = opt.key"
+                            >
+                                {{ opt.label }}
+                            </button>
+                        </div>
+
+                        <Button
+                            size="xs"
+                            variant="outline"
+                            :disabled="generatingType === `trend-${activeTrendPeriod}`"
+                            @click="generateReport('Sales Trend Report', activeTrendPeriod)"
+                        >
+                            <FileSpreadsheet class="w-3.5 h-3.5" />
+                            {{ generatingType === `trend-${activeTrendPeriod}` ? 'Exporting...' : `Export ${currentTrendMeta.label} CSV` }}
+                        </Button>
+                    </div>
+                </div>
+            </template>
+
+            <SalesTrendChart
+                :data="normalizedTrendData"
+                :period-label="currentTrendMeta.singular"
+                :undated-count="undatedOrdersCount"
+            />
+
+            <div v-if="sortedTrendRows.length > 0" class="mt-4 pt-3 border-t border-primary/15 space-y-2.5">
+                <button
+                    type="button"
+                    class="w-full flex items-center justify-between gap-2 text-xs font-semibold text-base-content/80 hover:text-primary cursor-pointer py-1 transition-colors"
+                    @click="toggleSection('trendTable')"
+                >
+                    <span>
+                        Period Breakdown Table (showing {{ visibleTrendRows.length }} of {{ sortedTrendRows.length }})
+                    </span>
+                    <span class="inline-flex items-center gap-2 text-base-content/65">
+                        <span>Total: <strong class="text-primary">{{ formatCurrency(trendTotals.revenue) }}</strong></span>
+                        <ChevronDown
+                            v-if="sortedTrendRows.length > PREVIEW_LIMIT"
+                            :class="[
+                                'w-4 h-4 transition-transform duration-200',
+                                expanded.trendTable ? 'rotate-180 text-primary' : '',
+                            ]"
+                        />
+                    </span>
+                </button>
+
+                <div class="overflow-x-auto">
+                    <table class="table table-zebra table-xs">
+                    <thead>
+                        <tr class="text-[11px] uppercase text-base-content/70">
+                            <SortableHeader
+                                :label="currentTrendMeta.singular"
+                                column="key"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
+                                label="Orders"
+                                column="order_count"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
+                                label="Units Sold"
+                                column="units_sold"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
+                                label="Net Revenue"
+                                column="revenue"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
+                                label="Net Profit"
+                                column="profit"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
+                                label="Margin"
+                                column="margin_pct"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="row in visibleTrendRows" :key="row.key">
+                            <td class="font-semibold text-base-content">{{ row.label }}</td>
+                            <td class="text-right">{{ row.order_count }}</td>
+                            <td class="text-right">{{ row.units_sold }}</td>
+                            <td class="text-right font-medium">{{ formatCurrency(row.revenue) }}</td>
+                            <td
+                                :class="[
+                                    'text-right font-semibold',
+                                    row.profit >= 0 ? 'text-primary' : 'text-error',
+                                ]"
+                            >
+                                {{ formatCurrency(row.profit) }}
+                            </td>
+                            <td class="text-right text-base-content/75">{{ row.margin_pct }}%</td>
+                        </tr>
+                    </tbody>
+                    <tfoot>
+                        <tr class="font-bold border-t border-primary/20 text-base-content">
+                            <td>Total ({{ sortedTrendRows.length }} {{ currentTrendMeta.singular.toLowerCase() }}(s))</td>
+                            <td class="text-right">{{ trendTotals.orders }}</td>
+                            <td class="text-right">{{ trendTotals.units }}</td>
+                            <td class="text-right">{{ formatCurrency(trendTotals.revenue) }}</td>
+                            <td class="text-right text-primary">{{ formatCurrency(trendTotals.profit) }}</td>
+                            <td class="text-right">{{ trendTotals.margin }}%</td>
+                        </tr>
+                    </tfoot>
+                </table>
+                </div>
+                <div v-if="sortedTrendRows.length > PREVIEW_LIMIT" class="flex justify-center pt-1">
+                    <button
+                        type="button"
+                        class="btn btn-xs btn-ghost text-primary"
+                        @click="toggleSection('trendTable')"
+                    >
+                        {{ expanded.trendTable ? 'Show top 3' : `Show all ${sortedTrendRows.length} rows` }}
+                    </button>
+                </div>
+            </div>
+        </Card>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card class="lg:col-span-2">
+                <template #header>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-sm font-semibold text-base-content">
+                            {{ currentBarMeta.label }} Revenue &amp; Profit Trend
+                        </h2>
+                        <div class="join">
+                            <button
+                                v-for="opt in trendOptions"
+                                :key="opt.key"
+                                type="button"
+                                :class="[
+                                    'btn btn-xs join-item',
+                                    barPeriod === opt.key ? 'btn-primary' : 'btn-ghost bg-base-200',
+                                ]"
+                                @click="barPeriod = opt.key"
+                            >
+                                {{ opt.label }}
+                            </button>
+                        </div>
+                    </div>
+                </template>
+                <RevenueChart
+                    :data="activeBarTrend"
+                    :period-label="currentBarMeta.singular"
+                    :undated-count="undatedOrdersCount"
+                />
+            </Card>
+
             <Card>
                 <template #header>
-                    <h2 class="text-sm font-semibold text-base-content">Revenue by Classification</h2>
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-sm font-semibold text-base-content">Customer Lead Funnel</h2>
+                        <Badge variant="success">{{ leadFunnel.conversion_rate_pct }}% converted</Badge>
+                    </div>
                 </template>
-                <div class="space-y-2.5 text-sm">
-                    <div
-                        v-for="row in byClassification"
-                        :key="row.classification"
-                        class="flex items-center justify-between border-b border-primary/10 pb-2 last:border-0 last:pb-0"
-                    >
-                        <div>
-                            <span class="font-semibold text-base-content">{{ row.classification }}</span>
-                            <span class="ml-2 text-xs text-base-content/65">{{ row.units_sold }} units</span>
+                <div class="space-y-4 text-sm">
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between text-xs">
+                            <Badge variant="success">Converted</Badge>
+                            <span class="font-semibold">{{ leadFunnel.converted }} / {{ leadFunnel.total }}</span>
                         </div>
-                        <span class="font-semibold text-base-content">{{ formatCurrency(row.revenue) }}</span>
+                        <progress class="progress progress-success w-full" :value="leadFunnel.converted" :max="Math.max(1, leadFunnel.total)" />
+                    </div>
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between text-xs">
+                            <Badge variant="warning">No Reply</Badge>
+                            <span class="font-semibold">{{ leadFunnel.no_reply }} / {{ leadFunnel.total }}</span>
+                        </div>
+                        <progress class="progress progress-warning w-full" :value="leadFunnel.no_reply" :max="Math.max(1, leadFunnel.total)" />
+                    </div>
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between text-xs">
+                            <Badge variant="info">New Lead</Badge>
+                            <span class="font-semibold">{{ leadFunnel.new }} / {{ leadFunnel.total }}</span>
+                        </div>
+                        <progress class="progress progress-info w-full" :value="leadFunnel.new" :max="Math.max(1, leadFunnel.total)" />
+                    </div>
+                </div>
+            </Card>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <Card>
+                <template #header>
+                    <button
+                        type="button"
+                        class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        @click="toggleSection('classification')"
+                    >
+                        <h2 class="text-sm font-semibold text-base-content">Revenue &amp; Margin by Classification</h2>
+                        <span class="inline-flex items-center gap-2">
+                            <Badge variant="outline">{{ visibleClassifications.length }} / {{ byClassification.length }}</Badge>
+                            <ChevronDown
+                                v-if="byClassification.length > PREVIEW_LIMIT"
+                                :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.classification ? 'rotate-180 text-primary' : '']"
+                            />
+                        </span>
+                    </button>
+                </template>
+                <div v-if="byClassification.length === 0" class="text-sm text-base-content/65">
+                    No classification sales match this filter.
+                </div>
+                <div v-else class="space-y-3 text-sm">
+                    <div
+                        v-for="row in visibleClassifications"
+                        :key="row.classification"
+                        class="space-y-1 border-b border-primary/10 pb-2.5 last:border-0 last:pb-0"
+                    >
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <span class="font-semibold text-base-content">{{ row.classification }}</span>
+                                <span class="ml-2 text-xs text-base-content/65">
+                                    {{ row.units_sold }} units · {{ row.margin_pct }}% margin
+                                </span>
+                            </div>
+                            <span class="font-semibold text-base-content">{{ formatCurrency(row.revenue) }}</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <progress class="progress progress-primary h-1.5 flex-1" :value="row.revenue_share_pct" max="100" />
+                            <span class="text-[11px] text-base-content/65 w-11 text-right">{{ row.revenue_share_pct }}%</span>
+                        </div>
+                    </div>
+                    <div v-if="byClassification.length > PREVIEW_LIMIT" class="flex justify-center pt-1">
+                        <button type="button" class="btn btn-xs btn-ghost text-primary" @click="toggleSection('classification')">
+                            {{ expanded.classification ? 'Show top 3' : `Show all ${byClassification.length} categories` }}
+                        </button>
                     </div>
                 </div>
             </Card>
 
             <Card>
                 <template #header>
-                    <h2 class="text-sm font-semibold text-base-content">Revenue by Price Tier</h2>
+                    <button
+                        type="button"
+                        class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        @click="toggleSection('priceTier')"
+                    >
+                        <h2 class="text-sm font-semibold text-base-content">Revenue by Price Tier</h2>
+                        <span class="inline-flex items-center gap-2">
+                            <Badge variant="outline">{{ visiblePriceTiers.length }} / {{ byPriceTier.length }}</Badge>
+                            <ChevronDown
+                                v-if="byPriceTier.length > PREVIEW_LIMIT"
+                                :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.priceTier ? 'rotate-180 text-primary' : '']"
+                            />
+                        </span>
+                    </button>
                 </template>
                 <div class="space-y-3 text-sm">
                     <div
-                        v-for="tier in byPriceTier"
+                        v-for="tier in visiblePriceTiers"
                         :key="tier.price_type"
-                        class="flex items-center justify-between rounded-box border border-primary/15 bg-base-200/70 px-3.5 py-2.5"
+                        class="rounded-box border border-primary/15 bg-base-200/70 px-3.5 py-2.5 space-y-1.5"
                     >
-                        <div class="flex items-center gap-2">
-                            <Badge variant="outline" class="capitalize">{{ tier.price_type }}</Badge>
-                            <span class="text-xs text-base-content/70">{{ tier.order_count }} orders</span>
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <Badge variant="outline">{{ PRICE_TYPE_LABELS[tier.price_type] ?? tier.price_type }}</Badge>
+                                <span class="text-xs text-base-content/70">{{ tier.order_count }} orders</span>
+                            </div>
+                            <span class="font-semibold text-base-content">{{ formatCurrency(tier.revenue) }}</span>
                         </div>
-                        <span class="font-semibold text-base-content">{{ formatCurrency(tier.revenue) }}</span>
+                        <div class="flex items-center gap-2">
+                            <progress class="progress progress-secondary h-1.5 flex-1" :value="tier.revenue_share_pct" max="100" />
+                            <span class="text-[11px] text-base-content/65 w-11 text-right">{{ tier.revenue_share_pct }}%</span>
+                        </div>
                     </div>
+                    <div v-if="byPriceTier.length > PREVIEW_LIMIT" class="flex justify-center pt-1">
+                        <button type="button" class="btn btn-xs btn-ghost text-primary" @click="toggleSection('priceTier')">
+                            {{ expanded.priceTier ? 'Show top 3' : `Show all ${byPriceTier.length} tiers` }}
+                        </button>
+                    </div>
+                </div>
+            </Card>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <Card>
+                <template #header>
+                    <button
+                        type="button"
+                        class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        @click="toggleSection('topPlants')"
+                    >
+                        <span class="inline-flex items-center gap-2 text-sm font-semibold text-base-content">
+                            <Sprout class="w-4 h-4 text-primary shrink-0" />
+                            Top 10 Plants by Revenue
+                        </span>
+                        <span class="inline-flex items-center gap-2">
+                            <Badge variant="outline">{{ visibleTopPlants.length }} / {{ sortedTopPlants.length }}</Badge>
+                            <ChevronDown
+                                v-if="sortedTopPlants.length > PREVIEW_LIMIT"
+                                :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.topPlants ? 'rotate-180 text-primary' : '']"
+                            />
+                        </span>
+                    </button>
+                </template>
+                <div class="overflow-x-auto">
+                    <table class="table table-zebra table-xs">
+                        <thead>
+                            <tr class="text-[11px] uppercase text-base-content/70">
+                                <SortableHeader label="Plant" column="name" :active-sort="plantSort.col" :direction="plantSort.dir" @sort="togglePlantSort" />
+                                <SortableHeader label="Units" column="units_sold" align="right" :active-sort="plantSort.col" :direction="plantSort.dir" @sort="togglePlantSort" />
+                                <SortableHeader label="Revenue" column="revenue" align="right" :active-sort="plantSort.col" :direction="plantSort.dir" @sort="togglePlantSort" />
+                                <SortableHeader label="Profit / Margin" column="profit" align="right" :active-sort="plantSort.col" :direction="plantSort.dir" @sort="togglePlantSort" />
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="visibleTopPlants.length === 0">
+                                <td colspan="4" class="py-4 text-center text-base-content/60">No plant sales match this filter.</td>
+                            </tr>
+                            <tr v-for="p in visibleTopPlants" :key="p.id">
+                                <td>
+                                    <div class="font-semibold text-base-content">{{ p.name }}</div>
+                                    <div class="text-[11px] text-base-content/60">{{ p.classification }}</div>
+                                </td>
+                                <td class="text-right">{{ p.units_sold }}</td>
+                                <td class="text-right font-medium">{{ formatCurrency(p.revenue) }}</td>
+                                <td class="text-right">
+                                    <span class="font-semibold text-primary">{{ formatCurrency(p.profit) }}</span>
+                                    <span class="block text-[11px] text-base-content/60">{{ p.margin_pct }}%</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div v-if="sortedTopPlants.length > PREVIEW_LIMIT" class="mt-2 flex justify-center">
+                    <button type="button" class="btn btn-xs btn-ghost text-primary" @click="toggleSection('topPlants')">
+                        {{ expanded.topPlants ? 'Show top 3' : `Show all ${sortedTopPlants.length} plants` }}
+                    </button>
+                </div>
+            </Card>
+
+            <Card>
+                <template #header>
+                    <button
+                        type="button"
+                        class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        @click="toggleSection('topCustomers')"
+                    >
+                        <span class="inline-flex items-center gap-2 text-sm font-semibold text-base-content">
+                            <Users class="w-4 h-4 text-primary shrink-0" />
+                            Top 10 Customers
+                        </span>
+                        <span class="inline-flex items-center gap-2">
+                            <Badge variant="outline">{{ visibleTopCustomers.length }} / {{ sortedTopCustomers.length }}</Badge>
+                            <ChevronDown
+                                v-if="sortedTopCustomers.length > PREVIEW_LIMIT"
+                                :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.topCustomers ? 'rotate-180 text-primary' : '']"
+                            />
+                        </span>
+                    </button>
+                </template>
+                <div class="overflow-x-auto">
+                    <table class="table table-zebra table-xs">
+                        <thead>
+                            <tr class="text-[11px] uppercase text-base-content/70">
+                                <SortableHeader label="Customer" column="full_name" :active-sort="customerSort.col" :direction="customerSort.dir" @sort="toggleCustomerSort" />
+                                <SortableHeader label="Orders" column="order_count" align="right" :active-sort="customerSort.col" :direction="customerSort.dir" @sort="toggleCustomerSort" />
+                                <SortableHeader label="Total Spend" column="total_spent" align="right" :active-sort="customerSort.col" :direction="customerSort.dir" @sort="toggleCustomerSort" />
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="visibleTopCustomers.length === 0">
+                                <td colspan="3" class="py-4 text-center text-base-content/60">No customer orders match this filter.</td>
+                            </tr>
+                            <tr v-for="c in visibleTopCustomers" :key="c.id">
+                                <td>
+                                    <div class="font-semibold text-base-content">{{ c.full_name }}</div>
+                                    <div v-if="c.contact_no" class="text-[11px] text-base-content/60">{{ c.contact_no }}</div>
+                                </td>
+                                <td class="text-right">{{ c.order_count }}</td>
+                                <td class="text-right font-semibold text-primary">{{ formatCurrency(c.total_spent) }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div v-if="sortedTopCustomers.length > PREVIEW_LIMIT" class="mt-2 flex justify-center">
+                    <button type="button" class="btn btn-xs btn-ghost text-primary" @click="toggleSection('topCustomers')">
+                        {{ expanded.topCustomers ? 'Show top 3' : `Show all ${sortedTopCustomers.length} customers` }}
+                    </button>
                 </div>
             </Card>
         </div>
 
         <Card>
             <template #header>
-                <h2 class="text-sm font-semibold text-base-content">
-                    Export History ({{ exportHistory.length }} stored files)
-                </h2>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                        type="button"
+                        class="flex-1 text-left flex items-center justify-between gap-2 cursor-pointer"
+                        @click="toggleSection('exports')"
+                    >
+                        <div>
+                            <h2 class="text-sm font-semibold text-base-content">Recent Export History</h2>
+                            <p class="text-xs text-base-content/65">
+                                Showing {{ visibleExports.length }} of {{ exportHistory.length }} loaded ({{ exportHistoryTotal }} total)
+                            </p>
+                        </div>
+                        <ChevronDown
+                            v-if="sortedExportHistory.length > PREVIEW_LIMIT"
+                            :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.exports ? 'rotate-180 text-primary' : '']"
+                        />
+                    </button>
+                    <Button
+                        v-if="exportHistoryTotal > 5"
+                        size="xs"
+                        variant="ghost"
+                        @click.stop="toggleExportLimit"
+                    >
+                        {{ exportLimit > 5 ? 'Show Latest 5' : 'Show Latest 20' }}
+                    </Button>
+                </div>
             </template>
             <div class="overflow-x-auto">
                 <table class="table table-zebra table-sm">
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
-                            <th>File Name</th>
-                            <th>Report Type</th>
-                            <th>Exported By</th>
-                            <th>Date</th>
-                            <th class="text-right">Size</th>
+                            <SortableHeader label="File Name" column="file_name" :active-sort="exportSort.col" :direction="exportSort.dir" @sort="toggleExportSort" />
+                            <SortableHeader label="Report Type" column="report_type" :active-sort="exportSort.col" :direction="exportSort.dir" @sort="toggleExportSort" />
+                            <SortableHeader label="Exported By" column="exported_by" :active-sort="exportSort.col" :direction="exportSort.dir" @sort="toggleExportSort" />
+                            <SortableHeader label="Date" column="exported_at" :active-sort="exportSort.col" :direction="exportSort.dir" @sort="toggleExportSort" />
+                            <SortableHeader label="Size" column="file_bytes" align="right" :active-sort="exportSort.col" :direction="exportSort.dir" @sort="toggleExportSort" />
                             <th class="text-right">Download</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="exp in exportHistory" :key="exp.id">
+                        <tr v-if="visibleExports.length === 0">
+                            <td colspan="6" class="py-6 text-center text-xs text-base-content/60">No exports generated yet.</td>
+                        </tr>
+                        <tr v-for="exp in visibleExports" :key="exp.id">
                             <td class="font-semibold text-base-content">{{ exp.file_name }}</td>
                             <td>
                                 <Badge variant="outline">{{ exp.report_type }}</Badge>
@@ -211,6 +849,11 @@ const formatBytes = (bytes) => {
                         </tr>
                     </tbody>
                 </table>
+            </div>
+            <div v-if="sortedExportHistory.length > PREVIEW_LIMIT" class="mt-2 flex justify-center">
+                <button type="button" class="btn btn-xs btn-ghost text-primary" @click="toggleSection('exports')">
+                    {{ expanded.exports ? 'Show top 3' : `Show all ${sortedExportHistory.length} exports` }}
+                </button>
             </div>
         </Card>
     </AppLayout>

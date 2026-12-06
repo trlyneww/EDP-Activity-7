@@ -6,6 +6,9 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Input from '@/Components/ui/Input.vue';
 import Badge from '@/Components/ui/Badge.vue';
+import { useConfirm } from '@/composables/useConfirm';
+
+const { confirmAction } = useConfirm();
 
 const page = usePage();
 const user = computed(() => page.props.auth.user);
@@ -24,14 +27,31 @@ const passwordForm = useForm({
     password_confirmation: '',
 });
 
-const saveProfile = () => {
-    profileForm.put('/profile');
+const saveProfile = async () => {
+    const ok = await confirmAction({
+        title: 'Save Profile Changes?',
+        message: 'Update your account contact details?',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (ok) {
+        profileForm.put('/profile');
+    }
 };
 
-const savePassword = () => {
-    passwordForm.put('/profile/password', {
-        onSuccess: () => passwordForm.reset(),
+const savePassword = async () => {
+    const ok = await confirmAction({
+        title: 'Update Password?',
+        message: 'Are you sure you want to change your account password?',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'warning',
     });
+    if (ok) {
+        passwordForm.put('/profile/password', {
+            onSuccess: () => passwordForm.reset(),
+        });
+    }
 };
 </script>
 

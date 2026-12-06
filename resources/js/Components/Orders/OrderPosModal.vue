@@ -1,0 +1,724 @@
+<script setup>
+import { computed, ref, watch } from 'vue';
+import { useForm } from '@inertiajs/vue3';
+import Button from '@/Components/ui/Button.vue';
+import Input from '@/Components/ui/Input.vue';
+import { useConfirm } from '@/composables/useConfirm';
+import { ORDER_STATUS_LABELS } from '@/lib/statusStyles';
+import { Check, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-vue-next';
+
+const props = defineProps({
+    open: { type: Boolean, default: false },
+    editingOrder: { type: Object, default: null },
+    customers: { type: Array, required: true },
+    plants: { type: Array, required: true },
+    personnel: { type: Array, required: true },
+});
+
+const emit = defineEmits(['close']);
+
+const statusLabels = ORDER_STATUS_LABELS;
+const { confirmAction } = useConfirm();
+
+const productSearch = ref('');
+const activeCategory = ref('');
+const customerSearch = ref('');
+const showCustomerDropdown = ref(false);
+const dateNa = ref(false);
+const selectedPlantId = ref(null);
+
+const plantsById = computed(() => {
+    const map = new Map();
+    for (const p of props.plants) map.set(p.id, p);
+    return map;
+});
+
+const customersById = computed(() => {
+    const map = new Map();
+    for (const c of props.customers) map.set(c.id, c);
+    return map;
+});
+
+const form = useForm({
+    customer_id: '',
+    personnel_id: '',
+    ordered_at: new Date().toISOString().slice(0, 10),
+    status: 'will_order',
+    price_type: 'retail',
+    order_discount: 0,
+    commission_rate: 0.1,
+    commission_amount: '',
+    items: [],
+});
+
+const resolvePlantPrice = (plantId, priceType) => {
+    const p = plantsById.value.get(Number(plantId));
+    if (!p) return 0;
+    if (priceType === 'pickup' || priceType === 'reseller') return p.pickup_price ?? p.price;
+    if (priceType === 'discounted') return p.discounted_price ?? p.price;
+    return p.price;
+};
+
+const formatCustomerLabel = (c) => (c.contact_no ? `${c.name} (${c.contact_no})` : c.name);
+
+const resetForOpen = () => {
+    form.clearErrors();
+    productSearch.value = '';
+    activeCategory.value = '';
+    showCustomerDropdown.value = false;
+
+    if (props.editingOrder) {
+        const order = props.editingOrder;
+        form.customer_id = order.customer_id;
+        form.personnel_id = order.personnel_id ?? '';
+        const isNa = !order.ordered_at || order.ordered_at === 'N/A';
+        dateNa.value = isNa;
+        form.ordered_at = isNa ? '' : order.ordered_at;
+        form.status = order.status;
+        form.price_type = order.price_type === 'reseller' ? 'pickup' : order.price_type;
+        form.order_discount = Number(order.order_discount ?? 0);
+        form.commission_rate = Number(order.commission_rate ?? 0.1);
+        form.commission_amount = '';
+        form.items = (order.items ?? []).map((item) => ({
+            plant_id: item.plant_id,
+            plant_name: item.plant_name ?? plantsById.value.get(item.plant_id)?.name ?? 'Plant',
+            quantity: Number(item.quantity),
+            unit_price: Number(item.base_unit_price ?? item.unit_price ?? 0),
+            item_discount: Number(item.item_discount ?? 0),
+        }));
+        const matchedCust = customersById.value.get(Number(order.customer_id));
+        customerSearch.value = matchedCust ? formatCustomerLabel(matchedCust) : order.customer_name ?? '';
+        selectedPlantId.value = form.items[0]?.plant_id ?? null;
+    } else {
+        form.reset();
+        form.customer_id = '';
+        form.personnel_id = '';
+        dateNa.value = false;
+        form.ordered_at = new Date().toISOString().slice(0, 10);
+        form.status = 'will_order';
+        form.price_type = 'retail';
+        form.order_discount = 0;
+        form.commission_rate = 0.1;
+        form.commission_amount = '';
+        form.items = [];
+        customerSearch.value = '';
+        selectedPlantId.value = null;
+    }
+};
+
+watch(
+    () => [props.open, props.editingOrder],
+    ([isOpen]) => {
+        if (isOpen) {
+            resetForOpen();
+        }
+    },
+    { immediate: true },
+);
+
+const categories = computed(() => {
+    const counts = new Map();
+    for (const p of props.plants) {
+        const cat = p.classification || 'Uncategorized';
+        counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, count]) => ({ name, count }));
+});
+
+const filteredPlants = computed(() => {
+    const q = productSearch.value.trim().toLowerCase();
+    return props.plants.filter((p) => {
+        if (activeCategory.value && (p.classification || 'Uncategorized') !== activeCategory.value) {
+            return false;
+        }
+        if (q !== '') {
+            const nameMatch = p.name.toLowerCase().includes(q);
+            const catMatch = (p.classification || '').toLowerCase().includes(q);
+            return nameMatch || catMatch;
+        }
+        return true;
+    });
+});
+
+const cartByPlantId = computed(() => {
+    const map = new Map();
+    for (const item of form.items) map.set(item.plant_id, item);
+    return map;
+});
+
+const filteredCustomers = computed(() => {
+    const q = customerSearch.value.trim().toLowerCase();
+    const list = q === ''
+        ? props.customers
+        : props.customers.filter(
+              (c) =>
+                  c.name.toLowerCase().includes(q) ||
+                  (c.contact_no && c.contact_no.toLowerCase().includes(q)),
+          );
+    return list.slice(0, 12);
+});
+
+const selectCustomer = (c) => {
+    form.customer_id = c.id;
+    customerSearch.value = formatCustomerLabel(c);
+    showCustomerDropdown.value = false;
+};
+
+const clearCustomer = () => {
+    form.customer_id = '';
+    customerSearch.value = '';
+    showCustomerDropdown.value = true;
+};
+
+const onCustomerInput = () => {
+    showCustomerDropdown.value = true;
+    const selected = customersById.value.get(Number(form.customer_id));
+    if (selected && formatCustomerLabel(selected) !== customerSearch.value) {
+        form.customer_id = '';
+    }
+};
+
+const addPlantToCart = (plant) => {
+    const existing = form.items.find((i) => i.plant_id === plant.id);
+    if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + 1;
+    } else {
+        form.items.push({
+            plant_id: plant.id,
+            plant_name: plant.name,
+            quantity: 1,
+            unit_price: resolvePlantPrice(plant.id, form.price_type),
+            item_discount: 0,
+        });
+    }
+    selectedPlantId.value = plant.id;
+};
+
+const removeCartItem = (plantId) => {
+    const idx = form.items.findIndex((i) => i.plant_id === plantId);
+    if (idx === -1) return;
+    form.items.splice(idx, 1);
+    if (selectedPlantId.value === plantId) {
+        selectedPlantId.value = form.items[0]?.plant_id ?? null;
+    }
+};
+
+const selectedItem = computed(() => form.items.find((i) => i.plant_id === selectedPlantId.value) ?? null);
+
+const decrementSelectedQty = () => {
+    if (!selectedItem.value) return;
+    if (Number(selectedItem.value.quantity) > 1) {
+        selectedItem.value.quantity = Number(selectedItem.value.quantity) - 1;
+    } else {
+        removeCartItem(selectedItem.value.plant_id);
+    }
+};
+
+const incrementSelectedQty = () => {
+    if (!selectedItem.value) return;
+    selectedItem.value.quantity = Number(selectedItem.value.quantity || 0) + 1;
+};
+
+const onPriceTypeChange = () => {
+    for (const item of form.items) {
+        item.unit_price = resolvePlantPrice(item.plant_id, form.price_type);
+    }
+};
+
+const onDateNaToggle = () => {
+    if (dateNa.value) {
+        form.ordered_at = '';
+    } else if (!form.ordered_at) {
+        form.ordered_at = new Date().toISOString().slice(0, 10);
+    }
+};
+
+const livePreview = computed(() => {
+    let baseSubtotal = 0;
+    let bulkDiscount = 0;
+    let gross = 0;
+    let cost = 0;
+
+    for (const item of form.items) {
+        const qty = Number(item.quantity || 0);
+        const unit = Number(item.unit_price || 0);
+        const itemDisc = Math.max(0, Number(item.item_discount || 0));
+        const finalUnit = Math.max(0, unit - itemDisc);
+        const plant = plantsById.value.get(Number(item.plant_id));
+        baseSubtotal += qty * unit;
+        bulkDiscount += qty * Math.min(unit, itemDisc);
+        gross += qty * finalUnit;
+        cost += qty * Number(plant?.cost_price || 0);
+    }
+
+    const discount = Number(form.order_discount || 0);
+    const net = Math.max(0, gross - discount);
+    const rate = Number(form.commission_rate || 0);
+    const grossProfit = Math.max(0, net - cost);
+    const commission =
+        form.status === 'delivered' && form.personnel_id
+            ? form.commission_amount !== '' && form.commission_amount !== null
+                ? Number(form.commission_amount)
+                : Number((grossProfit * rate).toFixed(2))
+            : 0;
+    const profit = net - cost - commission;
+
+    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, commission, profit };
+});
+
+const itemLineAmount = (item) => {
+    const qty = Number(item.quantity || 0);
+    const unit = Number(item.unit_price || 0);
+    const disc = Math.max(0, Number(item.item_discount || 0));
+    return qty * Math.max(0, unit - disc);
+};
+
+const submitOrder = async () => {
+    if (!form.customer_id || form.items.length === 0) return;
+
+    const isEditing = Boolean(props.editingOrder);
+    const ok = await confirmAction({
+        title: isEditing ? `Update Order #${props.editingOrder.id}?` : 'Create New Order?',
+        message: isEditing ? 'Save changes to this order?' : 'Create this sales order now?',
+        detail: `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
+    const payload = {
+        customer_id: Number(form.customer_id),
+        personnel_id: form.personnel_id || null,
+        ordered_at: dateNa.value ? 'N/A' : form.ordered_at || null,
+        status: form.status,
+        price_type: form.price_type,
+        order_discount: Number(form.order_discount || 0),
+        commission_rate: Number(form.commission_rate ?? 0.1),
+        commission_amount: form.commission_amount === '' ? null : Number(form.commission_amount),
+        items: form.items.map((item) => ({
+            plant_id: Number(item.plant_id),
+            quantity: Number(item.quantity),
+            unit_price: Number(item.unit_price),
+            item_discount: Math.max(0, Number(item.item_discount || 0)),
+        })),
+    };
+
+    if (isEditing) {
+        form.transform(() => payload).put(`/orders/${props.editingOrder.id}`, {
+            preserveScroll: true,
+            onSuccess: () => emit('close'),
+        });
+    } else {
+        form.transform(() => payload).post('/orders', {
+            preserveScroll: true,
+            onSuccess: () => emit('close'),
+        });
+    }
+};
+
+const formatCurrency = (value) =>
+    new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
+</script>
+
+<template>
+    <div v-if="open" class="modal modal-open">
+        <div
+            class="modal-box max-w-6xl w-[96vw] lg:h-[88vh] max-h-[92vh] p-0 bg-white dark:bg-base-100 text-base-content border border-primary/25 shadow-2xl flex flex-col overflow-hidden"
+        >
+            <!-- Top Title Bar -->
+            <div class="px-5 py-3 border-b border-primary/15 bg-slate-50 dark:bg-base-200 flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="p-1.5 rounded-lg bg-primary/15 text-primary shrink-0">
+                        <ShoppingBag class="w-4 h-4" />
+                    </div>
+                    <div class="min-w-0">
+                        <h2 class="font-display text-sm sm:text-base uppercase text-primary truncate">
+                            {{ editingOrder ? `Edit Order #${editingOrder.id}` : 'New Sales Order · POS' }}
+                        </h2>
+                        <p class="text-[11px] text-base-content/70 hidden sm:block">
+                            Click plant cards on the left to build the order cart on the right
+                        </p>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0" aria-label="Close" @click="emit('close')">
+                    <X class="w-4 h-4" />
+                </button>
+            </div>
+
+            <!-- Two-Column POS Body -->
+            <form class="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-y-auto lg:overflow-hidden" @submit.prevent="submitOrder">
+                <!-- Left Panel: Order Header + Filter Pills + Plant Catalog Grid -->
+                <div class="lg:col-span-7 flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-primary/15 bg-slate-50/80 dark:bg-base-200/40">
+                    <!-- Top Controls Strip -->
+                    <div class="p-4 border-b border-primary/15 bg-white dark:bg-base-100 space-y-3 shrink-0">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <!-- Searchable Customer Picker -->
+                            <div class="relative sm:col-span-2">
+                                <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+                                    Customer
+                                </label>
+                                <div class="relative flex items-center">
+                                    <input
+                                        v-model="customerSearch"
+                                        type="text"
+                                        placeholder="Search customer name or phone..."
+                                        class="input input-sm w-full bg-white dark:bg-base-100 border-primary/30 pr-12"
+                                        autocomplete="off"
+                                        @focus="showCustomerDropdown = true"
+                                        @blur="showCustomerDropdown = false"
+                                        @input="onCustomerInput"
+                                    />
+                                    <div class="absolute right-2 flex items-center gap-1">
+                                        <Check v-if="form.customer_id" class="w-3.5 h-3.5 text-success" />
+                                        <button
+                                            v-if="customerSearch"
+                                            type="button"
+                                            class="btn btn-ghost btn-xs btn-circle h-5 w-5 min-h-0"
+                                            title="Clear customer"
+                                            @mousedown.prevent="clearCustomer"
+                                        >
+                                            <X class="w-3 h-3" />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div
+                                    v-if="showCustomerDropdown"
+                                    class="absolute z-30 mt-1 w-full max-h-52 overflow-y-auto rounded-box border border-primary/25 bg-white dark:bg-base-100 shadow-xl divide-y divide-base-200"
+                                >
+                                    <div v-if="filteredCustomers.length === 0" class="px-3 py-2 text-xs text-base-content/60">
+                                        No matching customers.
+                                    </div>
+                                    <button
+                                        v-for="c in filteredCustomers"
+                                        :key="c.id"
+                                        type="button"
+                                        class="w-full text-left px-3 py-2 text-xs hover:bg-primary/10 flex items-center justify-between gap-2 cursor-pointer"
+                                        @mousedown.prevent="selectCustomer(c)"
+                                    >
+                                        <span class="font-semibold text-base-content">{{ c.name }}</span>
+                                        <span v-if="c.contact_no" class="text-[11px] text-base-content/60">{{ c.contact_no }}</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Status -->
+                            <div>
+                                <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+                                    Status
+                                </label>
+                                <select v-model="form.status" class="select select-sm w-full bg-white dark:bg-base-100 border-primary/30">
+                                    <option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option>
+                                </select>
+                            </div>
+
+                            <!-- Pricing Tier -->
+                            <div>
+                                <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+                                    Pricing Tier
+                                </label>
+                                <select v-model="form.price_type" class="select select-sm w-full bg-white dark:bg-base-100 border-primary/30" @change="onPriceTypeChange">
+                                    <option value="retail">Retail</option>
+                                    <option value="pickup">Pickup / Reseller</option>
+                                    <option value="discounted">Discounted</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                            <!-- Search Product -->
+                            <div class="sm:col-span-7">
+                                <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+                                    Search Product ({{ filteredPlants.length }} / {{ plants.length }})
+                                </label>
+                                <label class="input input-sm bg-white dark:bg-base-100 border-primary/30 flex items-center gap-2 w-full">
+                                    <Search class="w-3.5 h-3.5 text-base-content/50" />
+                                    <input
+                                        v-model="productSearch"
+                                        type="search"
+                                        placeholder="Type plant name or category..."
+                                        class="grow"
+                                    />
+                                </label>
+                            </div>
+
+                            <!-- Date + N/A toggle -->
+                            <div class="sm:col-span-5">
+                                <div class="flex items-center justify-between mb-1">
+                                    <label class="text-[11px] font-semibold uppercase tracking-wider text-base-content/70">
+                                        Order Date
+                                    </label>
+                                    <label class="inline-flex items-center gap-1 text-[11px] text-base-content/70 cursor-pointer">
+                                        <input
+                                            v-model="dateNa"
+                                            type="checkbox"
+                                            class="checkbox checkbox-xs checkbox-primary"
+                                            @change="onDateNaToggle"
+                                        />
+                                        <span>N/A</span>
+                                    </label>
+                                </div>
+                                <Input
+                                    v-model="form.ordered_at"
+                                    type="date"
+                                    :disabled="dateNa"
+                                    class="input-sm"
+                                />
+                            </div>
+                        </div>
+
+                        <!-- Category Pills -->
+                        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                            <button
+                                type="button"
+                                :class="[
+                                    'btn btn-xs rounded-full shrink-0',
+                                    activeCategory === '' ? 'btn-primary' : 'btn-ghost bg-base-200 text-base-content/80',
+                                ]"
+                                @click="activeCategory = ''"
+                            >
+                                All ({{ plants.length }})
+                            </button>
+                            <button
+                                v-for="cat in categories"
+                                :key="cat.name"
+                                type="button"
+                                :class="[
+                                    'btn btn-xs rounded-full shrink-0',
+                                    activeCategory === cat.name ? 'btn-primary' : 'btn-ghost bg-base-200 text-base-content/80',
+                                ]"
+                                @click="activeCategory = cat.name"
+                            >
+                                {{ cat.name }} ({{ cat.count }})
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Clickable Plant Catalog Grid -->
+                    <div class="flex-1 min-h-56 lg:min-h-0 overflow-y-auto p-3.5">
+                        <div v-if="filteredPlants.length === 0" class="py-12 text-center text-sm text-base-content/60">
+                            No plants match "{{ productSearch }}".
+                        </div>
+                        <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                            <button
+                                v-for="p in filteredPlants"
+                                :key="p.id"
+                                type="button"
+                                :class="[
+                                    'text-left rounded-box border p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-2.5 bg-white dark:bg-base-100 shadow-2xs hover:border-primary hover:shadow-md',
+                                    cartByPlantId.has(p.id)
+                                        ? 'border-primary ring-2 ring-primary/30 bg-emerald-50/60 dark:bg-primary/10'
+                                        : 'border-slate-200 dark:border-primary/20',
+                                ]"
+                                @click="addPlantToCart(p)"
+                            >
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <div class="text-sm font-bold text-base-content leading-snug line-clamp-2">
+                                            {{ p.name }}
+                                        </div>
+                                        <div class="text-xs text-base-content/65 truncate mt-0.5">
+                                            {{ p.classification }}
+                                        </div>
+                                    </div>
+                                    <span
+                                        v-if="cartByPlantId.has(p.id)"
+                                        class="badge badge-primary badge-sm font-bold shrink-0"
+                                    >
+                                        ×{{ cartByPlantId.get(p.id).quantity }}
+                                    </span>
+                                </div>
+                                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-base-200">
+                                    <span class="text-base font-extrabold text-primary">
+                                        {{ formatCurrency(resolvePlantPrice(p.id, form.price_type)) }}
+                                    </span>
+                                    <span
+                                        :class="[
+                                            'text-xs font-semibold px-2 py-0.5 rounded-full',
+                                            p.stock_quantity === 0
+                                                ? 'bg-error/15 text-error'
+                                                : p.stock_quantity <= 5
+                                                  ? 'bg-amber-500/20 text-amber-900 dark:text-warning'
+                                                  : 'bg-emerald-500/15 text-emerald-800 dark:text-success',
+                                        ]"
+                                    >
+                                        {{ p.stock_quantity }} left
+                                    </span>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Panel: Live Cart + Grand Total + Item Inspector + Submit -->
+                <div class="lg:col-span-5 flex flex-col min-h-0 bg-white dark:bg-base-100">
+                    <!-- Grand Total Summary Banner -->
+                    <div class="px-4 py-3 bg-primary text-primary-content shrink-0">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="text-[11px] font-semibold uppercase tracking-wider opacity-85">Grand Total</span>
+                            <span class="text-xl font-bold">{{ formatCurrency(livePreview.net) }}</span>
+                        </div>
+                        <div class="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-85">
+                            <span>Est. Profit: <strong>{{ formatCurrency(livePreview.profit) }}</strong></span>
+                            <span>
+                                Cost {{ formatCurrency(livePreview.cost) }}
+                                <template v-if="livePreview.commission > 0"> · Comm {{ formatCurrency(livePreview.commission) }}</template>
+                                <template v-if="livePreview.bulkDiscount > 0"> · Bulk -{{ formatCurrency(livePreview.bulkDiscount) }}</template>
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Order Discount / Personnel / Commission Strip -->
+                    <div class="grid grid-cols-3 gap-2 px-4 py-2.5 border-b border-primary/15 bg-slate-50 dark:bg-base-200/50 shrink-0">
+                        <div>
+                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                Order Disc (₱)
+                            </label>
+                            <Input v-model.number="form.order_discount" type="number" step="0.01" min="0" class="input-xs bg-white dark:bg-base-100" />
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                Personnel
+                            </label>
+                            <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30">
+                                <option value="">None</option>
+                                <option v-for="person in personnel" :key="person.id" :value="person.id">
+                                    {{ person.name }}
+                                </option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                Comm Rate
+                            </label>
+                            <Input v-model.number="form.commission_rate" type="number" step="0.01" min="0" max="1" class="input-xs bg-white dark:bg-base-100" />
+                        </div>
+                    </div>
+
+                    <!-- Live Cart Rows -->
+                    <div class="flex-1 min-h-40 lg:min-h-0 overflow-y-auto px-4 py-2 divide-y divide-base-200">
+                        <div v-if="form.items.length === 0" class="py-10 text-center text-xs text-base-content/60">
+                            No items selected yet. Click any plant on the left to add it to this order.
+                        </div>
+                        <div
+                            v-for="item in form.items"
+                            :key="item.plant_id"
+                            :class="[
+                                'py-2 px-2 -mx-2 rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors text-xs',
+                                selectedPlantId === item.plant_id ? 'bg-primary/10' : 'hover:bg-base-200/70',
+                            ]"
+                            @click="selectedPlantId = item.plant_id"
+                        >
+                            <div class="min-w-0 flex-1">
+                                <div class="font-semibold text-base-content truncate">{{ item.plant_name }}</div>
+                                <div class="text-[11px] text-base-content/65">
+                                    {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
+                                    <span v-if="item.item_discount > 0" class="text-accent font-medium">
+                                        (-{{ formatCurrency(item.item_discount) }}/ea)
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="text-right font-semibold text-primary whitespace-nowrap">
+                                {{ formatCurrency(itemLineAmount(item)) }}
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-ghost btn-xs btn-square text-error shrink-0"
+                                title="Remove item"
+                                @click.stop="removeCartItem(item.plant_id)"
+                            >
+                                <Trash2 class="w-3.5 h-3.5" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Selected Item Inspector & Submit Footer -->
+                    <div class="p-4 border-t border-primary/15 bg-slate-50 dark:bg-base-200/60 space-y-3 shrink-0">
+                        <div v-if="selectedItem" class="rounded-box border border-primary/20 bg-white dark:bg-base-100 p-3 space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-semibold text-primary truncate">
+                                    Selected: {{ selectedItem.plant_name }}
+                                </span>
+                                <span class="text-[11px] text-base-content/60">
+                                    Line: {{ formatCurrency(itemLineAmount(selectedItem)) }}
+                                </span>
+                            </div>
+
+                            <div class="grid grid-cols-3 gap-2">
+                                <div>
+                                    <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-1">
+                                        Qty
+                                    </label>
+                                    <div class="join w-full">
+                                        <button
+                                            type="button"
+                                            class="btn btn-xs join-item btn-outline border-primary/30"
+                                            aria-label="Decrease quantity"
+                                            @click="decrementSelectedQty"
+                                        >
+                                            <Minus class="w-3 h-3" />
+                                        </button>
+                                        <input
+                                            v-model.number="selectedItem.quantity"
+                                            type="number"
+                                            min="1"
+                                            class="input input-xs join-item w-full text-center border-primary/30 px-1"
+                                        />
+                                        <button
+                                            type="button"
+                                            class="btn btn-xs join-item btn-outline border-primary/30"
+                                            aria-label="Increase quantity"
+                                            @click="incrementSelectedQty"
+                                        >
+                                            <Plus class="w-3 h-3" />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-1">
+                                        Unit Price (₱)
+                                    </label>
+                                    <Input v-model.number="selectedItem.unit_price" type="number" step="0.01" min="0" class="input-xs" />
+                                </div>
+
+                                <div>
+                                    <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-1">
+                                        Bulk Disc/ea
+                                    </label>
+                                    <Input v-model.number="selectedItem.item_discount" type="number" step="0.01" min="0" class="input-xs" />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div
+                            v-if="Object.keys(form.errors).length > 0"
+                            class="rounded-box bg-error/10 border border-error/30 px-3 py-2 text-xs text-error"
+                        >
+                            {{ Object.values(form.errors)[0] }}
+                        </div>
+
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[11px] text-base-content/65">
+                                {{ form.items.length }} line(s) ·
+                                {{ form.items.reduce((acc, i) => acc + Number(i.quantity || 0), 0) }} plant(s)
+                            </span>
+                            <div class="flex items-center gap-2">
+                                <Button variant="outline" size="sm" @click="emit('close')">Cancel</Button>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    :disabled="form.processing || form.items.length === 0 || !form.customer_id"
+                                >
+                                    {{ form.processing ? 'Saving...' : (editingOrder ? 'Save Order' : 'Create Order') }}
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </form>
+        </div>
+        <div class="modal-backdrop bg-black/45" @click="emit('close')" />
+    </div>
+</template>

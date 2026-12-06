@@ -28,6 +28,7 @@ class SaveOrderRequest extends FormRequest
             'items.*.plant_id' => ['required', 'integer', 'exists:plants,id'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
+            'items.*.item_discount' => ['nullable', 'numeric', 'min:0'],
         ];
     }
 }

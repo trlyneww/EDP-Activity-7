@@ -12,6 +12,7 @@ class OrderItem extends Model
         'plant_id',
         'quantity',
         'unit_price',
+        'item_discount',
         'cost_price',
     ];
 
@@ -20,6 +21,7 @@ class OrderItem extends Model
         return [
             'quantity' => 'integer',
             'unit_price' => 'decimal:2',
+            'item_discount' => 'decimal:2',
             'cost_price' => 'decimal:2',
         ];
     }

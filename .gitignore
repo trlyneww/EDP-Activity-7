@@ -41,5 +41,6 @@ rootstock.db-*
 database/*.sqlite
 database/*.sqlite-*
 lenis-nursery/
-docs/private/*
-!docs/private/README.md
+docs/
+app/Console/Commands/ApplyPickupPricelist.php
+app/Console/Commands/ApplyDiscountedPricelist.php

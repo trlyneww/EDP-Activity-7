@@ -6,9 +6,11 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import { useConfirm } from '@/composables/useConfirm';
 import {
     LEAD_STATUS_LABELS,
-    LEAD_STATUS_BADGE_VARIANT,
+    LEAD_STATUS_BUBBLE_CLASS,
     ORDER_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
 } from '@/lib/statusStyles';
@@ -21,9 +23,12 @@ const props = defineProps({
 });
 
 const leadLabels = LEAD_STATUS_LABELS;
-const leadVariants = LEAD_STATUS_BADGE_VARIANT;
 
 const searchInput = ref(props.filters.search ?? '');
+const sortBy = ref(props.filters.sort ?? 'id');
+const sortDir = ref(props.filters.dir ?? 'desc');
+
+const { confirmAction } = useConfirm();
 const showModal = ref(false);
 const editingId = ref(null);
 const historyDrawer = ref(null);
@@ -54,8 +59,18 @@ const openEdit = (c) => {
     showModal.value = true;
 };
 
-const submitCustomer = () => {
-    if (editingId.value) {
+const submitCustomer = async () => {
+    const isEditing = Boolean(editingId.value);
+    const fullName = `${form.first_name ?? ''} ${form.last_name ?? ''}`.trim() || 'this customer';
+    const ok = await confirmAction({
+        title: isEditing ? 'Update Customer?' : 'Add Customer?',
+        message: `Save customer profile for '${fullName}'?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
+    if (isEditing) {
         form.put(`/customers/${editingId.value}`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -72,10 +87,38 @@ const submitCustomer = () => {
     }
 };
 
-const deleteCustomer = (c) => {
-    if (confirm(`Delete customer ${c.full_name}?`)) {
+const deleteCustomer = async (c) => {
+    const ok = await confirmAction({
+        title: 'Delete Customer?',
+        message: `Delete customer '${c.full_name}'?`,
+        detail: 'Customers with existing orders cannot be deleted.',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'destructive',
+    });
+    if (ok) {
         router.delete(`/customers/${c.id}`, { preserveScroll: true });
     }
+};
+
+const changeLeadStatus = async (c, nextStatus, event) => {
+    if (nextStatus === c.lead_status) return;
+    const fromLabel = leadLabels[c.lead_status] ?? c.lead_status;
+    const toLabel = leadLabels[nextStatus] ?? nextStatus;
+    const ok = await confirmAction({
+        title: 'Change Customer Lead Status?',
+        message: `Update lead status for '${c.full_name}' from "${fromLabel}" to "${toLabel}"?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'warning',
+    });
+    if (!ok) {
+        if (event?.target) {
+            event.target.value = c.lead_status;
+        }
+        return;
+    }
+    router.patch(`/customers/${c.id}/status`, { lead_status: nextStatus }, { preserveScroll: true });
 };
 
 const openHistory = async (customerId) => {
@@ -89,14 +132,28 @@ const openHistory = async (customerId) => {
 };
 
 const applyFilter = (leadStatus = props.filters.lead_status) => {
+    const isDefaultSort = sortBy.value === 'id' && sortDir.value === 'desc';
     router.get(
         '/customers',
         {
             search: searchInput.value || undefined,
             lead_status: leadStatus || undefined,
+            sort: isDefaultSort ? undefined : sortBy.value,
+            dir: isDefaultSort ? undefined : sortDir.value,
         },
         { preserveState: true, replace: true },
     );
+};
+
+const descDefaultCols = new Set(['id', 'orders_count', 'total_spent']);
+const toggleSort = (col) => {
+    if (sortBy.value === col) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    } else {
+        sortBy.value = col;
+        sortDir.value = descDefaultCols.has(col) ? 'desc' : 'asc';
+    }
+    applyFilter();
 };
 
 const formatCurrency = (value) =>
@@ -163,11 +220,11 @@ const formatCurrency = (value) =>
                 <table class="table table-zebra table-sm">
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
-                            <th>Customer</th>
-                            <th>Contact</th>
-                            <th>Address</th>
-                            <th>Lead Status</th>
-                            <th class="text-right">Orders / Spent</th>
+                            <SortableHeader label="Customer" column="name" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Contact" column="contact_no" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Address" column="address" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Lead Status" column="lead_status" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Orders / Spent" column="total_spent" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <th class="text-right">Actions</th>
                         </tr>
                     </thead>
@@ -176,10 +233,24 @@ const formatCurrency = (value) =>
                             <td class="font-semibold text-base-content">{{ c.full_name }}</td>
                             <td class="text-xs text-base-content/75">{{ c.contact_no || '—' }}</td>
                             <td class="text-xs text-base-content/75 max-w-xs truncate">{{ c.address || '—' }}</td>
-                            <td>
-                                <Badge :variant="leadVariants[c.lead_status] ?? 'default'">
-                                    {{ leadLabels[c.lead_status] ?? c.lead_status }}
-                                </Badge>
+                            <td class="whitespace-nowrap">
+                                <select
+                                    :value="c.lead_status"
+                                    :class="[
+                                        'select select-xs rounded-full font-semibold border px-3 w-auto min-w-32 shadow-2xs',
+                                        LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                    ]"
+                                    @change="changeLeadStatus(c, $event.target.value, $event)"
+                                >
+                                    <option
+                                        v-for="(label, key) in leadLabels"
+                                        :key="key"
+                                        :value="key"
+                                        class="bg-base-100 text-base-content font-medium"
+                                    >
+                                        {{ label }}
+                                    </option>
+                                </select>
                             </td>
                             <td class="text-right whitespace-nowrap">
                                 <div class="font-semibold text-base-content">{{ formatCurrency(c.total_spent) }}</div>

@@ -99,6 +99,12 @@ class DashboardTest extends TestCase
                 ->where('analytics.undated_orders_count', 0)
                 ->has('analytics.monthly_trend', 1)
                 ->where('analytics.monthly_trend.0.month', '2026-11')
+                ->has('analytics.daily_trend', 1)
+                ->where('analytics.daily_trend.0.date', '2026-11-15')
+                ->has('analytics.weekly_trend', 1)
+                ->where('analytics.weekly_trend.0.week', '2026-W46')
+                ->has('analytics.yearly_trend', 1)
+                ->where('analytics.yearly_trend.0.year', '2026')
             );
 
         $this->actingAs($user)

@@ -18,7 +18,7 @@ class SavePlantRequest extends FormRequest
             'name' => ['required', 'string', 'max:200'],
             'price' => ['required', 'numeric', 'min:0'],
             'pickup_price' => ['nullable', 'numeric', 'min:0'],
-            'reseller_price' => ['nullable', 'numeric', 'min:0'],
+            'discounted_price' => ['nullable', 'numeric', 'min:0'],
             'cost_price' => ['nullable', 'numeric', 'min:0'],
             'stock_quantity' => ['required', 'integer', 'min:0'],
         ];

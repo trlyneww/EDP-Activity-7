@@ -15,6 +15,10 @@ class DashboardService
         'will_pickup',
     ];
 
+    public function __construct(private readonly ReportService $reportService)
+    {
+    }
+
     public function getAnalytics(?string $statusFilter = null): array
     {
         $status = in_array($statusFilter, self::VALID_STATUSES, true) ? $statusFilter : 'delivered';
@@ -84,47 +88,14 @@ class DashboardService
             ];
         }
 
-        $monthlyOrderDiscounts = DB::table('orders')
-            ->whereRaw("ordered_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'")
-            ->when($status !== null, fn ($q) => $q->where('status', $status))
-            ->selectRaw('substr(ordered_at, 1, 7) as month')
-            ->selectRaw('COUNT(*) as order_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
-            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
-            ->groupBy('month')
-            ->orderBy('month')
-            ->get()
-            ->keyBy('month');
-
-        $monthlyItemStats = DB::table('order_items')
-            ->join('orders', 'orders.id', '=', 'order_items.order_id')
-            ->join('plants', 'plants.id', '=', 'order_items.plant_id')
-            ->whereRaw("orders.ordered_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'")
-            ->when($status !== null, fn ($q) => $q->where('orders.status', $status))
-            ->selectRaw('substr(orders.ordered_at, 1, 7) as month')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
-            ->groupBy('month')
-            ->orderBy('month')
-            ->get()
-            ->keyBy('month');
-
-        $monthlyTrend = [];
-        foreach ($monthlyOrderDiscounts as $month => $ord) {
-            $itemRow = $monthlyItemStats->get($month);
-            $mGross = (float) ($itemRow->gross_revenue ?? 0);
-            $mDisc = (float) ($ord->discounts ?? 0);
-            $mNet = $mGross - $mDisc;
-            $mCost = (float) ($itemRow->cost ?? 0);
-            $mComm = (float) ($ord->commissions ?? 0);
-
-            $monthlyTrend[] = [
-                'month' => $month,
-                'order_count' => (int) $ord->order_count,
-                'revenue' => round($mNet, 2),
-                'profit' => round($mNet - $mCost - $mComm, 2),
-            ];
-        }
+        $trends = $this->reportService->buildMultiPeriodTrends(
+            function ($query, string $prefix = '') use ($status): void {
+                if ($status !== null) {
+                    $col = $prefix !== '' ? "{$prefix}.status" : 'status';
+                    $query->where($col, $status);
+                }
+            }
+        );
 
         $undatedOrdersCount = (clone $orderQuery)
             ->whereRaw("ordered_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'")
@@ -212,7 +183,10 @@ class DashboardService
                 'pending_orders_count' => $pendingOrdersCount,
             ],
             'status_breakdown' => $statusBreakdown,
-            'monthly_trend' => $monthlyTrend,
+            'daily_trend' => $trends['daily_trend'],
+            'weekly_trend' => $trends['weekly_trend'],
+            'monthly_trend' => $trends['monthly_trend'],
+            'yearly_trend' => $trends['yearly_trend'],
             'undated_orders_count' => $undatedOrdersCount,
             'top_plants' => $topPlants,
             'top_personnel' => $topPersonnel,

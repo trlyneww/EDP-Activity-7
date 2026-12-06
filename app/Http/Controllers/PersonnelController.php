@@ -7,15 +7,23 @@ use App\Models\Personnel;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class PersonnelController extends Controller
 {
+    public const STATUSES = ['active', 'inactive'];
+
     public function index(Request $request): Response
     {
         $search = trim((string) $request->query('search', ''));
         $status = (string) $request->query('status', '');
+
+        $allowedSorts = ['name', 'contact_no', 'status', 'orders_count', 'net_sales', 'commission_total'];
+        $rawSort = (string) $request->query('sort', 'commission_total');
+        $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'commission_total';
+        $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
 
         $salesSub = DB::table('orders')
             ->leftJoin('order_items', 'orders.id', '=', 'order_items.order_id')
@@ -30,7 +38,7 @@ class PersonnelController extends Controller
             ->selectRaw('personnel_id, COUNT(*) as order_count, COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commission_total, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discount_total')
             ->groupBy('personnel_id');
 
-        $personnel = Personnel::query()
+        $query = Personnel::query()
             ->leftJoinSub($orderStatsSub, 'os', 'os.personnel_id', '=', 'personnel.id')
             ->leftJoinSub($salesSub, 'ss', 'ss.personnel_id', '=', 'personnel.id')
             ->select([
@@ -39,18 +47,25 @@ class PersonnelController extends Controller
                 DB::raw('COALESCE(os.commission_total, 0) as commission_total'),
                 DB::raw('COALESCE(ss.gross_sales, 0) - COALESCE(os.discount_total, 0) as net_sales'),
             ])
-            ->when($status !== '' && in_array($status, ['active', 'inactive'], true), fn ($q) => $q->where('personnel.status', $status))
+            ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('personnel.status', $status))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($sub) use ($like): void {
-                    $sub->where('first_name', 'like', $like)
-                        ->orWhere('last_name', 'like', $like)
-                        ->orWhere('contact_no', 'like', $like)
-                        ->orWhere('email', 'like', $like);
+                    $sub->where('personnel.first_name', 'like', $like)
+                        ->orWhere('personnel.last_name', 'like', $like)
+                        ->orWhere('personnel.contact_no', 'like', $like)
+                        ->orWhere('personnel.email', 'like', $like);
                 });
-            })
-            ->orderByDesc('commission_total')
-            ->orderBy('first_name')
+            });
+
+        match ($sort) {
+            'name' => $query->orderBy('personnel.first_name', $dir)->orderBy('personnel.last_name', $dir),
+            'orders_count', 'net_sales', 'commission_total' => $query->orderBy($sort, $dir)->orderBy('personnel.first_name'),
+            'contact_no', 'status' => $query->orderBy("personnel.{$sort}", $dir)->orderBy('personnel.first_name'),
+            default => $query->orderBy('commission_total', $dir)->orderBy('personnel.first_name'),
+        };
+
+        $personnel = $query
             ->get()
             ->map(fn (Personnel $p) => [
                 'id' => $p->id,
@@ -79,6 +94,8 @@ class PersonnelController extends Controller
             'filters' => [
                 'search' => $search,
                 'status' => $status,
+                'sort' => $sort,
+                'dir' => $dir,
             ],
         ]);
     }
@@ -95,6 +112,18 @@ class PersonnelController extends Controller
         $personnel->update($request->validated());
 
         return back()->with('success', 'Personnel record updated.');
+    }
+
+    public function updateStatus(Request $request, Personnel $personnel): RedirectResponse
+    {
+        $validated = $request->validate([
+            'status' => ['required', Rule::in(self::STATUSES)],
+        ]);
+
+        $personnel->update(['status' => $validated['status']]);
+        $name = trim($personnel->first_name.' '.$personnel->last_name);
+
+        return back()->with('success', "Status for '{$name}' updated.");
     }
 
     public function destroy(Personnel $personnel): RedirectResponse

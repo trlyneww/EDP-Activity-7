@@ -1,9 +1,11 @@
 <script setup>
+import { computed, ref } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
+import { TREND_PERIOD_OPTIONS, normalizeTrendSeries } from '@/lib/trendSeries';
 import {
     ORDER_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
@@ -27,6 +29,20 @@ const props = defineProps({
 
 const statusLabels = ORDER_STATUS_LABELS;
 const statusVariants = ORDER_STATUS_BADGE_VARIANT;
+
+const barPeriod = ref('monthly');
+const barPeriodOptions = TREND_PERIOD_OPTIONS;
+const currentBarMeta = computed(
+    () => barPeriodOptions.find((t) => t.key === barPeriod.value) ?? barPeriodOptions[2],
+);
+const activeBarTrend = computed(() =>
+    normalizeTrendSeries(barPeriod.value, {
+        daily: props.analytics.daily_trend ?? [],
+        weekly: props.analytics.weekly_trend ?? [],
+        monthly: props.analytics.monthly_trend ?? [],
+        yearly: props.analytics.yearly_trend ?? [],
+    }),
+);
 
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', {
@@ -139,10 +155,29 @@ const selectStatus = (status) => {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <Card class="lg:col-span-2">
                 <template #header>
-                    <h2 class="text-sm font-semibold text-base-content">Monthly Revenue &amp; Profit Trend</h2>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-sm font-semibold text-base-content">
+                            {{ currentBarMeta.label }} Revenue &amp; Profit Trend
+                        </h2>
+                        <div class="join">
+                            <button
+                                v-for="opt in barPeriodOptions"
+                                :key="opt.key"
+                                type="button"
+                                :class="[
+                                    'btn btn-xs join-item',
+                                    barPeriod === opt.key ? 'btn-primary' : 'btn-ghost bg-base-200',
+                                ]"
+                                @click="barPeriod = opt.key"
+                            >
+                                {{ opt.label }}
+                            </button>
+                        </div>
+                    </div>
                 </template>
                 <RevenueChart
-                    :data="analytics.monthly_trend"
+                    :data="activeBarTrend"
+                    :period-label="currentBarMeta.singular"
                     :undated-count="analytics.undated_orders_count"
                 />
             </Card>

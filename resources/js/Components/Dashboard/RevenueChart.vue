@@ -1,10 +1,14 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
     data: {
         type: Array,
         required: true,
+    },
+    periodLabel: {
+        type: String,
+        default: 'Month',
     },
     undatedCount: {
         type: Number,
@@ -14,10 +18,35 @@ const props = defineProps({
 
 const hoveredIndex = ref(null);
 
+watch(
+    () => props.data,
+    () => {
+        hoveredIndex.value = null;
+    },
+);
+
+const normalized = computed(() =>
+    props.data.map((d, idx) => {
+        const fallbackKey = d.key ?? d.month ?? d.date ?? d.week ?? d.year ?? String(idx);
+        return {
+            key: fallbackKey,
+            label: d.label ?? fallbackKey,
+            shortLabel: d.shortLabel ?? d.short_label ?? fallbackKey,
+            order_count: Number(d.order_count || 0),
+            revenue: Number(d.revenue || 0),
+            profit: Number(d.profit || 0),
+        };
+    }),
+);
+
 const maxVal = computed(() => {
-    const vals = props.data.flatMap((d) => [d.revenue, Math.max(0, d.profit)]);
+    const vals = normalized.value.flatMap((d) => [d.revenue, Math.max(0, d.profit)]);
     return Math.max(1000, ...vals);
 });
+
+const hoveredPoint = computed(() =>
+    hoveredIndex.value !== null ? normalized.value[hoveredIndex.value] ?? null : null,
+);
 
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', {
@@ -34,11 +63,11 @@ const barHeight = (value) => {
 
 <template>
     <div>
-        <div v-if="data.length === 0" class="py-10 text-center text-sm text-base-content/60">
+        <div v-if="normalized.length === 0" class="py-10 text-center text-sm text-base-content/60">
             No dated orders match the selected filter.
         </div>
 
-        <div v-else class="space-y-4">
+        <div v-else class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70">
                 <div class="flex items-center gap-4">
                     <span class="inline-flex items-center gap-1.5">
@@ -50,41 +79,57 @@ const barHeight = (value) => {
                         Net Profit
                     </span>
                 </div>
-                <span v-if="undatedCount > 0">
-                    +{{ undatedCount }} undated legacy order(s) excluded from timeline
+                <span>
+                    {{ normalized.length }} {{ periodLabel.toLowerCase() }}(s)
+                    <template v-if="undatedCount > 0">
+                        · +{{ undatedCount }} undated legacy order(s) excluded
+                    </template>
                 </span>
             </div>
 
-            <div class="grid gap-4 pt-2" :style="{ gridTemplateColumns: `repeat(${data.length}, minmax(0, 1fr))` }">
-                <div
-                    v-for="(point, idx) in data"
-                    :key="point.month"
-                    class="flex flex-col items-center group relative"
-                    @mouseenter="hoveredIndex = idx"
-                    @mouseleave="hoveredIndex = null"
-                >
+            <div class="overflow-x-auto pb-1">
+                <div class="flex items-end gap-3 min-w-full">
                     <div
-                        v-if="hoveredIndex === idx"
-                        class="absolute -top-14 z-10 whitespace-nowrap rounded-box bg-neutral text-neutral-content px-3 py-1.5 text-[11px] shadow-md pointer-events-none"
+                        v-for="(point, idx) in normalized"
+                        :key="point.key"
+                        class="flex-1 min-w-16 flex flex-col items-center group relative pt-16"
+                        @mouseenter="hoveredIndex = idx"
+                        @mouseleave="hoveredIndex = null"
                     >
-                        <div class="font-semibold">{{ point.month }} · {{ point.order_count }} orders</div>
-                        <div>Rev: {{ formatCurrency(point.revenue) }}</div>
-                        <div>Profit: {{ formatCurrency(point.profit) }}</div>
-                    </div>
-
-                    <div class="h-40 w-full flex items-end justify-center gap-1.5 px-2 border-b border-primary/20">
                         <div
-                            class="w-6 rounded-t-md bg-primary group-hover:bg-primary/80 transition-all"
-                            :style="{ height: `${barHeight(point.revenue)}px` }"
-                        />
-                        <div
-                            class="w-6 rounded-t-md bg-accent group-hover:bg-accent/80 transition-all"
-                            :style="{ height: `${barHeight(point.profit)}px` }"
-                        />
-                    </div>
+                            v-if="hoveredIndex === idx"
+                            :class="[
+                                'absolute top-0 z-20 whitespace-nowrap rounded-box bg-neutral text-neutral-content px-3 py-1.5 text-[11px] shadow-md pointer-events-none',
+                                normalized.length > 1 && idx === 0
+                                    ? 'left-0'
+                                    : normalized.length > 1 && idx === normalized.length - 1
+                                      ? 'right-0'
+                                      : 'left-1/2 -translate-x-1/2',
+                            ]"
+                        >
+                            <div class="font-semibold">{{ point.label }} · {{ point.order_count }} order(s)</div>
+                            <div>Rev: {{ formatCurrency(point.revenue) }}</div>
+                            <div>Profit: {{ formatCurrency(point.profit) }}</div>
+                        </div>
 
-                    <div class="mt-2 text-xs font-semibold text-base-content">{{ point.month }}</div>
-                    <div class="text-[11px] text-base-content/65">{{ point.order_count }} orders</div>
+                        <div class="h-40 w-full flex items-end justify-center gap-1.5 px-2 border-b border-primary/20">
+                            <div
+                                class="w-5 sm:w-6 rounded-t-md bg-primary group-hover:bg-primary/80 transition-all"
+                                :style="{ height: `${barHeight(point.revenue)}px` }"
+                            />
+                            <div
+                                class="w-5 sm:w-6 rounded-t-md bg-accent group-hover:bg-accent/80 transition-all"
+                                :style="{ height: `${barHeight(point.profit)}px` }"
+                            />
+                        </div>
+
+                        <div class="mt-2 text-xs font-semibold text-base-content whitespace-nowrap">
+                            {{ point.shortLabel }}
+                        </div>
+                        <div class="text-[11px] text-base-content/65 whitespace-nowrap">
+                            {{ point.order_count }} order(s)
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

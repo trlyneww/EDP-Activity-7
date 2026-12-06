@@ -9,6 +9,7 @@ use App\Models\OrderItem;
 use App\Models\Plant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
 class InventoryTest extends TestCase
@@ -73,5 +74,58 @@ class InventoryTest extends TestCase
             ->delete("/inventory/{$plant->id}")
             ->assertSessionHas('error');
         $this->assertDatabaseHas('plants', ['id' => $plant->id]);
+    }
+
+    public function test_inventory_supports_column_sorting_and_safe_fallback(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $fruit = Classification::create(['name' => 'Fruit']);
+        $amber = Classification::create(['name' => 'Amber']);
+
+        Plant::create(['classification_id' => $fruit->id, 'name' => 'Mango', 'price' => 300, 'stock_quantity' => 10]);
+        Plant::create(['classification_id' => $amber->id, 'name' => 'Calamansi', 'price' => 50, 'stock_quantity' => 2]);
+        Plant::create(['classification_id' => $fruit->id, 'name' => 'Avocado', 'price' => 150, 'stock_quantity' => 25]);
+
+        $this->actingAs($user)
+            ->get('/inventory?sort=price&dir=desc')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Inventory/Index')
+                ->where('filters.sort', 'price')
+                ->where('filters.dir', 'desc')
+                ->where('plants.data.0.name', 'Mango')
+                ->where('plants.data.2.name', 'Calamansi')
+            );
+
+        $this->actingAs($user)
+            ->get('/inventory?sort=stock_quantity&dir=asc')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('plants.data.0.name', 'Calamansi')
+                ->where('plants.data.2.name', 'Avocado')
+            );
+
+        $this->actingAs($user)
+            ->get('/inventory?sort=classification&dir=asc')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('plants.data.0.name', 'Calamansi')
+                ->where('plants.data.1.name', 'Avocado')
+            );
+
+        $this->actingAs($user)
+            ->get('/inventory?sort=invalid_col&dir=invalid')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('filters.sort', 'name')
+                ->where('filters.dir', 'asc')
+                ->where('plants.data.0.name', 'Avocado')
+            );
     }
 }

@@ -4,8 +4,10 @@ import { Head, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
-import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import { useConfirm } from '@/composables/useConfirm';
+import { PERSONNEL_STATUS_LABELS, PERSONNEL_STATUS_BUBBLE_CLASS } from '@/lib/statusStyles';
 import { Plus, Search, Edit3, Trash2, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -16,8 +18,12 @@ const props = defineProps({
 
 const searchInput = ref(props.filters.search ?? '');
 const statusFilter = ref(props.filters.status ?? '');
+const sortBy = ref(props.filters.sort ?? 'commission_total');
+const sortDir = ref(props.filters.dir ?? 'desc');
 const showModal = ref(false);
 const editingId = ref(null);
+
+const { confirmAction } = useConfirm();
 
 const form = useForm({
     first_name: '',
@@ -46,8 +52,18 @@ const openEdit = (p) => {
     showModal.value = true;
 };
 
-const submit = () => {
-    if (editingId.value) {
+const submit = async () => {
+    const isEditing = Boolean(editingId.value);
+    const fullName = `${form.first_name ?? ''} ${form.last_name ?? ''}`.trim() || 'this staff member';
+    const ok = await confirmAction({
+        title: isEditing ? 'Update Personnel?' : 'Add Personnel?',
+        message: `Save personnel record for '${fullName}'?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+    });
+    if (!ok) return;
+
+    if (isEditing) {
         form.put(`/personnel/${editingId.value}`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -64,21 +80,63 @@ const submit = () => {
     }
 };
 
-const removePerson = (p) => {
-    if (confirm(`Remove ${p.full_name} from personnel? Historical orders will remain intact.`)) {
+const removePerson = async (p) => {
+    const ok = await confirmAction({
+        title: 'Remove Personnel?',
+        message: `Remove '${p.full_name}' from personnel?`,
+        detail: 'Historical orders assigned to this staff member will remain intact.',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'destructive',
+    });
+    if (ok) {
         router.delete(`/personnel/${p.id}`, { preserveScroll: true });
     }
 };
 
+const changePersonnelStatus = async (p, nextStatus, event) => {
+    if (nextStatus === p.status) return;
+    const fromLabel = PERSONNEL_STATUS_LABELS[p.status] ?? p.status;
+    const toLabel = PERSONNEL_STATUS_LABELS[nextStatus] ?? nextStatus;
+    const ok = await confirmAction({
+        title: 'Change Personnel Status?',
+        message: `Update status for '${p.full_name}' from "${fromLabel}" to "${toLabel}"?`,
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'warning',
+    });
+    if (!ok) {
+        if (event?.target) {
+            event.target.value = p.status;
+        }
+        return;
+    }
+    router.patch(`/personnel/${p.id}/status`, { status: nextStatus }, { preserveScroll: true });
+};
+
 const applyFilters = () => {
+    const isDefaultSort = sortBy.value === 'commission_total' && sortDir.value === 'desc';
     router.get(
         '/personnel',
         {
             search: searchInput.value || undefined,
             status: statusFilter.value || undefined,
+            sort: isDefaultSort ? undefined : sortBy.value,
+            dir: isDefaultSort ? undefined : sortDir.value,
         },
         { preserveState: true, replace: true },
     );
+};
+
+const descDefaultCols = new Set(['orders_count', 'net_sales', 'commission_total']);
+const toggleSort = (col) => {
+    if (sortBy.value === col) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    } else {
+        sortBy.value = col;
+        sortDir.value = descDefaultCols.has(col) ? 'desc' : 'asc';
+    }
+    applyFilters();
 };
 
 const formatCurrency = (value) =>
@@ -145,12 +203,12 @@ const formatCurrency = (value) =>
                 <table class="table table-zebra table-sm">
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
-                            <th>Name</th>
-                            <th>Contact &amp; Email</th>
-                            <th>Status</th>
-                            <th class="text-right">Assigned Orders</th>
-                            <th class="text-right">Net Sales</th>
-                            <th class="text-right">Commission Earned</th>
+                            <SortableHeader label="Name" column="name" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Contact & Email" column="contact_no" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Status" column="status" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Assigned Orders" column="orders_count" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Net Sales" column="net_sales" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Commission Earned" column="commission_total" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <th class="text-right">Actions</th>
                         </tr>
                     </thead>
@@ -166,10 +224,24 @@ const formatCurrency = (value) =>
                                 <div>{{ p.contact_no || '—' }}</div>
                                 <div v-if="p.email" class="text-base-content/55">{{ p.email }}</div>
                             </td>
-                            <td>
-                                <Badge :variant="p.status === 'active' ? 'success' : 'default'" class="capitalize">
-                                    {{ p.status }}
-                                </Badge>
+                            <td class="whitespace-nowrap">
+                                <select
+                                    :value="p.status"
+                                    :class="[
+                                        'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
+                                        PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                    ]"
+                                    @change="changePersonnelStatus(p, $event.target.value, $event)"
+                                >
+                                    <option
+                                        v-for="(label, key) in PERSONNEL_STATUS_LABELS"
+                                        :key="key"
+                                        :value="key"
+                                        class="bg-base-100 text-base-content font-medium"
+                                    >
+                                        {{ label }}
+                                    </option>
+                                </select>
                             </td>
                             <td class="text-right">{{ p.orders_count }}</td>
                             <td class="text-right font-medium">{{ formatCurrency(p.net_sales) }}</td>

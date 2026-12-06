@@ -10,6 +10,7 @@ use App\Models\Plant;
 use App\Services\OrderService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -18,7 +19,7 @@ class OrderController extends Controller
 {
     public const STATUSES = ['will_order', 'waiting_delivery', 'will_pickup', 'delivered'];
 
-    public const PRICE_TYPES = ['retail', 'pickup', 'reseller'];
+    public const PRICE_TYPES = ['retail', 'pickup', 'discounted'];
 
     public function index(Request $request): Response
     {
@@ -27,20 +28,26 @@ class OrderController extends Controller
         $priceType = (string) $request->query('price_type', '');
         $personnelId = $request->query('personnel_id');
 
+        $allowedSorts = ['id', 'ordered_at', 'customer', 'items_qty', 'price_type', 'status', 'net_total'];
+        $rawSort = (string) $request->query('sort', 'id');
+        $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id';
+        $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+
         $query = Order::query()
+            ->select('orders.*')
             ->with([
                 'customer:id,first_name,last_name,contact_no,address',
                 'personnel:id,first_name,last_name',
-                'items.plant:id,name,price,pickup_price,reseller_price,cost_price',
+                'items.plant:id,name,price,pickup_price,discounted_price,cost_price',
             ])
-            ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('status', $status))
-            ->when($priceType !== '' && in_array($priceType, self::PRICE_TYPES, true), fn ($q) => $q->where('price_type', $priceType))
-            ->when($personnelId !== null && $personnelId !== '', fn ($q) => $q->where('personnel_id', (int) $personnelId))
+            ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('orders.status', $status))
+            ->when($priceType !== '' && in_array($priceType, self::PRICE_TYPES, true), fn ($q) => $q->where('orders.price_type', $priceType))
+            ->when($personnelId !== null && $personnelId !== '', fn ($q) => $q->where('orders.personnel_id', (int) $personnelId))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($sub) use ($like, $search): void {
                     if (ctype_digit($search)) {
-                        $sub->orWhere('id', (int) $search);
+                        $sub->orWhere('orders.id', (int) $search);
                     }
                     $sub->orWhereHas('customer', function ($cq) use ($like): void {
                         $cq->where('first_name', 'like', $like)
@@ -50,8 +57,34 @@ class OrderController extends Controller
                         $pq->where('name', 'like', $like);
                     });
                 });
-            })
-            ->orderByDesc('id');
+            });
+
+        match ($sort) {
+            'customer' => $query
+                ->leftJoin('customers', 'customers.id', '=', 'orders.customer_id')
+                ->orderBy('customers.first_name', $dir)
+                ->orderBy('customers.last_name', $dir)
+                ->orderByDesc('orders.id'),
+            'items_qty' => $query
+                ->withSum('items as items_qty', 'quantity')
+                ->orderBy('items_qty', $dir)
+                ->orderByDesc('orders.id'),
+            'net_total' => $query
+                ->leftJoinSub(
+                    DB::table('order_items')
+                        ->join('plants', 'plants.id', '=', 'order_items.plant_id')
+                        ->selectRaw('order_items.order_id, COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_total')
+                        ->groupBy('order_items.order_id'),
+                    'og',
+                    'og.order_id',
+                    '=',
+                    'orders.id'
+                )
+                ->orderByRaw("CASE WHEN COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) < 0 THEN 0 ELSE COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) END {$dir}")
+                ->orderByDesc('orders.id'),
+            'ordered_at', 'price_type', 'status' => $query->orderBy("orders.{$sort}", $dir)->orderByDesc('orders.id'),
+            default => $query->orderBy('orders.id', $dir),
+        };
 
         $orders = $query->paginate(25)->withQueryString()->through(function (Order $order): array {
             $gross = $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
@@ -78,15 +111,22 @@ class OrderController extends Controller
                 'net_total' => round($netTotal, 2),
                 'total_cost' => round($cost, 2),
                 'net_profit' => round($netTotal - $cost - $commission, 2),
-                'items' => $order->items->map(fn ($item) => [
-                    'id' => $item->id,
-                    'plant_id' => $item->plant_id,
-                    'plant_name' => $item->plant?->name ?? 'Unknown Plant',
-                    'quantity' => (int) $item->quantity,
-                    'unit_price' => (float) ($item->unit_price ?? $item->plant?->price ?? 0),
-                    'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
-                    'line_total' => round((float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity, 2),
-                ])->values()->all(),
+                'items' => $order->items->map(function ($item): array {
+                    $finalUnit = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+                    $itemDisc = (float) ($item->item_discount ?? 0);
+
+                    return [
+                        'id' => $item->id,
+                        'plant_id' => $item->plant_id,
+                        'plant_name' => $item->plant?->name ?? 'Unknown Plant',
+                        'quantity' => (int) $item->quantity,
+                        'unit_price' => $finalUnit,
+                        'item_discount' => round($itemDisc, 2),
+                        'base_unit_price' => round($finalUnit + $itemDisc, 2),
+                        'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
+                        'line_total' => round($finalUnit * (int) $item->quantity, 2),
+                    ];
+                })->values()->all(),
             ];
         });
 
@@ -103,7 +143,7 @@ class OrderController extends Controller
 
         $plants = Plant::query()
             ->with('classification:id,name')
-            ->select(['id', 'classification_id', 'name', 'price', 'pickup_price', 'reseller_price', 'cost_price', 'stock_quantity'])
+            ->select(['id', 'classification_id', 'name', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
             ->orderBy('name')
             ->get()
             ->map(fn (Plant $p) => [
@@ -112,7 +152,7 @@ class OrderController extends Controller
                 'classification' => $p->classification?->name ?? 'Uncategorized',
                 'price' => (float) $p->price,
                 'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,
-                'reseller_price' => $p->reseller_price !== null ? (float) $p->reseller_price : null,
+                'discounted_price' => $p->discounted_price !== null ? (float) $p->discounted_price : null,
                 'cost_price' => $p->cost_price !== null ? (float) $p->cost_price : 0.0,
                 'stock_quantity' => (int) $p->stock_quantity,
             ]);
@@ -135,6 +175,8 @@ class OrderController extends Controller
                 'status' => $status,
                 'price_type' => $priceType,
                 'personnel_id' => $personnelId ? (int) $personnelId : null,
+                'sort' => $sort,
+                'dir' => $dir,
             ],
             'customers' => $customers,
             'plants' => $plants,

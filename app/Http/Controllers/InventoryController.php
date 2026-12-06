@@ -20,13 +20,29 @@ class InventoryController extends Controller
         $classificationId = $request->query('classification_id');
         $stockFilter = (string) $request->query('stock', 'all');
 
+        $allowedSorts = ['name', 'classification', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'];
+        $rawSort = (string) $request->query('sort', 'name');
+        $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'name';
+        $dir = strtolower((string) $request->query('dir', 'asc')) === 'desc' ? 'desc' : 'asc';
+
         $query = Plant::query()
+            ->select('plants.*')
             ->with('classification:id,name')
-            ->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))
-            ->when($classificationId !== null && $classificationId !== '', fn ($q) => $q->where('classification_id', (int) $classificationId))
-            ->when($stockFilter === 'low', fn ($q) => $q->where('stock_quantity', '>', 0)->where('stock_quantity', '<=', 5))
-            ->when($stockFilter === 'out', fn ($q) => $q->where('stock_quantity', '<=', 0))
-            ->orderBy('name');
+            ->when($search !== '', fn ($q) => $q->where('plants.name', 'like', '%'.$search.'%'))
+            ->when($classificationId !== null && $classificationId !== '', fn ($q) => $q->where('plants.classification_id', (int) $classificationId))
+            ->when($stockFilter === 'low', fn ($q) => $q->where('plants.stock_quantity', '>', 0)->where('plants.stock_quantity', '<=', 5))
+            ->when($stockFilter === 'out', fn ($q) => $q->where('plants.stock_quantity', '<=', 0));
+
+        match ($sort) {
+            'classification' => $query
+                ->leftJoin('classifications', 'classifications.id', '=', 'plants.classification_id')
+                ->orderBy('classifications.name', $dir)
+                ->orderBy('plants.name'),
+            'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity' => $query
+                ->orderBy("plants.{$sort}", $dir)
+                ->orderBy('plants.name'),
+            default => $query->orderBy('plants.name', $dir),
+        };
 
         $plants = $query->paginate(30)->withQueryString()->through(fn (Plant $p) => [
             'id' => $p->id,
@@ -35,7 +51,7 @@ class InventoryController extends Controller
             'name' => $p->name,
             'price' => (float) $p->price,
             'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,
-            'reseller_price' => $p->reseller_price !== null ? (float) $p->reseller_price : null,
+            'discounted_price' => $p->discounted_price !== null ? (float) $p->discounted_price : null,
             'cost_price' => $p->cost_price !== null ? (float) $p->cost_price : null,
             'previous_cost_price' => $p->previous_cost_price !== null ? (float) $p->previous_cost_price : null,
             'stock_quantity' => (int) $p->stock_quantity,
@@ -69,6 +85,8 @@ class InventoryController extends Controller
                 'search' => $search,
                 'classification_id' => $classificationId ? (int) $classificationId : null,
                 'stock' => $stockFilter,
+                'sort' => $sort,
+                'dir' => $dir,
             ],
         ]);
     }
