@@ -21,6 +21,9 @@ class SavePlantRequest extends FormRequest
             'discounted_price' => ['nullable', 'numeric', 'min:0'],
             'cost_price' => ['nullable', 'numeric', 'min:0'],
             'stock_quantity' => ['required', 'integer', 'min:0'],
+            'supplier_catalog_item_id' => ['nullable', 'integer', 'exists:supplier_catalog_items,id'],
+            'supplier_id' => ['nullable', 'integer', 'exists:suppliers,id'],
+            'redirect_tab' => ['nullable', 'string', 'in:catalog,restocks'],
         ];
     }
 }

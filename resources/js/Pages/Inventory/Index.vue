@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -7,15 +7,38 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import BulkRestockPanel from '@/Components/Inventory/BulkRestockPanel.vue';
 import { useConfirm } from '@/composables/useConfirm';
-import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X } from 'lucide-vue-next';
+import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle } from 'lucide-vue-next';
 
 const props = defineProps({
     plants: { type: Object, required: true },
     classifications: { type: Array, required: true },
     summary: { type: Object, required: true },
     filters: { type: Object, required: true },
+    activeTab: { type: String, default: 'catalog' },
+    allPlants: { type: Array, default: () => [] },
+    restocks: { type: Array, default: () => [] },
+    suppliers: { type: Array, default: () => [] },
+    supplierCatalogSuggestions: { type: Array, default: () => [] },
 });
+
+const getTodayLocal = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+const todayDate = getTodayLocal();
+const currentTab = ref(props.activeTab === 'restocks' ? 'restocks' : 'catalog');
+watch(
+    () => props.activeTab,
+    (next) => {
+        currentTab.value = next === 'restocks' ? 'restocks' : 'catalog';
+    },
+);
 
 const searchInput = ref(props.filters.search ?? '');
 const classificationFilter = ref(props.filters.classification_id ?? '');
@@ -29,6 +52,7 @@ const showPlantModal = ref(false);
 const editingPlantId = ref(null);
 const restockPlant = ref(null);
 const showClassModal = ref(false);
+const expandedLotsPlantId = ref(null);
 
 const plantForm = useForm({
     classification_id: '',
@@ -38,12 +62,69 @@ const plantForm = useForm({
     discounted_price: '',
     cost_price: '',
     stock_quantity: 40,
+    supplier_catalog_item_id: null,
 });
+
+const selectedCatalogSuggestion = ref(null);
+
+const matchingCatalogSuggestions = computed(() => {
+    if (editingPlantId.value || selectedCatalogSuggestion.value) {
+        return [];
+    }
+    const q = String(plantForm.name ?? '').trim().toLowerCase();
+    if (q.length < 2) {
+        return [];
+    }
+    return props.supplierCatalogSuggestions
+        .filter(
+            (s) =>
+                s.name.toLowerCase().includes(q) ||
+                s.suggested_plant_name.toLowerCase().includes(q) ||
+                (s.size ?? '').toLowerCase().includes(q),
+        )
+        .slice(0, 6);
+});
+
+const applyCatalogSuggestion = (suggestion) => {
+    plantForm.name = suggestion.suggested_plant_name;
+    plantForm.cost_price = suggestion.unit_price;
+    plantForm.supplier_catalog_item_id = suggestion.id;
+    selectedCatalogSuggestion.value = suggestion;
+};
+
+const clearCatalogSuggestion = () => {
+    plantForm.supplier_catalog_item_id = null;
+    selectedCatalogSuggestion.value = null;
+};
 
 const restockForm = useForm({
     quantity: 10,
     cost_price: '',
+    restocked_at: todayDate,
+    supplier_id: '',
+    source: '',
+    notes: '',
+    stock_applied: true,
+    update_supplier_prices: true,
 });
+
+const selectedSingleSupplier = computed(
+    () => props.suppliers.find((s) => Number(s.id) === Number(restockForm.supplier_id)) ?? null,
+);
+
+const onSingleSupplierChange = () => {
+    if (!restockPlant.value) return;
+    const saved = selectedSingleSupplier.value?.prices?.[String(restockPlant.value.id)];
+    if (saved !== undefined && saved !== null) {
+        restockForm.cost_price = Number(saved);
+    } else {
+        restockForm.cost_price = restockPlant.value.cost_price ?? '';
+    }
+};
+
+const isSingleRestockPastDate = computed(
+    () => Boolean(restockForm.restocked_at) && restockForm.restocked_at < todayDate,
+);
 
 const classForm = useForm({
     name: '',
@@ -51,14 +132,17 @@ const classForm = useForm({
 
 const openCreatePlant = () => {
     editingPlantId.value = null;
+    selectedCatalogSuggestion.value = null;
     plantForm.reset();
     plantForm.classification_id = props.classifications[0]?.id ?? '';
     plantForm.stock_quantity = 40;
+    plantForm.supplier_catalog_item_id = null;
     showPlantModal.value = true;
 };
 
 const openEditPlant = (plant) => {
     editingPlantId.value = plant.id;
+    selectedCatalogSuggestion.value = null;
     plantForm.classification_id = plant.classification_id;
     plantForm.name = plant.name;
     plantForm.price = plant.price;
@@ -66,6 +150,7 @@ const openEditPlant = (plant) => {
     plantForm.discounted_price = plant.discounted_price ?? '';
     plantForm.cost_price = plant.cost_price ?? '';
     plantForm.stock_quantity = plant.stock_quantity;
+    plantForm.supplier_catalog_item_id = null;
     showPlantModal.value = true;
 };
 
@@ -107,13 +192,22 @@ const openRestock = (plant) => {
     restockPlant.value = plant;
     restockForm.quantity = 10;
     restockForm.cost_price = plant.cost_price ?? '';
+    restockForm.restocked_at = todayDate;
+    restockForm.supplier_id = '';
+    restockForm.source = '';
+    restockForm.notes = '';
+    restockForm.stock_applied = true;
+    restockForm.update_supplier_prices = true;
 };
 
 const submitRestock = async () => {
     if (!restockPlant.value) return;
+    const stockNote = restockForm.stock_applied
+        ? `Add +${restockForm.quantity} unit(s) to '${restockPlant.value.name}' (${restockForm.restocked_at})?`
+        : `Log ${restockForm.quantity} unit(s) on ${restockForm.restocked_at} as past history without changing stock?`;
     const ok = await confirmAction({
         title: 'Confirm Restock?',
-        message: `Add +${restockForm.quantity} unit(s) to '${restockPlant.value.name}'?`,
+        message: stockNote,
         confirmText: 'Proceed',
         cancelText: 'No',
     });
@@ -123,6 +217,12 @@ const submitRestock = async () => {
         .transform((d) => ({
             quantity: Number(d.quantity),
             cost_price: d.cost_price === '' ? null : Number(d.cost_price),
+            restocked_at: d.restocked_at || todayDate,
+            supplier_id: d.supplier_id ? Number(d.supplier_id) : null,
+            source: d.supplier_id ? null : (d.source?.trim() || null),
+            notes: d.notes?.trim() || null,
+            stock_applied: Boolean(d.stock_applied),
+            update_supplier_prices: Boolean(d.supplier_id && d.stock_applied && d.update_supplier_prices),
         }))
         .post(`/inventory/${restockPlant.value.id}/restock`, {
             preserveScroll: true,
@@ -203,11 +303,19 @@ const formatCurrency = (value) =>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
                 <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Inventory</h1>
-                    <p class="text-xs text-base-content/70">Multi-tier pricing, cost tracking, and restock ledger</p>
+                    <h1 class="font-display text-lg uppercase text-primary">
+                        {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
+                    </h1>
+                    <p class="text-xs text-base-content/70">
+                        {{
+                            currentTab === 'restocks'
+                                ? 'Batch restock plants with supplier pricing, past dates & restock ledger'
+                                : 'Multi-tier pricing, cost tracking & active FIFO stock batches'
+                        }}
+                    </p>
                 </div>
 
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <Button size="sm" variant="outline" @click="showClassModal = true">
                         <Tag class="w-4 h-4" />
                         Add Classification
@@ -239,6 +347,16 @@ const formatCurrency = (value) =>
             </div>
         </div>
 
+        <BulkRestockPanel
+            v-if="currentTab === 'restocks'"
+            :plants="allPlants"
+            :classifications="classifications"
+            :restocks="restocks"
+            :suppliers="suppliers"
+            :supplier-catalog-suggestions="supplierCatalogSuggestions"
+        />
+
+        <template v-else>
         <Card>
             <div class="flex flex-wrap items-center gap-3">
                 <form class="flex-1 min-w-60 flex gap-2" @submit.prevent="applyFilters">
@@ -280,35 +398,70 @@ const formatCurrency = (value) =>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="plant in plants.data" :key="plant.id">
-                            <td class="font-semibold text-base-content">{{ plant.name }}</td>
-                            <td class="text-xs text-base-content/75">{{ plant.classification_name }}</td>
-                            <td class="text-right font-semibold text-base-content">{{ formatCurrency(plant.price) }}</td>
-                            <td class="text-right text-xs text-base-content/75">{{ formatCurrency(plant.pickup_price) }}</td>
-                            <td class="text-right text-xs font-medium text-primary">{{ formatCurrency(plant.discounted_price) }}</td>
-                            <td class="text-right text-xs text-base-content/75">
-                                <span>{{ formatCurrency(plant.cost_price) }}</span>
-                                <span v-if="plant.previous_cost_price !== null" class="block text-[11px] text-base-content/50">
-                                    prev {{ formatCurrency(plant.previous_cost_price) }}
-                                </span>
-                            </td>
-                            <td class="text-center">
-                                <Badge :variant="plant.stock_quantity === 0 ? 'destructive' : plant.stock_quantity <= 5 ? 'warning' : 'success'">
-                                    {{ plant.stock_quantity }}
-                                </Badge>
-                            </td>
-                            <td class="text-right whitespace-nowrap space-x-1">
-                                <Button size="xs" variant="ghost" title="Restock" @click="openRestock(plant)">
-                                    <PackagePlus class="w-3.5 h-3.5 text-primary" />
-                                </Button>
-                                <Button size="xs" variant="ghost" title="Edit" @click="openEditPlant(plant)">
-                                    <Edit3 class="w-3.5 h-3.5" />
-                                </Button>
-                                <Button size="xs" variant="ghost" title="Delete" @click="deletePlant(plant)">
-                                    <Trash2 class="w-3.5 h-3.5 text-error" />
-                                </Button>
-                            </td>
-                        </tr>
+                        <template v-for="plant in plants.data" :key="plant.id">
+                            <tr>
+                                <td class="font-semibold text-base-content">{{ plant.name }}</td>
+                                <td class="text-xs text-base-content/75">{{ plant.classification_name }}</td>
+                                <td class="text-right font-semibold text-base-content">{{ formatCurrency(plant.price) }}</td>
+                                <td class="text-right text-xs text-base-content/75">{{ formatCurrency(plant.pickup_price) }}</td>
+                                <td class="text-right text-xs font-medium text-primary">{{ formatCurrency(plant.discounted_price) }}</td>
+                                <td class="text-right text-xs text-base-content/75">
+                                    <span>{{ formatCurrency(plant.cost_price) }}</span>
+                                    <span v-if="plant.previous_cost_price !== null" class="block text-[11px] text-base-content/50">
+                                        prev {{ formatCurrency(plant.previous_cost_price) }}
+                                    </span>
+                                </td>
+                                <td class="text-center">
+                                    <button
+                                        type="button"
+                                        class="inline-flex flex-col items-center gap-0.5 cursor-pointer"
+                                        :title="plant.stock_lots?.length ? 'Click to view FIFO supplier batches' : 'Stock quantity'"
+                                        @click="plant.stock_lots?.length ? (expandedLotsPlantId = expandedLotsPlantId === plant.id ? null : plant.id) : null"
+                                    >
+                                        <Badge :variant="plant.stock_quantity === 0 ? 'destructive' : plant.stock_quantity <= 5 ? 'warning' : 'success'">
+                                            {{ plant.stock_quantity }}
+                                        </Badge>
+                                        <span v-if="plant.stock_lots?.length > 1" class="text-[10px] font-semibold text-primary underline">
+                                            {{ plant.stock_lots.length }} batches
+                                        </span>
+                                    </button>
+                                </td>
+                                <td class="text-right whitespace-nowrap space-x-1">
+                                    <Button size="xs" variant="ghost" title="Restock" @click="openRestock(plant)">
+                                        <PackagePlus class="w-3.5 h-3.5 text-primary" />
+                                    </Button>
+                                    <Button size="xs" variant="ghost" title="Edit" @click="openEditPlant(plant)">
+                                        <Edit3 class="w-3.5 h-3.5" />
+                                    </Button>
+                                    <Button size="xs" variant="ghost" title="Delete" @click="deletePlant(plant)">
+                                        <Trash2 class="w-3.5 h-3.5 text-error" />
+                                    </Button>
+                                </td>
+                            </tr>
+                            <tr v-if="expandedLotsPlantId === plant.id && plant.stock_lots?.length" class="bg-base-200/80">
+                                <td colspan="8" class="p-3">
+                                    <div class="text-xs font-semibold text-base-content/80 mb-2">
+                                        Active FIFO Stock Batches for {{ plant.name }} (oldest sold first)
+                                    </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                        <div
+                                            v-for="lot in plant.stock_lots"
+                                            :key="lot.id"
+                                            class="rounded-box border border-base-300 bg-base-100 px-3 py-2 flex items-center justify-between text-xs"
+                                        >
+                                            <div>
+                                                <div class="font-semibold text-base-content">{{ lot.source_label }}</div>
+                                                <div class="text-[11px] text-base-content/65">Received {{ lot.received_at }}</div>
+                                            </div>
+                                            <div class="text-right">
+                                                <div class="font-bold text-primary">{{ lot.remaining_qty }} left</div>
+                                                <div class="text-[11px] text-base-content/75">@ {{ formatCurrency(lot.unit_cost) }}</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        </template>
                     </tbody>
                 </table>
             </div>
@@ -327,6 +480,7 @@ const formatCurrency = (value) =>
                 </div>
             </div>
         </Card>
+        </template>
 
         <div v-if="showPlantModal" class="modal modal-open">
             <div class="modal-box max-w-lg bg-base-100 text-base-content border border-primary/25 space-y-4">
@@ -344,6 +498,36 @@ const formatCurrency = (value) =>
                         <fieldset class="fieldset sm:col-span-2">
                             <legend class="fieldset-legend text-xs font-semibold">Plant Name</legend>
                             <Input v-model="plantForm.name" required />
+                            <div
+                                v-if="selectedCatalogSuggestion"
+                                class="mt-1.5 flex items-center justify-between rounded-box border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs"
+                            >
+                                <span>
+                                    Linked from <strong>{{ selectedCatalogSuggestion.supplier_name }}</strong> ({{ formatCurrency(selectedCatalogSuggestion.unit_price) }})
+                                </span>
+                                <button type="button" class="btn btn-ghost btn-xs" @click="clearCatalogSuggestion">Clear</button>
+                            </div>
+                            <div
+                                v-else-if="matchingCatalogSuggestions.length > 0"
+                                class="mt-1.5 rounded-box border border-base-300 bg-base-200 p-2 space-y-1"
+                            >
+                                <div class="text-[11px] font-semibold uppercase tracking-wider text-base-content/65">
+                                    Suggestions from Supplier Catalogs
+                                </div>
+                                <button
+                                    v-for="s in matchingCatalogSuggestions"
+                                    :key="s.id"
+                                    type="button"
+                                    class="w-full flex items-center justify-between rounded-box bg-base-100 hover:bg-primary/10 border border-base-300 px-2.5 py-1.5 text-xs text-left cursor-pointer"
+                                    @click="applyCatalogSuggestion(s)"
+                                >
+                                    <span>
+                                        <strong>{{ s.suggested_plant_name }}</strong>
+                                        <span class="text-base-content/65"> · {{ s.supplier_name }}</span>
+                                    </span>
+                                    <span class="font-semibold text-primary">{{ formatCurrency(s.unit_price) }}</span>
+                                </button>
+                            </div>
                         </fieldset>
                         <fieldset class="fieldset sm:col-span-2">
                             <legend class="fieldset-legend text-xs font-semibold">Classification</legend>
@@ -387,20 +571,90 @@ const formatCurrency = (value) =>
         <div v-if="restockPlant" class="modal modal-open">
             <div class="modal-box max-w-md bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <h3 class="font-display text-base uppercase text-primary">Restock {{ restockPlant.name }}</h3>
-                <form class="space-y-4" @submit.prevent="submitRestock">
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">
-                            Quantity to Add (Current: {{ restockPlant.stock_quantity }})
-                        </legend>
-                        <Input v-model.number="restockForm.quantity" type="number" min="1" required />
-                    </fieldset>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">Updated Unit Cost (optional)</legend>
-                        <Input v-model.number="restockForm.cost_price" type="number" step="0.01" min="0" />
-                    </fieldset>
+                <form class="space-y-3" @submit.prevent="submitRestock">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">
+                                Quantity (Current: {{ restockPlant.stock_quantity }})
+                            </legend>
+                            <Input v-model.number="restockForm.quantity" type="number" min="1" required />
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Updated Unit Cost</legend>
+                            <Input v-model.number="restockForm.cost_price" type="number" step="0.01" min="0" />
+                        </fieldset>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Restock Date</legend>
+                            <Input v-model="restockForm.restocked_at" type="date" required />
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Supplier</legend>
+                            <select
+                                v-model="restockForm.supplier_id"
+                                class="select w-full bg-base-100 border-primary/30"
+                                @change="onSingleSupplierChange"
+                            >
+                                <option value="">Custom / Walk-in</option>
+                                <option v-for="s in suppliers" :key="s.id" :value="s.id">
+                                    {{ s.name }}
+                                    <template v-if="s.prices?.[String(restockPlant.id)] !== undefined">
+                                        ({{ formatCurrency(s.prices[String(restockPlant.id)]) }})
+                                    </template>
+                                </option>
+                            </select>
+                        </fieldset>
+                    </div>
+
+                    <div v-if="isSingleRestockPastDate" role="alert" class="alert alert-warning alert-soft text-xs py-2">
+                        <AlertTriangle class="w-4 h-4 shrink-0" />
+                        <span>Past date selected. Uncheck below if already counted or sold.</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <fieldset v-if="!restockForm.supplier_id" class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Source (optional)</legend>
+                            <Input v-model="restockForm.source" placeholder="e.g. Walk-in" />
+                        </fieldset>
+                        <fieldset :class="['fieldset', restockForm.supplier_id ? 'sm:col-span-2' : '']">
+                            <legend class="fieldset-legend text-xs font-semibold">Notes (optional)</legend>
+                            <Input v-model="restockForm.notes" placeholder="Optional note" />
+                        </fieldset>
+                    </div>
+
+                    <label class="flex items-start gap-2.5 rounded-box border border-base-300 bg-base-200 px-3 py-2 cursor-pointer">
+                        <input
+                            v-model="restockForm.stock_applied"
+                            type="checkbox"
+                            class="checkbox checkbox-primary checkbox-sm mt-0.5"
+                        />
+                        <span class="text-xs leading-snug">
+                            <span class="block font-semibold text-base-content">Also add quantity to current stock</span>
+                            <span class="block text-base-content/70">Uncheck for past history-only entry.</span>
+                        </span>
+                    </label>
+
+                    <label
+                        v-if="restockForm.supplier_id && restockForm.stock_applied && !isSingleRestockPastDate"
+                        class="flex items-start gap-2.5 rounded-box border border-primary/30 bg-primary/5 px-3 py-2 cursor-pointer"
+                    >
+                        <input
+                            v-model="restockForm.update_supplier_prices"
+                            type="checkbox"
+                            class="checkbox checkbox-primary checkbox-sm mt-0.5"
+                        />
+                        <span class="text-xs leading-snug">
+                            <span class="block font-semibold text-base-content">Save price to {{ selectedSingleSupplier?.name }}'s pricelist</span>
+                        </span>
+                    </label>
+
                     <div class="modal-action">
                         <Button variant="outline" @click="restockPlant = null">Cancel</Button>
-                        <Button type="submit" :disabled="restockForm.processing">Add Stock</Button>
+                        <Button type="submit" :disabled="restockForm.processing">
+                            {{ restockForm.stock_applied ? 'Add Stock' : 'Log Past Restock' }}
+                        </Button>
                     </div>
                 </form>
             </div>

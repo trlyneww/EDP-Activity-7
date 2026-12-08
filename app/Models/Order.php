@@ -11,8 +11,10 @@ class Order extends Model
     protected $fillable = [
         'customer_id',
         'personnel_id',
+        'delivery_id',
         'ordered_at',
         'status',
+        'stock_deducted',
         'order_discount',
         'price_type',
         'commission_amount',
@@ -22,6 +24,7 @@ class Order extends Model
     protected function casts(): array
     {
         return [
+            'stock_deducted' => 'boolean',
             'order_discount' => 'decimal:2',
             'commission_amount' => 'decimal:2',
             'commission_rate' => 'decimal:4',
@@ -36,6 +39,11 @@ class Order extends Model
     public function personnel(): BelongsTo
     {
         return $this->belongsTo(Personnel::class);
+    }
+
+    public function delivery(): BelongsTo
+    {
+        return $this->belongsTo(Delivery::class);
     }
 
     public function items(): HasMany

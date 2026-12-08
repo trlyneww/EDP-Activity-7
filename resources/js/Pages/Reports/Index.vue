@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -10,6 +10,8 @@ import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
 import SalesTrendChart from '@/Components/Reports/SalesTrendChart.vue';
+import RestockAnalyticsTab from '@/Components/Reports/RestockAnalyticsTab.vue';
+import DeliveryAnalyticsTab from '@/Components/Reports/DeliveryAnalyticsTab.vue';
 import { PRICE_TYPE_LABELS } from '@/lib/statusStyles';
 import { TREND_PERIOD_OPTIONS, normalizeTrendSeries } from '@/lib/trendSeries';
 import {
@@ -40,13 +42,34 @@ const props = defineProps({
     exportHistoryTotal: { type: Number, default: 0 },
     exportLimit: { type: Number, default: 5 },
     reportTypes: { type: Array, required: true },
+    restockAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, bySupplier: [], topPlants: [] }) },
+    deliveryAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, byArea: [], recentTrips: [] }) },
+    activeTab: { type: String, default: 'sales' },
     filters: { type: Object, required: true },
 });
 
 const dateFrom = ref(props.filters.date_from ?? '');
 const dateTo = ref(props.filters.date_to ?? '');
 const status = ref(props.filters.status || 'delivered');
+const restockMode = ref(props.filters.restock_mode || 'all');
+const currentTab = ref(['sales', 'restocks', 'deliveries'].includes(props.activeTab) ? props.activeTab : 'sales');
 const generatingType = ref(null);
+
+watch(
+    () => props.activeTab,
+    (next) => {
+        if (['sales', 'restocks', 'deliveries'].includes(next)) {
+            currentTab.value = next;
+        }
+    },
+);
+
+watch(
+    () => props.filters.restock_mode,
+    (next) => {
+        restockMode.value = next || 'all';
+    },
+);
 
 const { confirmAction } = useConfirm();
 
@@ -54,20 +77,33 @@ const applyFilters = (nextExportLimit = props.exportLimit) => {
     router.get(
         '/reports',
         {
+            tab: currentTab.value !== 'sales' ? currentTab.value : undefined,
             date_from: dateFrom.value || undefined,
             date_to: dateTo.value || undefined,
             status: status.value || undefined,
+            restock_mode: restockMode.value !== 'all' ? restockMode.value : undefined,
             exports_limit: nextExportLimit !== 5 ? nextExportLimit : undefined,
         },
         { preserveState: true, replace: true },
     );
 };
 
+const changeRestockMode = (mode) => {
+    restockMode.value = mode;
+    currentTab.value = 'restocks';
+    applyFilters();
+};
+
 const resetFilters = () => {
     dateFrom.value = '';
     dateTo.value = '';
     status.value = 'delivered';
-    router.get('/reports', {}, { preserveState: true, replace: true });
+    restockMode.value = 'all';
+    router.get(
+        '/reports',
+        { tab: currentTab.value !== 'sales' ? currentTab.value : undefined },
+        { preserveState: true, replace: true },
+    );
 };
 
 const toggleExportLimit = () => {
@@ -91,6 +127,7 @@ const generateReport = async (reportType, trendPeriod = null) => {
         {
             report_type: reportType,
             trend_period: trendPeriod,
+            restock_mode: restockMode.value,
             date_from: dateFrom.value || null,
             date_to: dateTo.value || null,
             status: status.value || null,
@@ -263,13 +300,27 @@ const visibleExports = computed(() =>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
                 <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Reports &amp; Analytics</h1>
+                    <h1 class="font-display text-lg uppercase text-primary">
+                        {{
+                            currentTab === 'restocks'
+                                ? 'Restocks & Suppliers Reports'
+                                : currentTab === 'deliveries'
+                                  ? 'Delivery Trips Reports'
+                                  : 'Sales & Profit Reports'
+                        }}
+                    </h1>
                     <p class="text-xs text-base-content/70">
-                        Sales performance, margins, customer funnel, and recent exports
+                        {{
+                            currentTab === 'restocks'
+                                ? 'Restock spend trends, supplier comparisons & top restocked plants'
+                                : currentTab === 'deliveries'
+                                  ? 'Delivery trip performance, Bicol area coverage & supplier sourcing share'
+                                  : 'Sales performance, margins, customer funnel, and recent exports'
+                        }}
                     </p>
                 </div>
 
-                <div class="flex flex-wrap gap-2">
+                <div v-if="currentTab === 'sales'" class="flex flex-wrap items-center gap-2">
                     <Button
                         v-for="rt in reportTypes"
                         :key="rt"
@@ -295,7 +346,7 @@ const visibleExports = computed(() =>
                     <legend class="fieldset-legend text-xs font-semibold">To Date</legend>
                     <Input v-model="dateTo" type="date" />
                 </fieldset>
-                <fieldset class="fieldset">
+                <fieldset v-if="currentTab === 'sales'" class="fieldset">
                     <legend class="fieldset-legend text-xs font-semibold">Order Status</legend>
                     <select v-model="status" class="select bg-base-100 border-primary/30 w-auto">
                         <option value="delivered">Delivered (Realized Sales)</option>
@@ -306,7 +357,7 @@ const visibleExports = computed(() =>
                 </fieldset>
                 <Button type="submit" variant="secondary">Apply</Button>
                 <Button
-                    v-if="dateFrom || dateTo || status !== 'delivered'"
+                    v-if="dateFrom || dateTo || status !== 'delivered' || restockMode !== 'all'"
                     type="button"
                     variant="ghost"
                     @click="resetFilters"
@@ -316,6 +367,7 @@ const visibleExports = computed(() =>
             </form>
         </Card>
 
+        <template v-if="currentTab === 'sales'">
         <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
             <div class="stat">
                 <div class="stat-figure text-primary">
@@ -786,6 +838,23 @@ const visibleExports = computed(() =>
                 </div>
             </Card>
         </div>
+        </template>
+
+        <RestockAnalyticsTab
+            v-else-if="currentTab === 'restocks'"
+            :analytics="restockAnalytics"
+            :restock-mode="restockMode"
+            :generating-type="generatingType"
+            @change-mode="changeRestockMode"
+            @export-restocks="generateReport('Restock Report')"
+        />
+
+        <DeliveryAnalyticsTab
+            v-else
+            :analytics="deliveryAnalytics"
+            :generating-type="generatingType"
+            @export-deliveries="generateReport('Delivery Trips Report')"
+        />
 
         <Card>
             <template #header>

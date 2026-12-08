@@ -53,9 +53,11 @@ class OrdersTest extends TestCase
             ])
             ->assertSessionHas('success');
 
-        $this->assertSame(17, $plant->fresh()->stock_quantity);
+        // Pending orders must NOT deduct stock until delivered/completed.
+        $this->assertSame(20, $plant->fresh()->stock_quantity);
 
         $order = Order::with('items')->firstOrFail();
+        $this->assertFalse($order->stock_deducted);
         $this->assertEquals(210.0, (float) $order->items[0]->unit_price); // 220 - 10 bulk disc
         $this->assertEquals(10.0, (float) $order->items[0]->item_discount);
         $this->assertEquals(0.0, (float) $order->commission_amount); // no commission until delivered
@@ -75,6 +77,8 @@ class OrdersTest extends TestCase
             ->assertSessionHas('success');
         $order->refresh();
         $this->assertSame('delivered', $order->status);
+        $this->assertTrue($order->stock_deducted);
+        $this->assertSame(17, $plant->fresh()->stock_quantity);
         // ((3 * 210 - 20) - 3 * 100) * 0.10 = (610 - 300) * 0.10 = 31.0
         $this->assertEquals(31.0, (float) $order->commission_amount);
 
@@ -94,6 +98,7 @@ class OrdersTest extends TestCase
             ])
             ->assertSessionHas('success');
         $order->refresh()->load('items');
+        $this->assertSame(17, $plant->fresh()->stock_quantity);
         $this->assertEquals(230.0, (float) $order->items[0]->unit_price);
         $this->assertEquals(20.0, (float) $order->items[0]->item_discount);
 
@@ -102,6 +107,26 @@ class OrdersTest extends TestCase
             ->assertSessionHas('success');
         $this->assertSame(20, $plant->fresh()->stock_quantity);
         $this->assertDatabaseCount('orders', 0);
+
+        // Creating and deleting a pending order leaves stock untouched
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'ordered_at' => '2026-12-06',
+                'status' => 'will_order',
+                'price_type' => 'retail',
+                'items' => [
+                    ['plant_id' => $plant->id, 'quantity' => 4],
+                ],
+            ])
+            ->assertSessionHas('success');
+        $this->assertSame(20, $plant->fresh()->stock_quantity);
+
+        $pendingOrder = Order::firstOrFail();
+        $this->actingAs($user)
+            ->delete("/orders/{$pendingOrder->id}")
+            ->assertSessionHas('success');
+        $this->assertSame(20, $plant->fresh()->stock_quantity);
     }
 
     public function test_orders_support_column_sorting(): void

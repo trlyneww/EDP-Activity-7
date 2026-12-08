@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -9,6 +9,7 @@ import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
 import OrderPosModal from '@/Components/Orders/OrderPosModal.vue';
+import DeliverySchedulePanel from '@/Components/Orders/DeliverySchedulePanel.vue';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
 import { Plus, Search, Trash2, Edit3, Receipt } from 'lucide-vue-next';
 
@@ -18,9 +19,33 @@ const props = defineProps({
     customers: { type: Array, required: true },
     plants: { type: Array, required: true },
     personnel: { type: Array, required: true },
+    deliveries: { type: Array, default: () => [] },
+    deliveryCandidates: { type: Array, default: () => [] },
+    suppliers: { type: Array, default: () => [] },
+    deliveryAreas: {
+        type: Array,
+        default: () => [
+            'Albay',
+            'Camarines Norte',
+            'Camarines Sur',
+            'Camarines Sur (Partido)',
+            'Catanduanes',
+            'Masbate',
+            'Sorsogon',
+            'Other',
+        ],
+    },
+    activeTab: { type: String, default: 'orders' },
 });
 
 const statusLabels = ORDER_STATUS_LABELS;
+const currentTab = ref(props.activeTab === 'deliveries' ? 'deliveries' : 'orders');
+watch(
+    () => props.activeTab,
+    (next) => {
+        currentTab.value = next === 'deliveries' ? 'deliveries' : 'orders';
+    },
+);
 
 const searchInput = ref(props.filters.search ?? '');
 const statusFilter = ref(props.filters.status ?? '');
@@ -123,8 +148,16 @@ const formatCurrency = (value) =>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
                 <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Orders</h1>
-                    <p class="text-xs text-base-content/70">{{ orders.total }} sales orders with live margin &amp; commission tracking</p>
+                    <h1 class="font-display text-lg uppercase text-primary">
+                        {{ currentTab === 'deliveries' ? 'Delivery Schedules' : 'Orders' }}
+                    </h1>
+                    <p class="text-xs text-base-content/70">
+                        {{
+                            currentTab === 'deliveries'
+                                ? 'Group area orders into truck trips & manage pre-delivery supplier sourcing'
+                                : `${orders.total} sales orders with live margin & commission tracking`
+                        }}
+                    </p>
                 </div>
 
                 <Button size="sm" @click="openCreate">
@@ -134,6 +167,17 @@ const formatCurrency = (value) =>
             </div>
         </template>
 
+        <DeliverySchedulePanel
+            v-if="currentTab === 'deliveries'"
+            :deliveries="deliveries"
+            :candidates="deliveryCandidates"
+            :areas="deliveryAreas"
+            :personnel="personnel"
+            :suppliers="suppliers"
+            @open-receipt="receiptOrder = $event"
+        />
+
+        <template v-else>
         <Card>
             <div class="flex flex-wrap items-center gap-3">
                 <form class="flex-1 min-w-60 flex gap-2" @submit.prevent="applyFilters">
@@ -209,6 +253,15 @@ const formatCurrency = (value) =>
                                     <div v-if="order.personnel_name" class="mt-1 text-base-content/75">
                                         {{ order.personnel_name }} ({{ formatCurrency(order.commission_amount) }})
                                     </div>
+                                    <div v-if="order.delivery" class="mt-1">
+                                        <button
+                                            type="button"
+                                            class="badge badge-xs badge-outline border-primary/40 text-primary cursor-pointer"
+                                            @click="router.get('/orders', { tab: 'deliveries' })"
+                                        >
+                                            Trip #{{ order.delivery.id }} · {{ order.delivery.delivery_date }}
+                                        </button>
+                                    </div>
                                 </td>
                                 <td class="whitespace-nowrap">
                                     <select
@@ -262,6 +315,15 @@ const formatCurrency = (value) =>
                                                         (disc -{{ formatCurrency(item.item_discount) }}/ea)
                                                     </span>
                                                 </div>
+                                                <div v-if="item.lot_allocations?.length" class="mt-1 flex flex-wrap gap-1">
+                                                    <span
+                                                        v-for="alloc in item.lot_allocations"
+                                                        :key="alloc.id"
+                                                        class="badge badge-xs badge-ghost border-base-300 text-[10px]"
+                                                    >
+                                                        {{ alloc.quantity }}× {{ alloc.supplier_name }} @ {{ formatCurrency(alloc.unit_cost) }}
+                                                    </span>
+                                                </div>
                                             </div>
                                             <div class="font-semibold text-primary">{{ formatCurrency(item.line_total) }}</div>
                                         </div>
@@ -289,6 +351,7 @@ const formatCurrency = (value) =>
                 </div>
             </div>
         </Card>
+        </template>
 
         <OrderPosModal
             :open="showOrderModal"

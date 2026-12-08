@@ -1,0 +1,225 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Classification;
+use App\Models\Customer;
+use App\Models\Delivery;
+use App\Models\Order;
+use App\Models\Personnel;
+use App\Models\Plant;
+use App\Models\User;
+use App\Services\DeliveryService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+class DeliveryScheduleTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function createUser(): User
+    {
+        return User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_location_resolver_maps_bicol_areas_and_municipalities(): void
+    {
+        $service = app(DeliveryService::class);
+
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Naga', 'is_na' => false],
+            $service->resolveLocation('Cam Sur, Naga')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur (Partido)', 'municipality' => 'Goa', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Goa')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur (Partido)', 'municipality' => 'Partido', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Partido')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur (Partido)', 'municipality' => 'San Jose', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, San Jose, Brgy. Del Carmen Pob.')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Malilipot', 'is_na' => false],
+            $service->resolveLocation('Albay, Malilipot, San Jose')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'San Jose', 'is_na' => false],
+            $service->resolveLocation('Nabua, San Jose')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Norte', 'municipality' => 'Santa Elena', 'is_na' => false],
+            $service->resolveLocation('Camarines Norte, Santa Elena')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Norte', 'municipality' => 'Daet', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Daet')
+        );
+        $this->assertSame(
+            ['area' => 'Catanduanes', 'municipality' => 'Virac', 'is_na' => false],
+            $service->resolveLocation('Catanduanes, Virac')
+        );
+        $this->assertSame(
+            ['area' => 'Masbate', 'municipality' => 'Cataingan', 'is_na' => false],
+            $service->resolveLocation('Masbate, Cataingan')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Guinobatan', 'is_na' => false],
+            $service->resolveLocation('Albay, Guinobatan, Poblacion')
+        );
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Bulan', 'is_na' => false],
+            $service->resolveLocation('Sorsogon, Bulan')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Iriga', 'is_na' => false],
+            $service->resolveLocation('Iriga')
+        );
+        $this->assertSame(
+            ['area' => 'Other', 'municipality' => 'Unspecified (N/A)', 'is_na' => true],
+            $service->resolveLocation('N/A')
+        );
+    }
+
+    public function test_schedule_complete_backfill_and_delete_delivery_workflow(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Guimaras Mango',
+            'price' => 200,
+            'cost_price' => 100,
+            'stock_quantity' => 5,
+        ]);
+
+        $custWait = Customer::create(['first_name' => 'Ana', 'last_name' => 'Cruz', 'address' => 'Albay, Legazpi', 'lead_status' => 'converted']);
+        $custFollow = Customer::create(['first_name' => 'Ben', 'last_name' => 'Lim', 'address' => 'Albay, Daraga', 'lead_status' => 'new']);
+        $custBackfill = Customer::create(['first_name' => 'Cara', 'last_name' => 'Diaz', 'address' => 'Sorsogon, Bulan', 'lead_status' => 'converted']);
+        $driver = Personnel::create(['first_name' => 'Leo', 'last_name' => 'Tan', 'status' => 'active']);
+
+        $waitingOrder = Order::create([
+            'customer_id' => $custWait->id,
+            'ordered_at' => 'N/A',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $waitingOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 200, 'cost_price' => 100]);
+
+        $followOrder = Order::create([
+            'customer_id' => $custFollow->id,
+            'ordered_at' => '2026-12-01',
+            'status' => 'will_order',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $followOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 3, 'unit_price' => 200, 'cost_price' => 100]);
+
+        $deliveredUnbatched = Order::create([
+            'customer_id' => $custBackfill->id,
+            'ordered_at' => '2026-10-15',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 20,
+        ]);
+        $deliveredUnbatched->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 200, 'cost_price' => 100]);
+
+        // 1. Orders page provides planner candidates & active tab flag
+        $this->actingAs($user)
+            ->get('/orders?tab=deliveries')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Orders/Index')
+                ->where('activeTab', 'deliveries')
+                ->has('deliveryCandidates', 3)
+            );
+
+        // 2. Schedule an upcoming Albay delivery (optional driver left null, promotes will_order -> waiting_delivery)
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-10',
+                'area' => 'Albay',
+                'personnel_id' => null,
+                'status' => 'scheduled',
+                'notes' => 'Morning highway route',
+                'order_ids' => [$waitingOrder->id, $followOrder->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $scheduled = Delivery::where('area', 'Albay')->firstOrFail();
+        $this->assertSame('scheduled', $scheduled->status);
+        $this->assertSame($scheduled->id, $waitingOrder->fresh()->delivery_id);
+        $this->assertSame('waiting_delivery', $followOrder->fresh()->status);
+        $this->assertEquals(0.0, (float) $waitingOrder->fresh()->commission_amount);
+
+        // Stock must NOT be touched when scheduling (deducted only upon completion)
+        $this->assertSame(5, $plant->fresh()->stock_quantity);
+
+        // 3. Complete the scheduled delivery with driver assigned -> fills N/A ordered_at, preserves dated ordered_at, calculates 10% profit commission
+        $this->actingAs($user)
+            ->post("/deliveries/{$scheduled->id}/complete", [
+                'personnel_id' => $driver->id,
+                'delivery_date' => '2026-12-11',
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $scheduled->refresh();
+        $waitingOrder->refresh();
+        $followOrder->refresh();
+
+        $this->assertSame('completed', $scheduled->status);
+        $this->assertSame($driver->id, $scheduled->personnel_id);
+        $this->assertSame('2026-12-11', $waitingOrder->ordered_at); // N/A backfilled
+        $this->assertSame('2026-12-01', $followOrder->ordered_at);  // Already dated preserved
+        $this->assertSame('delivered', $waitingOrder->status);
+        $this->assertSame('delivered', $followOrder->status);
+        // Profit on waitingOrder: (4 * 200) - (4 * 100) = 400; 10% comm = 40
+        $this->assertEquals(40.0, (float) $waitingOrder->commission_amount);
+        // Profit on followOrder: (3 * 200) - (3 * 100) = 300; 10% comm = 30
+        $this->assertEquals(30.0, (float) $followOrder->commission_amount);
+        // Completing the delivery deducts available nursery stock (5 needed >= 5 available -> 0 remaining)
+        $this->assertSame(0, $plant->fresh()->stock_quantity);
+
+        // 4. Backfill an unbatched historical delivered order directly as completed
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-10-15',
+                'area' => 'Sorsogon',
+                'personnel_id' => null,
+                'status' => 'completed',
+                'notes' => 'October Sorsogon backfill',
+                'order_ids' => [$deliveredUnbatched->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $backfill = Delivery::where('area', 'Sorsogon')->firstOrFail();
+        $this->assertSame('completed', $backfill->status);
+        $this->assertSame($backfill->id, $deliveredUnbatched->fresh()->delivery_id);
+        $this->assertEquals(20.0, (float) $deliveredUnbatched->fresh()->commission_amount); // preserved
+
+        // 5. Deleting a delivery schedule unlinks orders without deleting them
+        $this->actingAs($user)
+            ->delete("/deliveries/{$backfill->id}")
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseMissing('deliveries', ['id' => $backfill->id]);
+        $this->assertNull($deliveredUnbatched->fresh()->delivery_id);
+        $this->assertDatabaseHas('orders', ['id' => $deliveredUnbatched->id]);
+    }
+}

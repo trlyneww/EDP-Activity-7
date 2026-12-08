@@ -3,8 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Customer;
+use App\Models\Delivery;
 use App\Models\ExportHistory;
 use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Restock;
 use App\Services\ReportService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -28,27 +31,33 @@ class ReportController extends Controller
 
     public function index(Request $request, ReportService $reports): Response
     {
+        $rawTab = (string) $request->query('tab', 'sales');
+        $activeTab = in_array($rawTab, ['sales', 'restocks', 'deliveries'], true) ? $rawTab : 'sales';
+
         $data = $reports->getReportData(
             dateFrom: trim((string) $request->query('date_from', '')),
             dateTo: trim((string) $request->query('date_to', '')),
             rawStatus: (string) $request->query('status', 'delivered'),
             exportLimit: (int) $request->query('exports_limit', 5),
+            rawRestockMode: (string) $request->query('restock_mode', 'all'),
         );
 
         return Inertia::render('Reports/Index', [
             ...$data,
             'reportTypes' => self::REPORT_TYPES,
+            'activeTab' => $activeTab,
         ]);
     }
 
     public function generate(Request $request, ReportService $reports): RedirectResponse
     {
         $validated = $request->validate([
-            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report'])],
+            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report', 'Restock Report', 'Delivery Trips Report'])],
             'date_from' => ['nullable', 'string', 'max:30'],
             'date_to' => ['nullable', 'string', 'max:30'],
             'status' => ['nullable', 'string', 'max:40'],
             'trend_period' => ['nullable', Rule::in(self::TREND_PERIODS)],
+            'restock_mode' => ['nullable', Rule::in(ReportService::RESTOCK_MODES)],
         ]);
 
         $type = $validated['report_type'];
@@ -57,10 +66,16 @@ class ReportController extends Controller
         $trendPeriod = in_array($validated['trend_period'] ?? 'daily', self::TREND_PERIODS, true)
             ? (string) ($validated['trend_period'] ?? 'daily')
             : 'daily';
+        $restockMode = in_array($validated['restock_mode'] ?? 'all', ReportService::RESTOCK_MODES, true)
+            ? (string) ($validated['restock_mode'] ?? 'all')
+            : 'all';
 
-        $csv = $type === 'Sales Trend Report'
-            ? $this->buildTrendCsv($reports, $trendPeriod, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status)
-            : $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status);
+        $csv = match ($type) {
+            'Sales Trend Report' => $this->buildTrendCsv($reports, $trendPeriod, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status),
+            'Restock Report' => $this->buildRestockCsv($validated['date_from'] ?? '', $validated['date_to'] ?? '', $restockMode),
+            'Delivery Trips Report' => $this->buildDeliveryTripsCsv($validated['date_from'] ?? '', $validated['date_to'] ?? ''),
+            default => $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status),
+        };
 
         $slug = $type === 'Sales Trend Report'
             ? "sales_trend_{$trendPeriod}"
@@ -220,6 +235,113 @@ class ReportController extends Controller
                 $row['revenue'],
                 $row['profit'],
                 $row['margin_pct'],
+            ]);
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return $csv;
+    }
+
+    private function buildRestockCsv(string $dateFrom, string $dateTo, string $restockMode): string
+    {
+        $restocks = Restock::query()
+            ->with(['supplier:id,name', 'items.plant.classification'])
+            ->when($dateFrom !== '', fn ($q) => $q->where('restocked_at', '>=', $dateFrom))
+            ->when($dateTo !== '', fn ($q) => $q->where('restocked_at', '<=', $dateTo))
+            ->when($restockMode === 'stock_applied', fn ($q) => $q->where('stock_applied', true))
+            ->when($restockMode === 'history_only', fn ($q) => $q->where('stock_applied', false))
+            ->orderByDesc('restocked_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $handle = fopen('php://temp', 'r+');
+        fputcsv($handle, ['Restock ID', 'Date', 'Mode', 'Supplier / Source', 'Plant', 'Classification', 'Qty', 'Unit Cost (PHP)', 'Line Total (PHP)', 'Notes']);
+
+        foreach ($restocks as $restock) {
+            $modeLabel = $restock->stock_applied ? 'Stock Added' : 'History Only';
+            $supplierLabel = $restock->supplier?->name ?? $restock->source ?? 'Walk-in / Custom';
+
+            foreach ($restock->items as $item) {
+                fputcsv($handle, [
+                    $restock->id,
+                    $restock->restocked_at,
+                    $modeLabel,
+                    $supplierLabel,
+                    $item->plant?->name ?? "Plant #{$item->plant_id}",
+                    $item->plant?->classification?->name ?? 'Uncategorized',
+                    (int) $item->quantity,
+                    round((float) ($item->unit_cost ?? 0), 2),
+                    round((float) $item->line_total, 2),
+                    $restock->notes ?? '',
+                ]);
+            }
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return $csv;
+    }
+
+    private function buildDeliveryTripsCsv(string $dateFrom, string $dateTo): string
+    {
+        $deliveries = Delivery::query()
+            ->with(['personnel:id,first_name,last_name', 'sourcingItems', 'orders.items.plant:id,price,cost_price'])
+            ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
+            ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
+            ->orderByDesc('delivery_date')
+            ->orderByDesc('id')
+            ->get();
+
+        $handle = fopen('php://temp', 'r+');
+        fputcsv($handle, [
+            'Trip ID', 'Delivery Date', 'Area', 'Status', 'Personnel',
+            'Orders', 'Total Plants', 'Own Stock Plants', 'Supplier Sourced Plants',
+            'Net Revenue (PHP)', 'Net Profit (PHP)', 'Commissions (PHP)', 'Sourcing Spend (PHP)', 'Notes',
+        ]);
+
+        foreach ($deliveries as $delivery) {
+            $tripPlants = 0;
+            $tripRev = 0.0;
+            $tripCost = 0.0;
+            $tripComm = 0.0;
+
+            foreach ($delivery->orders as $order) {
+                $gross = (float) $order->items->sum(
+                    fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+                );
+                $cost = (float) $order->items->sum(
+                    fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
+                );
+                $tripRev += max(0.0, $gross - (float) ($order->order_discount ?? 0));
+                $tripCost += $cost;
+                $tripComm += (float) ($order->commission_amount ?? 0);
+                $tripPlants += (int) $order->items->sum('quantity');
+            }
+
+            $sourcedPlants = min($tripPlants, (int) $delivery->sourcingItems->sum('quantity'));
+            $ownPlants = max(0, $tripPlants - $sourcedPlants);
+            $sourcingSpend = (float) $delivery->sourcingItems->sum('line_total');
+
+            fputcsv($handle, [
+                $delivery->id,
+                $delivery->delivery_date,
+                $delivery->area,
+                ucfirst((string) $delivery->status),
+                $delivery->personnel ? trim($delivery->personnel->first_name.' '.$delivery->personnel->last_name) : '',
+                $delivery->orders->count(),
+                $tripPlants,
+                $ownPlants,
+                $sourcedPlants,
+                round($tripRev, 2),
+                round($tripRev - $tripCost - $tripComm, 2),
+                round($tripComm, 2),
+                round($sourcingSpend, 2),
+                $delivery->notes ?? '',
             ]);
         }
 

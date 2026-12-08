@@ -56,3 +56,10 @@ Read `docs/README.md` to locate project knowledge before making domain or archit
 - `docs/plans/` — Roadmaps and upcoming feature plans.
 - `docs/todos/` — Queued tasks and step-by-step to-do lists.
 - `docs/private/` — Local-only (gitignored) sales data and private notes, when present.
+
+## Communication Style
+
+- Always respond in plain, non-technical, everyday language.
+- After completing each request, briefly tell the user only what changed from their point of view (features, screens, buttons, behavior, or business data).
+- Do **not** mention code, file paths, file links, function or component names, database tables/columns, CSS/styling terms, commands, test counts, or build logs unless the user explicitly asks for technical details.
+- Keep responses short, clear, and focused on what the user will see or can do next.

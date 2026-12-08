@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class OrderItem extends Model
 {
@@ -11,6 +12,7 @@ class OrderItem extends Model
         'order_id',
         'plant_id',
         'quantity',
+        'stock_deducted_qty',
         'unit_price',
         'item_discount',
         'cost_price',
@@ -20,6 +22,7 @@ class OrderItem extends Model
     {
         return [
             'quantity' => 'integer',
+            'stock_deducted_qty' => 'integer',
             'unit_price' => 'decimal:2',
             'item_discount' => 'decimal:2',
             'cost_price' => 'decimal:2',
@@ -34,5 +37,10 @@ class OrderItem extends Model
     public function plant(): BelongsTo
     {
         return $this->belongsTo(Plant::class);
+    }
+
+    public function lotAllocations(): HasMany
+    {
+        return $this->hasMany(OrderItemLotAllocation::class);
     }
 }

@@ -1,0 +1,1324 @@
+<script setup>
+import { computed, ref, watch } from 'vue';
+import { router } from '@inertiajs/vue3';
+import Card from '@/Components/ui/Card.vue';
+import Button from '@/Components/ui/Button.vue';
+import Badge from '@/Components/ui/Badge.vue';
+import Input from '@/Components/ui/Input.vue';
+import { useConfirm } from '@/composables/useConfirm';
+import { ORDER_STATUS_LABELS, ORDER_STATUS_BADGE_VARIANT } from '@/lib/statusStyles';
+import {
+    AlertTriangle,
+    Calendar,
+    Check,
+    CheckCircle2,
+    ChevronDown,
+    ClipboardCopy,
+    MapPin,
+    Package,
+    Receipt,
+    Save,
+    Store,
+    Trash2,
+    Truck,
+    Users,
+    X,
+} from 'lucide-vue-next';
+
+const props = defineProps({
+    deliveries: { type: Array, required: true },
+    candidates: { type: Array, required: true },
+    areas: { type: Array, required: true },
+    personnel: { type: Array, required: true },
+    suppliers: { type: Array, default: () => [] },
+});
+
+const emit = defineEmits(['open-receipt']);
+
+const { confirmAction } = useConfirm();
+
+const selectedArea = ref(props.areas[0] ?? 'Albay');
+const deliveryDate = ref(new Date().toISOString().slice(0, 10));
+const deliveryMode = ref('scheduled');
+const selectedPersonnelId = ref('');
+const notes = ref('');
+
+const includeNaOrders = ref(false);
+const includeDeliveredOrders = ref(false);
+const includePickupOrders = ref(false);
+const selectedOrderIds = ref([]);
+const submitting = ref(false);
+
+const copiedOrderId = ref(null);
+const expandedTripId = ref(null);
+
+const completeModalTrip = ref(null);
+const completePersonnelId = ref('');
+const completeDate = ref('');
+const completingId = ref(null);
+const completeSourcingDraft = ref({});
+
+const plannerSourcing = ref({});
+const tripSourcingDrafts = ref({});
+const savingSourcingTripId = ref(null);
+
+const getSupplierPrice = (supplierId, plantId) => {
+    const supplier = props.suppliers.find((s) => Number(s.id) === Number(supplierId));
+    if (!supplier?.prices) return null;
+    const raw = supplier.prices[String(plantId)];
+    return raw !== undefined && raw !== null ? Number(raw) : null;
+};
+
+const formatSupplierOption = (supplier, plantId) => {
+    const price = getSupplierPrice(supplier.id, plantId);
+    return price !== null ? `${supplier.name} — ${formatCurrency(price)}` : `${supplier.name} (no saved price)`;
+};
+
+const areaCandidateStats = computed(() => {
+    const map = {};
+    for (const a of props.areas) {
+        map[a] = { ready: 0, followUp: 0 };
+    }
+    for (const ord of props.candidates) {
+        if (!map[ord.area]) continue;
+        if (ord.status === 'waiting_delivery') map[ord.area].ready++;
+        if (ord.status === 'will_order') map[ord.area].followUp++;
+    }
+    return map;
+});
+
+const matchingCandidates = computed(() =>
+    props.candidates.filter((ord) => {
+        if (ord.is_na_address) {
+            return includeNaOrders.value;
+        }
+        return ord.area === selectedArea.value;
+    }),
+);
+
+const groupByMunicipality = (list) => {
+    const groups = new Map();
+    for (const ord of list) {
+        const town = ord.municipality || 'General';
+        if (!groups.has(town)) groups.set(town, []);
+        groups.get(town).push(ord);
+    }
+    return Array.from(groups.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([municipality, orders]) => ({ municipality, orders }));
+};
+
+const orderBuckets = computed(() => {
+    const ready = matchingCandidates.value.filter((o) => o.status === 'waiting_delivery');
+    const followUp = matchingCandidates.value.filter((o) => o.status === 'will_order');
+    const pickup = includePickupOrders.value
+        ? matchingCandidates.value.filter((o) => o.status === 'will_pickup')
+        : [];
+    const delivered = includeDeliveredOrders.value
+        ? matchingCandidates.value.filter((o) => o.status === 'delivered')
+        : [];
+
+    const buckets = [
+        {
+            key: 'ready',
+            title: 'Ready for Delivery',
+            subtitle: 'Waiting Delivery orders in this area',
+            badgeVariant: 'warning',
+            headerClass: 'bg-amber-500/15 border-amber-500/30 dark:bg-amber-400/15 dark:border-amber-400/30',
+            allowCopyPhone: false,
+            orders: ready,
+            groups: groupByMunicipality(ready),
+        },
+        {
+            key: 'follow_up',
+            title: 'Follow-Up / Convince',
+            subtitle: 'Will Order leads nearby — message to include in this trip (auto-promoted when saved)',
+            badgeVariant: 'info',
+            headerClass: 'bg-sky-500/15 border-sky-500/30 dark:bg-sky-400/15 dark:border-sky-400/30',
+            allowCopyPhone: true,
+            orders: followUp,
+            groups: groupByMunicipality(followUp),
+        },
+    ];
+
+    if (includePickupOrders.value) {
+        buckets.push({
+            key: 'pickup',
+            title: 'Will Pickup Orders',
+            subtitle: 'Pickup customers in this area if converting to delivery',
+            badgeVariant: 'purple',
+            headerClass: 'bg-violet-500/15 border-violet-500/30 dark:bg-violet-400/15 dark:border-violet-400/30',
+            allowCopyPhone: true,
+            orders: pickup,
+            groups: groupByMunicipality(pickup),
+        });
+    }
+
+    if (includeDeliveredOrders.value) {
+        buckets.push({
+            key: 'delivered',
+            title: 'Unbatched Delivered (Historical Backfill)',
+            subtitle: 'Previously delivered orders not yet grouped into a delivery record',
+            badgeVariant: 'success',
+            headerClass: 'bg-emerald-500/15 border-emerald-500/30 dark:bg-emerald-400/15 dark:border-emerald-400/30',
+            allowCopyPhone: false,
+            orders: delivered,
+            groups: groupByMunicipality(delivered),
+        });
+    }
+
+    return buckets;
+});
+
+const selectedSet = computed(() => new Set(selectedOrderIds.value));
+
+const selectedOrders = computed(() =>
+    props.candidates.filter((o) => selectedSet.value.has(o.id)),
+);
+
+const toggleOrderSelection = (orderId) => {
+    const idx = selectedOrderIds.value.indexOf(orderId);
+    if (idx === -1) {
+        selectedOrderIds.value.push(orderId);
+    } else {
+        selectedOrderIds.value.splice(idx, 1);
+    }
+};
+
+const selectMany = (orders, select = true) => {
+    const next = new Set(selectedOrderIds.value);
+    for (const o of orders) {
+        if (select) next.add(o.id);
+        else next.delete(o.id);
+    }
+    selectedOrderIds.value = Array.from(next);
+};
+
+const allInGroupSelected = (orders) =>
+    orders.length > 0 && orders.every((o) => selectedSet.value.has(o.id));
+
+const switchArea = (area) => {
+    selectedArea.value = area;
+    selectedOrderIds.value = [];
+};
+
+const onModeChange = () => {
+    if (deliveryMode.value === 'completed') {
+        includeDeliveredOrders.value = true;
+    }
+};
+
+const copyPhone = async (order) => {
+    if (!order.customer_contact) return;
+    try {
+        await navigator.clipboard.writeText(order.customer_contact);
+        copiedOrderId.value = order.id;
+        setTimeout(() => {
+            if (copiedOrderId.value === order.id) copiedOrderId.value = null;
+        }, 1800);
+    } catch {
+        // Ignore clipboard errors in restricted environments
+    }
+};
+
+const loadSummary = computed(() => {
+    const map = new Map();
+    let totalPlants = 0;
+    let totalRevenue = 0;
+    let totalOrderDiscount = 0;
+    let naDateCount = 0;
+
+    for (const ord of selectedOrders.value) {
+        totalRevenue += Number(ord.net_total || 0);
+        totalOrderDiscount += Number(ord.order_discount || 0);
+        if (!ord.ordered_at || ord.ordered_at === 'N/A') {
+            naDateCount++;
+        }
+        for (const item of ord.items) {
+            const qty = Number(item.quantity || 0);
+            totalPlants += qty;
+            if (!map.has(item.plant_id)) {
+                map.set(item.plant_id, {
+                    plant_id: item.plant_id,
+                    plant_name: item.plant_name,
+                    needed_qty: 0,
+                    stock_quantity: Number(item.stock_quantity || 0),
+                    own_cost_price: Number(item.own_cost_price ?? item.cost_price ?? 0),
+                });
+            }
+            map.get(item.plant_id).needed_qty += qty;
+        }
+    }
+
+    const loadList = Array.from(map.values())
+        .map((row) => {
+            const shortageQty = Math.max(0, row.needed_qty - row.stock_quantity);
+            const draft = plannerSourcing.value[row.plant_id];
+            const sourcingActive = Boolean(draft?.enabled && draft?.supplier_id && Number(draft?.quantity) > 0);
+            const sourcedQty = sourcingActive ? Math.min(row.needed_qty, Number(draft.quantity || 0)) : 0;
+            const sourcingUnitCost = sourcingActive ? Number(draft.unit_cost || 0) : 0;
+            const ownQty = Math.max(0, row.needed_qty - sourcedQty);
+            const totalPlantCost = ownQty * row.own_cost_price + sourcedQty * sourcingUnitCost;
+
+            return {
+                ...row,
+                shortage_qty: shortageQty,
+                sourced_qty: sourcedQty,
+                sourcing_cost: sourcedQty * sourcingUnitCost,
+                total_plant_cost: totalPlantCost,
+            };
+        })
+        .sort((a, b) => b.needed_qty - a.needed_qty);
+
+    const shortageCount = loadList.filter((l) => l.shortage_qty > 0).length;
+    const totalCost = loadList.reduce((acc, row) => acc + row.total_plant_cost, 0);
+    const totalSourcingCost = loadList.reduce((acc, row) => acc + row.sourcing_cost, 0);
+    const grossProfit = Math.max(0, totalRevenue - totalCost);
+    const estCommission =
+        selectedPersonnelId.value !== '' ? Number((grossProfit * 0.1).toFixed(2)) : 0;
+
+    return {
+        loadList,
+        shortageCount,
+        totalPlants,
+        totalRevenue,
+        totalCost,
+        totalSourcingCost,
+        estCommission,
+        netProfit: totalRevenue - totalCost - estCommission,
+        naDateCount,
+    };
+});
+
+watch(
+    selectedOrders,
+    () => {
+        const plantRows = new Map();
+        for (const ord of selectedOrders.value) {
+            for (const item of ord.items) {
+                if (!plantRows.has(item.plant_id)) {
+                    plantRows.set(item.plant_id, {
+                        needed_qty: 0,
+                        stock_quantity: Number(item.stock_quantity || 0),
+                        own_cost_price: Number(item.own_cost_price ?? item.cost_price ?? 0),
+                    });
+                }
+                plantRows.get(item.plant_id).needed_qty += Number(item.quantity || 0);
+            }
+        }
+
+        const next = {};
+        for (const [pid, info] of plantRows.entries()) {
+            const shortage = Math.max(0, info.needed_qty - info.stock_quantity);
+            const existing = plannerSourcing.value[pid];
+            if (existing) {
+                next[pid] = {
+                    ...existing,
+                    enabled: existing.enabled || shortage > 0,
+                    quantity: existing.quantity > 0
+                        ? Math.min(info.needed_qty, existing.quantity)
+                        : (shortage > 0 ? shortage : info.needed_qty),
+                };
+            } else {
+                next[pid] = {
+                    enabled: shortage > 0,
+                    quantity: shortage > 0 ? shortage : info.needed_qty,
+                    supplier_id: '',
+                    unit_cost: info.own_cost_price > 0 ? info.own_cost_price : '',
+                };
+            }
+        }
+        plannerSourcing.value = next;
+    },
+    { deep: true },
+);
+
+const togglePlannerSourcing = (row) => {
+    const existing = plannerSourcing.value[row.plant_id];
+    const shortage = Math.max(0, row.needed_qty - row.stock_quantity);
+    if (!existing) {
+        plannerSourcing.value[row.plant_id] = {
+            enabled: true,
+            quantity: shortage > 0 ? shortage : row.needed_qty,
+            supplier_id: '',
+            unit_cost: row.own_cost_price > 0 ? row.own_cost_price : '',
+        };
+        return;
+    }
+    existing.enabled = !existing.enabled;
+    if (existing.enabled && (!existing.quantity || existing.quantity <= 0)) {
+        existing.quantity = shortage > 0 ? shortage : row.needed_qty;
+    }
+};
+
+const onPlannerSupplierChange = (row) => {
+    const draft = plannerSourcing.value[row.plant_id];
+    if (!draft) return;
+    if (!draft.supplier_id) {
+        draft.unit_cost = row.own_cost_price > 0 ? row.own_cost_price : '';
+        return;
+    }
+    const price = getSupplierPrice(draft.supplier_id, row.plant_id);
+    if (price !== null) {
+        draft.unit_cost = price;
+    }
+};
+
+const buildSourcingPayload = (draftMap, loadList) => {
+    const payload = [];
+    for (const row of loadList) {
+        const draft = draftMap[row.plant_id];
+        if (!draft?.enabled || !draft?.supplier_id) continue;
+        const qty = Number.parseInt(draft.quantity || 0, 10);
+        if (!qty || qty <= 0) continue;
+        payload.push({
+            plant_id: row.plant_id,
+            supplier_id: Number(draft.supplier_id),
+            quantity: Math.min(row.needed_qty, qty),
+            unit_cost: Number(draft.unit_cost || 0),
+        });
+    }
+    return payload;
+};
+
+const submitDelivery = async () => {
+    if (selectedOrders.value.length === 0 || !deliveryDate.value) return;
+
+    const isCompleted = deliveryMode.value === 'completed';
+    const promotedCount = selectedOrders.value.filter((o) => o.status === 'will_order').length;
+    const sourcingPayload = buildSourcingPayload(plannerSourcing.value, loadSummary.value.loadList);
+    const details = [
+        `${selectedOrders.value.length} order(s) · ${loadSummary.value.totalPlants} plants · ${formatCurrency(loadSummary.value.totalRevenue)}`,
+    ];
+    if (sourcingPayload.length > 0) {
+        details.push(`${sourcingPayload.length} external supplier purchase(s) totaling ${formatCurrency(loadSummary.value.totalSourcingCost)}.`);
+    }
+    if (!isCompleted && promotedCount > 0) {
+        details.push(`${promotedCount} "Will Order" order(s) will promote to Waiting Delivery.`);
+    }
+    if (isCompleted && loadSummary.value.naDateCount > 0) {
+        details.push(`${loadSummary.value.naDateCount} N/A-date order(s) will use ${deliveryDate.value}.`);
+    }
+
+    const ok = await confirmAction({
+        title: isCompleted ? 'Log Completed Delivery?' : 'Schedule Delivery Batch?',
+        message: `${isCompleted ? 'Record completed delivery' : 'Save scheduled delivery'} for ${selectedArea.value} on ${deliveryDate.value}?`,
+        detail: details.join(' '),
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: isCompleted ? 'warning' : 'primary',
+    });
+    if (!ok) return;
+
+    submitting.value = true;
+    router.post(
+        '/deliveries',
+        {
+            delivery_date: deliveryDate.value,
+            area: selectedArea.value,
+            personnel_id: selectedPersonnelId.value || null,
+            status: deliveryMode.value,
+            notes: notes.value || null,
+            order_ids: selectedOrderIds.value,
+            sourcing: sourcingPayload,
+        },
+        {
+            preserveScroll: true,
+            onSuccess: () => {
+                selectedOrderIds.value = [];
+                plannerSourcing.value = {};
+                notes.value = '';
+            },
+            onFinish: () => {
+                submitting.value = false;
+            },
+        },
+    );
+};
+
+const createDraftFromTrip = (trip) => {
+    const map = {};
+    for (const row of trip.load_sheet ?? []) {
+        const hasSavedSourcing = Number(row.sourced_qty || 0) > 0 && Boolean(row.supplier_id);
+        const shortage = Math.max(0, Number(row.shortage_qty || 0));
+        map[row.plant_id] = {
+            enabled: hasSavedSourcing || shortage > 0,
+            quantity: hasSavedSourcing ? Number(row.sourced_qty) : (shortage > 0 ? shortage : Number(row.needed_qty)),
+            supplier_id: hasSavedSourcing ? row.supplier_id : '',
+            unit_cost: hasSavedSourcing
+                ? Number(row.sourcing_unit_cost ?? 0)
+                : (Number(row.own_cost_price || 0) > 0 ? Number(row.own_cost_price) : ''),
+        };
+    }
+    return map;
+};
+
+const toggleTripExpanded = (trip) => {
+    if (expandedTripId.value === trip.id) {
+        expandedTripId.value = null;
+        return;
+    }
+    expandedTripId.value = trip.id;
+    tripSourcingDrafts.value[trip.id] = createDraftFromTrip(trip);
+};
+
+const onDraftSupplierChange = (draftMap, row) => {
+    const draft = draftMap[row.plant_id];
+    if (!draft) return;
+    if (!draft.supplier_id) {
+        draft.unit_cost = Number(row.own_cost_price || 0) > 0 ? Number(row.own_cost_price) : '';
+        return;
+    }
+    const price = getSupplierPrice(draft.supplier_id, row.plant_id);
+    if (price !== null) {
+        draft.unit_cost = price;
+    }
+};
+
+const saveTripSourcing = async (trip) => {
+    const draftMap = tripSourcingDrafts.value[trip.id] ?? {};
+    const payload = buildSourcingPayload(draftMap, trip.load_sheet ?? []);
+
+    const ok = await confirmAction({
+        title: `Save Supplier Sourcing for Trip #${trip.id}?`,
+        message: `Update external supplier purchases (${payload.length} plant variety(ies)) and recalculate trip cost?`,
+        confirmText: 'Save Sourcing',
+        cancelText: 'Cancel',
+    });
+    if (!ok) return;
+
+    savingSourcingTripId.value = trip.id;
+    router.put(
+        `/deliveries/${trip.id}/sourcing`,
+        { sourcing: payload },
+        {
+            preserveScroll: true,
+            onSuccess: () => {
+                const updated = props.deliveries.find((d) => d.id === trip.id);
+                if (updated) {
+                    tripSourcingDrafts.value[trip.id] = createDraftFromTrip(updated);
+                }
+            },
+            onFinish: () => {
+                savingSourcingTripId.value = null;
+            },
+        },
+    );
+};
+
+const openCompleteModal = (trip) => {
+    completeModalTrip.value = trip;
+    completePersonnelId.value = trip.personnel_id ?? '';
+    completeDate.value = trip.delivery_date ?? new Date().toISOString().slice(0, 10);
+    completeSourcingDraft.value = createDraftFromTrip(trip);
+};
+
+const completeModalRows = computed(() => {
+    if (!completeModalTrip.value) return [];
+    return (completeModalTrip.value.load_sheet ?? []).filter((row) => {
+        const draft = completeSourcingDraft.value[row.plant_id];
+        return Number(row.shortage_qty || 0) > 0 || Boolean(draft?.enabled);
+    });
+});
+
+const unassignedShortageCount = computed(() =>
+    completeModalRows.value.filter(
+        (row) => Number(row.shortage_qty || 0) > 0 && !completeSourcingDraft.value[row.plant_id]?.supplier_id,
+    ).length,
+);
+
+const submitCompleteTrip = async () => {
+    if (!completeModalTrip.value) return;
+    const trip = completeModalTrip.value;
+    const sourcingPayload = buildSourcingPayload(completeSourcingDraft.value, trip.load_sheet ?? []);
+
+    const ok = await confirmAction({
+        title: `Complete Delivery #${trip.id}?`,
+        message: `Mark all ${trip.orders_count} order(s) in ${trip.area} as Delivered?`,
+        detail: 'Own nursery stock will now be deducted (excluding supplier-bought units), blended profit computed, and commissions calculated.',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'warning',
+    });
+    if (!ok) return;
+
+    completingId.value = trip.id;
+    router.post(
+        `/deliveries/${trip.id}/complete`,
+        {
+            personnel_id: completePersonnelId.value || null,
+            delivery_date: completeDate.value || null,
+            sourcing: sourcingPayload,
+        },
+        {
+            preserveScroll: true,
+            onSuccess: () => {
+                completeModalTrip.value = null;
+            },
+            onFinish: () => {
+                completingId.value = null;
+            },
+        },
+    );
+};
+
+const deleteTrip = async (trip) => {
+    const ok = await confirmAction({
+        title: `Delete Schedule #${trip.id}?`,
+        message: `Remove ${trip.area} (${trip.delivery_date}) delivery schedule?`,
+        detail: 'Linked orders will NOT be deleted—they will simply be unlinked from this trip.',
+        confirmText: 'Proceed',
+        cancelText: 'No',
+        variant: 'destructive',
+    });
+    if (!ok) return;
+
+    router.delete(`/deliveries/${trip.id}`, { preserveScroll: true });
+};
+
+const formatCurrency = (value) =>
+    new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
+</script>
+
+<template>
+    <div class="space-y-6">
+        <!-- Planner Card -->
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex items-center gap-3">
+                        <div class="p-2 rounded-xl bg-primary/15 text-primary shrink-0">
+                            <Truck class="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h2 class="text-base font-bold text-base-content">Delivery Trip Planner &amp; Backfill</h2>
+                            <p class="text-xs sm:text-sm text-base-content/75">
+                                Pick an area to group Waiting Delivery orders &amp; nearby Will Order follow-ups onto one truck
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-col sm:items-end gap-1 w-full sm:w-auto">
+                        <div class="flex items-center gap-2 w-full sm:w-auto">
+                            <span class="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-primary shrink-0">
+                                <MapPin class="w-4 h-4" />
+                                Area
+                            </span>
+                            <select
+                                :value="selectedArea"
+                                class="select select-md bg-white dark:bg-base-100 border-primary/40 text-sm font-bold text-slate-900 dark:text-base-content shadow-xs w-full sm:w-auto min-w-68"
+                                aria-label="Delivery Area"
+                                @change="switchArea($event.target.value)"
+                            >
+                                <option v-for="area in areas" :key="area" :value="area">
+                                    {{ area }} ({{ areaCandidateStats[area]?.ready ?? 0 }} ready ·
+                                    {{ areaCandidateStats[area]?.followUp ?? 0 }} lead)
+                                </option>
+                            </select>
+                        </div>
+                        <p
+                            v-if="selectedArea === 'Camarines Sur (Partido)'"
+                            class="text-xs font-medium text-amber-800 dark:text-amber-300"
+                        >
+                            Partido subgroup (Goa, Tigaon, San Jose, Tinambac, Lagonoy, Caramoan, etc.) — separated due to travel distance.
+                        </p>
+                    </div>
+                </div>
+            </template>
+
+            <div class="space-y-5">
+                <!-- Schedule Controls -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-4">
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Delivery Date</legend>
+                        <Input v-model="deliveryDate" type="date" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
+                    </fieldset>
+
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Trip Mode</legend>
+                        <select
+                            v-model="deliveryMode"
+                            class="select select-sm w-full bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium"
+                            @change="onModeChange"
+                        >
+                            <option value="scheduled">Schedule Upcoming Delivery</option>
+                            <option value="completed">Log Completed / Past Backfill</option>
+                        </select>
+                    </fieldset>
+
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Driver / Personnel (Optional)</legend>
+                        <select v-model="selectedPersonnelId" class="select select-sm w-full bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium">
+                            <option value="">Assign later</option>
+                            <option v-for="person in personnel" :key="person.id" :value="person.id">
+                                {{ person.name }}
+                            </option>
+                        </select>
+                    </fieldset>
+
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Trip Notes</legend>
+                        <Input v-model="notes" placeholder="e.g. Route Legazpi–Daraga van..." class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content" />
+                    </fieldset>
+                </div>
+
+                <!-- Helper Filter Checkboxes -->
+                <div class="flex flex-wrap items-center gap-5 text-xs sm:text-sm font-medium text-base-content/85 px-1">
+                    <label class="inline-flex items-center gap-2 cursor-pointer">
+                        <input v-model="includeNaOrders" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
+                        <span>Also show N/A address orders</span>
+                    </label>
+                    <label class="inline-flex items-center gap-2 cursor-pointer">
+                        <input v-model="includeDeliveredOrders" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
+                        <span>Include unbatched Delivered orders (historical backfill)</span>
+                    </label>
+                    <label class="inline-flex items-center gap-2 cursor-pointer">
+                        <input v-model="includePickupOrders" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
+                        <span>Include Will Pickup orders</span>
+                    </label>
+                </div>
+
+                <!-- Two-Column Workspace -->
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    <!-- Left: Area-Suggested Orders Grouped by Municipality -->
+                    <div class="lg:col-span-7 space-y-4">
+                        <div
+                            v-for="bucket in orderBuckets"
+                            :key="bucket.key"
+                            class="rounded-box border border-slate-200 dark:border-primary/25 bg-white dark:bg-base-100 shadow-xs overflow-hidden"
+                        >
+                            <div
+                                :class="[
+                                    'px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2',
+                                    bucket.headerClass,
+                                ]"
+                            >
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="text-sm font-bold text-slate-900 dark:text-base-content">
+                                            {{ bucket.title }}
+                                        </span>
+                                        <Badge :variant="bucket.badgeVariant">{{ bucket.orders.length }}</Badge>
+                                    </div>
+                                    <p class="text-xs text-slate-700 dark:text-base-content/75 mt-0.5">{{ bucket.subtitle }}</p>
+                                </div>
+                                <button
+                                    v-if="bucket.orders.length > 0"
+                                    type="button"
+                                    class="btn btn-xs btn-outline btn-primary"
+                                    @click="selectMany(bucket.orders, !allInGroupSelected(bucket.orders))"
+                                >
+                                    {{ allInGroupSelected(bucket.orders) ? 'Unselect All' : 'Select All' }}
+                                </button>
+                            </div>
+
+                            <div v-if="bucket.groups.length === 0" class="px-4 py-8 text-center text-sm text-base-content/60">
+                                No {{ bucket.title.toLowerCase() }} orders found for {{ selectedArea }}.
+                            </div>
+
+                            <div v-else class="divide-y divide-slate-200 dark:divide-base-200 max-h-[460px] overflow-y-auto">
+                                <div v-for="group in bucket.groups" :key="group.municipality" class="p-3.5 space-y-2.5">
+                                    <div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-base-200/80">
+                                        <div class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-primary">
+                                            <MapPin class="w-4 h-4 shrink-0" />
+                                            <span>{{ group.municipality }}</span>
+                                            <span class="text-slate-500 dark:text-base-content/60 font-semibold">({{ group.orders.length }})</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="text-xs font-bold text-primary hover:underline cursor-pointer"
+                                            @click="selectMany(group.orders, !allInGroupSelected(group.orders))"
+                                        >
+                                            {{ allInGroupSelected(group.orders) ? 'Clear town' : 'Select town' }}
+                                        </button>
+                                    </div>
+
+                                    <div class="space-y-2">
+                                        <div
+                                            v-for="ord in group.orders"
+                                            :key="ord.id"
+                                            :class="[
+                                                'rounded-xl border p-3 transition-all flex items-center gap-3 cursor-pointer shadow-2xs',
+                                                selectedSet.has(ord.id)
+                                                    ? 'border-primary bg-emerald-50/75 dark:bg-primary/15 ring-1 ring-primary/40'
+                                                    : 'border-slate-200 dark:border-base-300 bg-white dark:bg-base-100 hover:border-primary/50 hover:shadow-xs',
+                                            ]"
+                                            @click="toggleOrderSelection(ord.id)"
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                class="checkbox checkbox-sm checkbox-primary shrink-0"
+                                                :checked="selectedSet.has(ord.id)"
+                                                @click.stop="toggleOrderSelection(ord.id)"
+                                            />
+                                            <div class="min-w-0 flex-1">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <span class="text-sm font-bold text-slate-900 dark:text-base-content">
+                                                        #{{ ord.id }} · {{ ord.customer_name }}
+                                                    </span>
+                                                    <span v-if="!ord.ordered_at || ord.ordered_at === 'N/A'" class="badge badge-ghost badge-xs font-semibold">
+                                                        Date: N/A
+                                                    </span>
+                                                </div>
+                                                <div class="text-xs text-slate-600 dark:text-base-content/75 truncate mt-0.5">
+                                                    {{ ord.customer_address || 'No address' }}
+                                                    <span class="text-slate-500 dark:text-base-content/60 font-medium">
+                                                        · {{ ord.items.length }} line(s) · {{ ord.items.reduce((s, i) => s + i.quantity, 0) }} plant(s)
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-center gap-2 shrink-0">
+                                                <div class="text-right whitespace-nowrap mr-1">
+                                                    <div class="text-sm font-bold text-slate-900 dark:text-base-content">
+                                                        {{ formatCurrency(ord.net_total) }}
+                                                    </div>
+                                                    <div class="text-xs font-semibold text-emerald-700 dark:text-primary">
+                                                        Profit {{ formatCurrency(ord.net_profit) }}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    v-if="bucket.allowCopyPhone && ord.customer_contact"
+                                                    type="button"
+                                                    class="btn btn-xs btn-outline border-primary/40 text-xs font-semibold gap-1"
+                                                    :title="`Copy ${ord.customer_contact}`"
+                                                    @click.stop="copyPhone(ord)"
+                                                >
+                                                    <Check v-if="copiedOrderId === ord.id" class="w-3.5 h-3.5 text-success" />
+                                                    <ClipboardCopy v-else class="w-3.5 h-3.5" />
+                                                    <span>{{ copiedOrderId === ord.id ? 'Copied' : ord.customer_contact }}</span>
+                                                </button>
+                                                <Button
+                                                    size="xs"
+                                                    variant="ghost"
+                                                    title="View Order / Invoice"
+                                                    class="text-slate-600 dark:text-base-content/75 hover:text-primary"
+                                                    @click.stop="emit('open-receipt', ord)"
+                                                >
+                                                    <Receipt class="w-4 h-4" />
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Right: Sticky Live Truck Packing List & Save Action -->
+                    <div class="lg:col-span-5 lg:sticky lg:top-24 rounded-box border border-primary/30 bg-white dark:bg-base-100 shadow-md overflow-hidden">
+                        <div class="px-5 py-4 bg-primary text-primary-content">
+                            <div class="flex items-center justify-between">
+                                <span class="text-sm font-bold uppercase tracking-wider">Truck Load Sheet</span>
+                                <span class="badge badge-sm bg-primary-content text-primary font-bold border-none">
+                                    {{ selectedOrders.length }} order(s)
+                                </span>
+                            </div>
+                            <div class="mt-3 grid grid-cols-3 gap-3">
+                                <div>
+                                    <div class="opacity-85 text-xs uppercase font-semibold">Total Plants</div>
+                                    <div class="text-lg font-extrabold">{{ loadSummary.totalPlants }}</div>
+                                </div>
+                                <div>
+                                    <div class="opacity-85 text-xs uppercase font-semibold">Revenue</div>
+                                    <div class="text-lg font-extrabold">{{ formatCurrency(loadSummary.totalRevenue) }}</div>
+                                </div>
+                                <div>
+                                    <div class="opacity-85 text-xs uppercase font-semibold">
+                                        {{ selectedPersonnelId ? 'Est. Comm' : 'Est. Profit' }}
+                                    </div>
+                                    <div class="text-lg font-extrabold">
+                                        {{
+                                            selectedPersonnelId
+                                                ? formatCurrency(loadSummary.estCommission)
+                                                : formatCurrency(loadSummary.netProfit)
+                                        }}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="p-4 space-y-3.5">
+                            <div
+                                v-if="loadSummary.shortageCount > 0"
+                                role="alert"
+                                class="alert alert-warning alert-soft py-2.5 px-3.5 text-xs font-medium"
+                            >
+                                <AlertTriangle class="w-4 h-4 shrink-0" />
+                                <span>
+                                    {{ loadSummary.shortageCount }} plant variety(ies) exceed current nursery stock — select a supplier below to source lacking plants.
+                                </span>
+                            </div>
+
+                            <div v-if="loadSummary.loadList.length === 0" class="py-10 text-center text-sm text-base-content/60">
+                                Check orders on the left to build your consolidated plant load list.
+                            </div>
+
+                            <div v-else class="max-h-96 overflow-y-auto border border-base-300 rounded-box divide-y divide-base-300 bg-base-100">
+                                <div v-for="row in loadSummary.loadList" :key="row.plant_id" class="p-3 space-y-2">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="min-w-0">
+                                            <div class="text-sm font-semibold text-base-content truncate">{{ row.plant_name }}</div>
+                                            <div class="text-xs text-base-content/70 flex flex-wrap items-center gap-2">
+                                                <span>Need <strong class="text-primary">{{ row.needed_qty }}</strong></span>
+                                                <span>·</span>
+                                                <span :class="row.shortage_qty > 0 ? 'text-error font-bold' : ''">
+                                                    In Stock {{ row.stock_quantity }}
+                                                </span>
+                                                <span v-if="row.shortage_qty > 0" class="badge badge-error badge-xs font-bold">
+                                                    Short -{{ row.shortage_qty }}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            :class="[
+                                                'btn btn-xs shrink-0 gap-1',
+                                                plannerSourcing[row.plant_id]?.enabled ? 'btn-warning' : 'btn-ghost bg-base-200',
+                                            ]"
+                                            @click="togglePlannerSourcing(row)"
+                                        >
+                                            <Store class="w-3 h-3" />
+                                            {{ plannerSourcing[row.plant_id]?.enabled ? 'Sourcing' : 'Buy Outside' }}
+                                        </button>
+                                    </div>
+
+                                    <div
+                                        v-if="plannerSourcing[row.plant_id]?.enabled"
+                                        class="rounded-box bg-base-200 p-2.5 grid grid-cols-12 gap-2 items-end"
+                                    >
+                                        <div class="col-span-3">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Buy Qty</label>
+                                            <input
+                                                v-model.number="plannerSourcing[row.plant_id].quantity"
+                                                type="number"
+                                                min="1"
+                                                :max="row.needed_qty"
+                                                class="input input-xs w-full bg-base-100 border-primary/35 font-semibold"
+                                            />
+                                        </div>
+                                        <div class="col-span-6">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Supplier</label>
+                                            <select
+                                                v-model="plannerSourcing[row.plant_id].supplier_id"
+                                                class="select select-xs w-full bg-base-100 border-primary/35"
+                                                @change="onPlannerSupplierChange(row)"
+                                            >
+                                                <option value="">Select supplier...</option>
+                                                <option v-for="s in suppliers" :key="s.id" :value="s.id">
+                                                    {{ formatSupplierOption(s, row.plant_id) }}
+                                                </option>
+                                            </select>
+                                        </div>
+                                        <div class="col-span-3">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Unit ₱</label>
+                                            <input
+                                                v-model.number="plannerSourcing[row.plant_id].unit_cost"
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                class="input input-xs w-full bg-base-100 border-primary/35"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div
+                                v-if="loadSummary.totalSourcingCost > 0"
+                                class="flex items-center justify-between rounded-box bg-base-200 px-3 py-2 text-xs"
+                            >
+                                <span class="font-medium text-base-content/80">External Supplier Purchases</span>
+                                <span class="font-bold text-warning">{{ formatCurrency(loadSummary.totalSourcingCost) }}</span>
+                            </div>
+
+                            <Button
+                                class="w-full"
+                                :disabled="submitting || selectedOrders.length === 0 || !deliveryDate"
+                                @click="submitDelivery"
+                            >
+                                <Truck class="w-4 h-4" />
+                                {{
+                                    submitting
+                                        ? 'Saving...'
+                                        : deliveryMode === 'completed'
+                                          ? 'Log Completed Delivery'
+                                          : 'Schedule Delivery'
+                                }}
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </Card>
+
+        <!-- Saved Delivery Trips History -->
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-base font-bold text-base-content">Scheduled &amp; Completed Deliveries</h2>
+                        <p class="text-xs sm:text-sm text-base-content/70">{{ deliveries.length }} recorded delivery trip(s)</p>
+                    </div>
+                </div>
+            </template>
+
+            <div v-if="deliveries.length === 0" class="py-10 text-center text-sm text-base-content/60">
+                No delivery trips recorded yet. Use the planner above to schedule a trip or backfill past deliveries.
+            </div>
+
+            <div v-else class="space-y-3">
+                <div
+                    v-for="trip in deliveries"
+                    :key="trip.id"
+                    :class="[
+                        'rounded-box border border-slate-200 dark:border-primary/25 border-l-4 bg-white dark:bg-base-100 shadow-xs overflow-hidden',
+                        trip.status === 'completed' ? 'border-l-emerald-600' : 'border-l-amber-500',
+                    ]"
+                >
+                    <div
+                        class="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-base-200/60 transition-colors"
+                        @click="toggleTripExpanded(trip)"
+                    >
+                        <div class="flex flex-wrap items-center gap-3 min-w-0">
+                            <ChevronDown
+                                :class="[
+                                    'w-4 h-4 text-slate-500 dark:text-base-content/65 transition-transform duration-200 shrink-0',
+                                    expandedTripId === trip.id ? 'rotate-180 text-primary' : '',
+                                ]"
+                            />
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-bold text-base text-slate-900 dark:text-base-content">
+                                        Trip #{{ trip.id }} · {{ trip.area }}
+                                    </span>
+                                    <Badge :variant="trip.status === 'completed' ? 'success' : 'warning'">
+                                        {{ trip.status === 'completed' ? 'Completed' : 'Scheduled' }}
+                                    </Badge>
+                                    <span class="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-base-content/75">
+                                        <Calendar class="w-3.5 h-3.5" />
+                                        {{ trip.delivery_date }}
+                                    </span>
+                                </div>
+                                <div class="text-xs sm:text-sm text-slate-600 dark:text-base-content/75 mt-0.5 flex flex-wrap items-center gap-2">
+                                    <span>{{ trip.orders_count }} order(s) · {{ trip.total_plants }} plants</span>
+                                    <span v-if="trip.personnel_name" class="inline-flex items-center gap-1 font-medium">
+                                        · <Users class="w-3.5 h-3.5" /> {{ trip.personnel_name }}
+                                    </span>
+                                    <span v-if="trip.notes">· {{ trip.notes }}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-3" @click.stop>
+                            <div class="text-right">
+                                <div class="text-sm font-bold text-slate-900 dark:text-base-content">{{ formatCurrency(trip.total_revenue) }}</div>
+                                <div class="text-xs font-semibold text-emerald-700 dark:text-primary">
+                                    Profit {{ formatCurrency(trip.total_profit) }}
+                                    <template v-if="trip.total_commission > 0">
+                                        · Comm {{ formatCurrency(trip.total_commission) }}
+                                    </template>
+                                </div>
+                            </div>
+
+                            <Button
+                                v-if="trip.status !== 'completed'"
+                                size="sm"
+                                :disabled="completingId === trip.id"
+                                @click="openCompleteModal(trip)"
+                            >
+                                <CheckCircle2 class="w-4 h-4" />
+                                Complete Delivery
+                            </Button>
+
+                            <Button
+                                size="xs"
+                                variant="ghost"
+                                title="Delete schedule"
+                                @click="deleteTrip(trip)"
+                            >
+                                <Trash2 class="w-4 h-4 text-error" />
+                            </Button>
+                        </div>
+                    </div>
+
+                    <div v-if="expandedTripId === trip.id" class="border-t border-slate-200 dark:border-primary/15 bg-slate-50/70 dark:bg-base-200/40 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        <!-- Trip Orders -->
+                        <div class="lg:col-span-7 space-y-2">
+                            <div class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-base-content/80">
+                                Orders in This Trip ({{ trip.orders.length }})
+                            </div>
+                            <div class="space-y-2">
+                                <div
+                                    v-for="ord in trip.orders"
+                                    :key="ord.id"
+                                    class="rounded-xl border border-slate-200 dark:border-primary/20 bg-white dark:bg-base-100 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs"
+                                >
+                                    <div class="min-w-0">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-sm font-bold text-slate-900 dark:text-base-content">#{{ ord.id }} · {{ ord.customer_name }}</span>
+                                            <Badge :variant="ORDER_STATUS_BADGE_VARIANT[ord.status] ?? 'default'">
+                                                {{ ORDER_STATUS_LABELS[ord.status] ?? ord.status }}
+                                            </Badge>
+                                        </div>
+                                        <div class="text-xs text-slate-600 dark:text-base-content/75 truncate mt-0.5">
+                                            {{ ord.customer_address || 'No address' }} · {{ ord.ordered_at }}
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-2 shrink-0">
+                                        <div class="text-right whitespace-nowrap">
+                                            <div class="text-sm font-bold text-slate-900 dark:text-base-content">{{ formatCurrency(ord.net_total) }}</div>
+                                            <div class="text-xs font-semibold text-emerald-700 dark:text-primary">Profit {{ formatCurrency(ord.net_profit) }}</div>
+                                        </div>
+                                        <Button size="xs" variant="ghost" title="View Order / Invoice" @click="emit('open-receipt', ord)">
+                                            <Receipt class="w-4 h-4" />
+                                        </Button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Trip Load Sheet & Pre-Delivery Supplier Sourcing -->
+                        <div class="lg:col-span-5 space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-base-content/80">
+                                    <Package class="w-4 h-4 text-primary" />
+                                    Load List &amp; Supplier Sourcing
+                                </div>
+                                <Button
+                                    v-if="trip.status !== 'completed'"
+                                    size="xs"
+                                    :disabled="savingSourcingTripId === trip.id"
+                                    @click="saveTripSourcing(trip)"
+                                >
+                                    <Save class="w-3.5 h-3.5" />
+                                    {{ savingSourcingTripId === trip.id ? 'Saving...' : 'Save Sourcing' }}
+                                </Button>
+                            </div>
+
+                            <div
+                                v-if="trip.status !== 'completed' && tripSourcingDrafts[trip.id]"
+                                class="rounded-box border border-base-300 bg-base-100 divide-y divide-base-300 shadow-2xs"
+                            >
+                                <div
+                                    v-for="row in trip.load_sheet"
+                                    :key="row.plant_id"
+                                    class="p-2.5 space-y-2 text-xs"
+                                >
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div>
+                                            <span class="font-semibold text-base-content">{{ row.plant_name }}</span>
+                                            <div class="text-[11px] text-base-content/70 flex items-center gap-1.5">
+                                                <span>Need <strong>{{ row.needed_qty }}</strong></span>
+                                                <span>·</span>
+                                                <span :class="row.shortage_qty > 0 ? 'text-error font-semibold' : ''">
+                                                    In Stock {{ row.current_stock }}
+                                                </span>
+                                                <span v-if="row.shortage_qty > 0" class="badge badge-error badge-xs font-bold">
+                                                    Short -{{ row.shortage_qty }}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            :class="[
+                                                'btn btn-xs gap-1',
+                                                tripSourcingDrafts[trip.id][row.plant_id]?.enabled ? 'btn-warning' : 'btn-ghost bg-base-200',
+                                            ]"
+                                            @click="tripSourcingDrafts[trip.id][row.plant_id].enabled = !tripSourcingDrafts[trip.id][row.plant_id].enabled"
+                                        >
+                                            <Store class="w-3 h-3" />
+                                            {{ tripSourcingDrafts[trip.id][row.plant_id]?.enabled ? 'Sourcing' : 'Buy Outside' }}
+                                        </button>
+                                    </div>
+
+                                    <div
+                                        v-if="tripSourcingDrafts[trip.id][row.plant_id]?.enabled"
+                                        class="rounded-box bg-base-200 p-2 grid grid-cols-12 gap-2 items-end"
+                                    >
+                                        <div class="col-span-3">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Qty</label>
+                                            <input
+                                                v-model.number="tripSourcingDrafts[trip.id][row.plant_id].quantity"
+                                                type="number"
+                                                min="1"
+                                                :max="row.needed_qty"
+                                                class="input input-xs w-full bg-base-100 border-primary/35 font-semibold"
+                                            />
+                                        </div>
+                                        <div class="col-span-6">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Supplier</label>
+                                            <select
+                                                v-model="tripSourcingDrafts[trip.id][row.plant_id].supplier_id"
+                                                class="select select-xs w-full bg-base-100 border-primary/35"
+                                                @change="onDraftSupplierChange(tripSourcingDrafts[trip.id], row)"
+                                            >
+                                                <option value="">Select supplier...</option>
+                                                <option v-for="s in suppliers" :key="s.id" :value="s.id">
+                                                    {{ formatSupplierOption(s, row.plant_id) }}
+                                                </option>
+                                            </select>
+                                        </div>
+                                        <div class="col-span-3">
+                                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Unit ₱</label>
+                                            <input
+                                                v-model.number="tripSourcingDrafts[trip.id][row.plant_id].unit_cost"
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                class="input input-xs w-full bg-base-100 border-primary/35"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <template v-else>
+                                <div class="rounded-box border border-base-300 bg-base-100 p-3 space-y-2 text-xs sm:text-sm shadow-2xs">
+                                    <div
+                                        v-for="row in trip.load_sheet"
+                                        :key="row.plant_id"
+                                        class="flex items-center justify-between border-b border-base-200 pb-1.5 last:border-0 last:pb-0"
+                                    >
+                                        <span class="font-semibold text-base-content">{{ row.plant_name }}</span>
+                                        <span class="font-bold text-primary">{{ row.needed_qty }} pcs</span>
+                                    </div>
+                                </div>
+
+                                <div
+                                    v-if="trip.sourcing_items && trip.sourcing_items.length > 0"
+                                    class="rounded-box border border-warning/40 bg-warning/10 p-3 space-y-1.5 text-xs"
+                                >
+                                    <div class="font-bold uppercase tracking-wider text-base-content flex items-center justify-between">
+                                        <span class="inline-flex items-center gap-1">
+                                            <Store class="w-3.5 h-3.5 text-warning" />
+                                            Supplier Purchases
+                                        </span>
+                                        <span>{{ formatCurrency(trip.total_sourcing_cost) }}</span>
+                                    </div>
+                                    <div
+                                        v-for="src in trip.sourcing_items"
+                                        :key="src.id"
+                                        class="flex items-center justify-between gap-2 text-base-content/85"
+                                    >
+                                        <span>{{ src.plant_name }} ({{ src.quantity }} × {{ formatCurrency(src.unit_cost) }}) · <strong>{{ src.supplier_name }}</strong></span>
+                                        <span class="font-semibold">{{ formatCurrency(src.line_total) }}</span>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </Card>
+
+        <!-- Complete Delivery Modal -->
+        <div v-if="completeModalTrip" class="modal modal-open">
+            <div class="modal-box max-w-lg bg-base-100 text-base-content border border-primary/25 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h3 class="font-display text-base uppercase text-primary">
+                        Complete Delivery #{{ completeModalTrip.id }}
+                    </h3>
+                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="completeModalTrip = null">
+                        <X class="w-4 h-4" />
+                    </button>
+                </div>
+
+                <p class="text-xs text-base-content/75">
+                    This will mark all <strong>{{ completeModalTrip.orders_count }}</strong> order(s) in
+                    <strong>{{ completeModalTrip.area }}</strong> as <strong>Delivered</strong>, deduct your own nursery stock, apply blended supplier costs, and calculate 10% profit commissions.
+                </p>
+
+                <div class="space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Delivery Date</legend>
+                            <Input v-model="completeDate" type="date" class="input-sm" />
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Driver / Personnel (10% comm)</legend>
+                            <select v-model="completePersonnelId" class="select select-sm w-full bg-base-100 border-primary/30">
+                                <option value="">None (No commission)</option>
+                                <option v-for="person in personnel" :key="person.id" :value="person.id">
+                                    {{ person.name }}
+                                </option>
+                            </select>
+                        </fieldset>
+                    </div>
+
+                    <div v-if="completeModalRows.length > 0" class="space-y-2">
+                        <div class="text-xs font-bold uppercase tracking-wider text-base-content/80 flex items-center gap-1.5">
+                            <Store class="w-3.5 h-3.5 text-warning" />
+                            Lacking Stock &amp; Supplier Purchases
+                        </div>
+
+                        <div v-if="unassignedShortageCount > 0" role="alert" class="alert alert-warning alert-soft text-xs py-2">
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <span>{{ unassignedShortageCount }} lacking plant(s) have no supplier selected yet. Assign suppliers below before completing if purchased outside.</span>
+                        </div>
+
+                        <div class="max-h-56 overflow-y-auto rounded-box border border-base-300 bg-base-200/70 divide-y divide-base-300">
+                            <div v-for="row in completeModalRows" :key="row.plant_id" class="p-2.5 space-y-2 text-xs">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="font-semibold text-base-content">{{ row.plant_name }}</span>
+                                    <span class="text-base-content/75">
+                                        Need <strong>{{ row.needed_qty }}</strong> · In Stock <strong>{{ row.current_stock }}</strong>
+                                        <span v-if="row.shortage_qty > 0" class="ml-1 badge badge-error badge-xs font-bold">
+                                            Short -{{ row.shortage_qty }}
+                                        </span>
+                                    </span>
+                                </div>
+
+                                <div class="grid grid-cols-12 gap-2 items-end">
+                                    <div class="col-span-3">
+                                        <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Buy Qty</label>
+                                        <input
+                                            v-model.number="completeSourcingDraft[row.plant_id].quantity"
+                                            type="number"
+                                            min="0"
+                                            :max="row.needed_qty"
+                                            class="input input-xs w-full bg-base-100 border-primary/35 font-semibold"
+                                        />
+                                    </div>
+                                    <div class="col-span-6">
+                                        <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Supplier</label>
+                                        <select
+                                            v-model="completeSourcingDraft[row.plant_id].supplier_id"
+                                            class="select select-xs w-full bg-base-100 border-primary/35"
+                                            @change="onDraftSupplierChange(completeSourcingDraft, row)"
+                                        >
+                                            <option value="">None (Own stock only)</option>
+                                            <option v-for="s in suppliers" :key="s.id" :value="s.id">
+                                                {{ formatSupplierOption(s, row.plant_id) }}
+                                            </option>
+                                        </select>
+                                    </div>
+                                    <div class="col-span-3">
+                                        <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">Unit ₱</label>
+                                        <input
+                                            v-model.number="completeSourcingDraft[row.plant_id].unit_cost"
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            class="input input-xs w-full bg-base-100 border-primary/35"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-action">
+                    <Button variant="outline" size="sm" @click="completeModalTrip = null">Cancel</Button>
+                    <Button size="sm" :disabled="completingId === completeModalTrip.id" @click="submitCompleteTrip">
+                        <CheckCircle2 class="w-4 h-4" />
+                        Confirm Complete
+                    </Button>
+                </div>
+            </div>
+            <div class="modal-backdrop bg-black/45" @click="completeModalTrip = null" />
+        </div>
+    </div>
+</template>

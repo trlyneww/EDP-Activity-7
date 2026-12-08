@@ -4,10 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\Order\SaveOrderRequest;
 use App\Models\Customer;
+use App\Models\Delivery;
 use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
+use App\Services\DeliveryService;
 use App\Services\OrderService;
+use App\Services\SupplierService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -21,7 +24,7 @@ class OrderController extends Controller
 
     public const PRICE_TYPES = ['retail', 'pickup', 'discounted'];
 
-    public function index(Request $request): Response
+    public function index(Request $request, DeliveryService $deliveryService, SupplierService $supplierService): Response
     {
         $search = trim((string) $request->query('search', ''));
         $status = (string) $request->query('status', '');
@@ -38,7 +41,9 @@ class OrderController extends Controller
             ->with([
                 'customer:id,first_name,last_name,contact_no,address',
                 'personnel:id,first_name,last_name',
+                'delivery:id,delivery_date,area,status',
                 'items.plant:id,name,price,pickup_price,discounted_price,cost_price',
+                'items.lotAllocations.supplier:id,name',
             ])
             ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('orders.status', $status))
             ->when($priceType !== '' && in_array($priceType, self::PRICE_TYPES, true), fn ($q) => $q->where('orders.price_type', $priceType))
@@ -101,6 +106,12 @@ class OrderController extends Controller
                 'customer_address' => $order->customer?->address,
                 'personnel_id' => $order->personnel_id,
                 'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+                'delivery' => $order->delivery ? [
+                    'id' => $order->delivery->id,
+                    'delivery_date' => $order->delivery->delivery_date,
+                    'area' => $order->delivery->area,
+                    'status' => $order->delivery->status,
+                ] : null,
                 'ordered_at' => $order->ordered_at,
                 'status' => $order->status,
                 'price_type' => $order->price_type,
@@ -125,6 +136,12 @@ class OrderController extends Controller
                         'base_unit_price' => round($finalUnit + $itemDisc, 2),
                         'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
                         'line_total' => round($finalUnit * (int) $item->quantity, 2),
+                        'lot_allocations' => $item->lotAllocations->map(fn ($alloc) => [
+                            'id' => $alloc->id,
+                            'supplier_name' => $alloc->supplier?->name ?? $alloc->source_label ?? 'Opening Stock',
+                            'quantity' => (int) $alloc->quantity,
+                            'unit_cost' => round((float) $alloc->unit_cost, 2),
+                        ])->values()->all(),
                     ];
                 })->values()->all(),
             ];
@@ -181,6 +198,11 @@ class OrderController extends Controller
             'customers' => $customers,
             'plants' => $plants,
             'personnel' => $personnelList,
+            'deliveries' => $deliveryService->listDeliveries(),
+            'deliveryCandidates' => $deliveryService->getPlannerOrders(),
+            'deliveryAreas' => Delivery::AREAS,
+            'suppliers' => $supplierService->getActiveSuppliersWithPrices(),
+            'activeTab' => $request->query('tab') === 'deliveries' ? 'deliveries' : 'orders',
         ]);
     }
 

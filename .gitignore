@@ -44,3 +44,4 @@ lenis-nursery/
 docs/
 app/Console/Commands/ApplyPickupPricelist.php
 app/Console/Commands/ApplyDiscountedPricelist.php
+app/Console/Commands/ImportRhoseLatPricelist.php

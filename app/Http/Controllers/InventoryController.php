@@ -2,10 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Inventory\BulkRestockRequest;
 use App\Http\Requests\Inventory\RestockPlantRequest;
 use App\Http\Requests\Inventory\SavePlantRequest;
 use App\Models\Classification;
 use App\Models\Plant;
+use App\Models\Restock;
+use App\Models\SupplierCatalogItem;
+use App\Models\SupplierPlantPrice;
+use App\Services\RestockService;
+use App\Services\StockLotService;
+use App\Services\SupplierService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +21,7 @@ use Inertia\Response;
 
 class InventoryController extends Controller
 {
-    public function index(Request $request): Response
+    public function index(Request $request, RestockService $restockService, SupplierService $supplierService): Response
     {
         $search = trim((string) $request->query('search', ''));
         $classificationId = $request->query('classification_id');
@@ -27,7 +34,7 @@ class InventoryController extends Controller
 
         $query = Plant::query()
             ->select('plants.*')
-            ->with('classification:id,name')
+            ->with(['classification:id,name', 'activeStockLots.supplier:id,name'])
             ->when($search !== '', fn ($q) => $q->where('plants.name', 'like', '%'.$search.'%'))
             ->when($classificationId !== null && $classificationId !== '', fn ($q) => $q->where('plants.classification_id', (int) $classificationId))
             ->when($stockFilter === 'low', fn ($q) => $q->where('plants.stock_quantity', '>', 0)->where('plants.stock_quantity', '<=', 5))
@@ -56,6 +63,14 @@ class InventoryController extends Controller
             'previous_cost_price' => $p->previous_cost_price !== null ? (float) $p->previous_cost_price : null,
             'stock_quantity' => (int) $p->stock_quantity,
             'last_restocked_at' => $p->last_restocked_at?->toDateTimeString(),
+            'stock_lots' => $p->activeStockLots->map(fn ($lot) => [
+                'id' => $lot->id,
+                'remaining_qty' => (int) $lot->remaining_qty,
+                'initial_qty' => (int) $lot->initial_qty,
+                'unit_cost' => round((float) $lot->unit_cost, 2),
+                'source_label' => $lot->supplier?->name ?? $lot->source_label ?? 'Opening Stock',
+                'received_at' => $lot->received_at,
+            ])->values()->all(),
         ]);
 
         $summary = [
@@ -88,22 +103,65 @@ class InventoryController extends Controller
                 'sort' => $sort,
                 'dir' => $dir,
             ],
+            'activeTab' => $request->query('tab') === 'restocks' ? 'restocks' : 'catalog',
+            'allPlants' => $restockService->getBulkRestockCatalog(),
+            'restocks' => $restockService->getRestockHistory(),
+            'suppliers' => $supplierService->getActiveSuppliersWithPrices(),
+            'supplierCatalogSuggestions' => $supplierService->getUnlistedCatalogSuggestions(),
         ]);
     }
 
-    public function store(SavePlantRequest $request): RedirectResponse
+    public function store(SavePlantRequest $request, StockLotService $stockLots): RedirectResponse
     {
         $validated = $request->validated();
+        $catalogItemId = $validated['supplier_catalog_item_id'] ?? null;
+        $supplierId = $validated['supplier_id'] ?? null;
+        $redirectTab = $validated['redirect_tab'] ?? null;
+        unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
+
         $validated['last_restocked_at'] = now()->toDateTimeString();
 
         $plant = Plant::create($validated);
 
+        if ((int) $plant->stock_quantity > 0) {
+            $stockLots->createLot(
+                $plant,
+                (int) $plant->stock_quantity,
+                (float) ($plant->cost_price ?? 0),
+                $supplierId ? (int) $supplierId : null,
+                'Opening Stock',
+                now()->toDateString(),
+            );
+        }
+
+        if ($catalogItemId) {
+            $catalogItem = SupplierCatalogItem::find((int) $catalogItemId);
+            if ($catalogItem) {
+                $catalogItem->update(['plant_id' => $plant->id]);
+                SupplierPlantPrice::updateOrCreate(
+                    ['supplier_id' => $catalogItem->supplier_id, 'plant_id' => $plant->id],
+                    ['unit_price' => round((float) ($plant->cost_price ?? $catalogItem->unit_price), 2)]
+                );
+            }
+        }
+
+        if ($redirectTab === 'restocks') {
+            return redirect()
+                ->to('/inventory?tab=restocks')
+                ->with('created_plant_id', $plant->id)
+                ->with('success', "Plant '{$plant->name}' added to inventory and ready to restock.");
+        }
+
         return back()->with('success', "Plant '{$plant->name}' added to inventory.");
     }
 
-    public function update(SavePlantRequest $request, Plant $plant): RedirectResponse
+    public function update(SavePlantRequest $request, Plant $plant, StockLotService $stockLots): RedirectResponse
     {
         $validated = $request->validated();
+        unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
+
+        $stockLots->ensureOpeningLotReconciled($plant);
+        $oldStock = (int) $plant->stock_quantity;
 
         $newCost = isset($validated['cost_price']) ? (float) $validated['cost_price'] : null;
         $oldCost = $plant->cost_price !== null ? (float) $plant->cost_price : null;
@@ -112,37 +170,68 @@ class InventoryController extends Controller
         }
 
         $plant->update($validated);
+        $stockLots->syncManualStockChange($plant, $oldStock, (int) $plant->stock_quantity);
 
         return back()->with('success', "Plant '{$plant->name}' updated.");
     }
 
-    public function restock(RestockPlantRequest $request, Plant $plant): RedirectResponse
+    public function restock(RestockPlantRequest $request, Plant $plant, RestockService $restockService): RedirectResponse
     {
         $validated = $request->validated();
+        $stockApplied = (bool) ($validated['stock_applied'] ?? true);
 
-        $updates = [
-            'stock_quantity' => (int) $plant->stock_quantity + (int) $validated['quantity'],
-            'last_restocked_at' => now()->toDateTimeString(),
-        ];
+        $restock = $restockService->recordRestock([
+            'restocked_at' => $validated['restocked_at'] ?? now()->toDateString(),
+            'supplier_id' => $validated['supplier_id'] ?? null,
+            'source' => $validated['source'] ?? null,
+            'notes' => $validated['notes'] ?? null,
+            'stock_applied' => $stockApplied,
+            'update_supplier_prices' => $validated['update_supplier_prices'] ?? true,
+            'items' => [
+                [
+                    'plant_id' => $plant->id,
+                    'quantity' => (int) $validated['quantity'],
+                    'unit_cost' => $validated['cost_price'] ?? null,
+                ],
+            ],
+        ]);
 
-        if (isset($validated['cost_price']) && $validated['cost_price'] !== null) {
-            $newCost = (float) $validated['cost_price'];
-            $oldCost = $plant->cost_price !== null ? (float) $plant->cost_price : null;
-            if ($oldCost !== null && abs($newCost - $oldCost) > 0.0001) {
-                $updates['previous_cost_price'] = $oldCost;
-            }
-            $updates['cost_price'] = $newCost;
+        if (! $stockApplied) {
+            return back()->with('success', "Logged historical restock for '{$plant->name}' ({$validated['quantity']} units on {$restock->restocked_at}, stock unchanged).");
         }
-
-        $plant->update($updates);
 
         return back()->with('success', "Restocked '{$plant->name}' (+{$validated['quantity']} units).");
     }
 
+    public function bulkRestock(BulkRestockRequest $request, RestockService $restockService): RedirectResponse
+    {
+        $restock = $restockService->recordRestock($request->validated());
+        $count = $restock->items->count();
+        $modeNote = $restock->stock_applied ? 'stock updated' : 'history only';
+
+        return redirect()
+            ->to('/inventory?tab=restocks')
+            ->with('success', "Restock batch #{$restock->id} recorded ({$count} plant(s), {$restock->total_units} units on {$restock->restocked_at}, {$modeNote}).");
+    }
+
+    public function destroyRestock(Restock $restock, RestockService $restockService): RedirectResponse
+    {
+        $id = $restock->id;
+        $restockService->deleteRestock($restock);
+
+        return redirect()
+            ->to('/inventory?tab=restocks')
+            ->with('success', "Restock batch #{$id} removed.");
+    }
+
     public function destroy(Plant $plant): RedirectResponse
     {
-        if ($plant->orderItems()->exists()) {
-            return back()->with('error', "Cannot delete '{$plant->name}' because it is referenced by existing order history.");
+        if (
+            $plant->orderItems()->exists()
+            || $plant->restockItems()->exists()
+            || $plant->deliverySourcingItems()->exists()
+        ) {
+            return back()->with('error', "Cannot delete '{$plant->name}' because it is referenced by existing order, restock, or sourcing history.");
         }
 
         $name = $plant->name;

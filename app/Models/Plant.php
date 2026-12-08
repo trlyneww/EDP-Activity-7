@@ -42,4 +42,32 @@ class Plant extends Model
     {
         return $this->hasMany(OrderItem::class);
     }
+
+    public function restockItems(): HasMany
+    {
+        return $this->hasMany(RestockItem::class);
+    }
+
+    public function supplierPrices(): HasMany
+    {
+        return $this->hasMany(SupplierPlantPrice::class);
+    }
+
+    public function deliverySourcingItems(): HasMany
+    {
+        return $this->hasMany(DeliverySourcingItem::class);
+    }
+
+    public function stockLots(): HasMany
+    {
+        return $this->hasMany(InventoryStockLot::class);
+    }
+
+    public function activeStockLots(): HasMany
+    {
+        return $this->hasMany(InventoryStockLot::class)
+            ->where('remaining_qty', '>', 0)
+            ->orderBy('received_at')
+            ->orderBy('id');
+    }
 }

@@ -4,11 +4,13 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BackupController;
 use App\Http\Controllers\CustomerController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DeliveryController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PersonnelController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\SupplierController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('guest')->group(function () {
@@ -27,8 +29,25 @@ Route::middleware('auth')->group(function () {
     Route::patch('/orders/{order}/status', [OrderController::class, 'updateStatus'])->name('orders.status');
     Route::delete('/orders/{order}', [OrderController::class, 'destroy'])->name('orders.destroy');
 
+    Route::post('/deliveries', [DeliveryController::class, 'store'])->name('deliveries.store');
+    Route::put('/deliveries/{delivery}/sourcing', [DeliveryController::class, 'updateSourcing'])->name('deliveries.sourcing');
+    Route::post('/deliveries/{delivery}/complete', [DeliveryController::class, 'complete'])->name('deliveries.complete');
+    Route::delete('/deliveries/{delivery}', [DeliveryController::class, 'destroy'])->name('deliveries.destroy');
+
+    Route::get('/suppliers', [SupplierController::class, 'index'])->name('suppliers.index');
+    Route::post('/suppliers', [SupplierController::class, 'store'])->name('suppliers.store');
+    Route::get('/suppliers/{supplier}', [SupplierController::class, 'show'])->name('suppliers.show');
+    Route::put('/suppliers/{supplier}', [SupplierController::class, 'update'])->name('suppliers.update');
+    Route::patch('/suppliers/{supplier}/status', [SupplierController::class, 'updateStatus'])->name('suppliers.status');
+    Route::put('/suppliers/{supplier}/pricelist', [SupplierController::class, 'updatePricelist'])->name('suppliers.pricelist');
+    Route::post('/suppliers/{supplier}/catalog-items', [SupplierController::class, 'storeCatalogItem'])->name('suppliers.catalog.store');
+    Route::delete('/suppliers/{supplier}/catalog-items/{catalogItem}', [SupplierController::class, 'destroyCatalogItem'])->name('suppliers.catalog.destroy');
+    Route::delete('/suppliers/{supplier}', [SupplierController::class, 'destroy'])->name('suppliers.destroy');
+
     Route::get('/inventory', [InventoryController::class, 'index'])->name('inventory.index');
     Route::post('/inventory', [InventoryController::class, 'store'])->name('inventory.store');
+    Route::post('/inventory/restocks/bulk', [InventoryController::class, 'bulkRestock'])->name('inventory.restocks.bulk');
+    Route::delete('/inventory/restocks/{restock}', [InventoryController::class, 'destroyRestock'])->name('inventory.restocks.destroy');
     Route::put('/inventory/{plant}', [InventoryController::class, 'update'])->name('inventory.update');
     Route::post('/inventory/{plant}/restock', [InventoryController::class, 'restock'])->name('inventory.restock');
     Route::delete('/inventory/{plant}', [InventoryController::class, 'destroy'])->name('inventory.destroy');

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import ConfirmModal from '@/Components/ui/ConfirmModal.vue';
 import { useConfirm } from '@/composables/useConfirm';
@@ -7,6 +7,7 @@ import {
     LayoutDashboard,
     ShoppingBag,
     Sprout,
+    Store,
     Users,
     UserCheck,
     BarChart3,
@@ -18,6 +19,11 @@ import {
     Menu,
     Sun,
     Moon,
+    ChevronDown,
+    Truck,
+    Package,
+    PackagePlus,
+    TrendingUp,
 } from 'lucide-vue-next';
 
 const page = usePage();
@@ -50,16 +56,167 @@ const toggleTheme = () => {
     }
 };
 
+const parsePathAndTab = (url) => {
+    try {
+        const u = new URL(url || '/', 'http://localhost');
+        return { pathname: u.pathname, tab: u.searchParams.get('tab') || '' };
+    } catch {
+        return { pathname: '/', tab: '' };
+    }
+};
+
 const navItems = [
-    { label: 'Dashboard', href: '/', match: (url) => url === '/' || url.startsWith('/?'), icon: LayoutDashboard },
-    { label: 'Orders', href: '/orders', match: (url) => url.startsWith('/orders'), icon: ShoppingBag },
-    { label: 'Inventory', href: '/inventory', match: (url) => url.startsWith('/inventory'), icon: Sprout },
-    { label: 'Customers', href: '/customers', match: (url) => url.startsWith('/customers'), icon: Users },
-    { label: 'Personnel', href: '/personnel', match: (url) => url.startsWith('/personnel'), icon: UserCheck },
-    { label: 'Reports', href: '/reports', match: (url) => url.startsWith('/reports'), icon: BarChart3 },
-    { label: 'Backups', href: '/backups', match: (url) => url.startsWith('/backups'), icon: DatabaseBackup },
-    { label: 'Profile', href: '/profile', match: (url) => url.startsWith('/profile'), icon: UserCircle2 },
+    {
+        label: 'Dashboard',
+        href: '/',
+        match: (url) => parsePathAndTab(url).pathname === '/',
+        icon: LayoutDashboard,
+    },
+    {
+        key: 'orders',
+        label: 'Orders',
+        href: '/orders',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/orders'),
+        icon: ShoppingBag,
+        children: [
+            {
+                label: 'All Orders',
+                href: '/orders',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/orders') && tab !== 'deliveries';
+                },
+                icon: ShoppingBag,
+            },
+            {
+                label: 'Delivery Schedules',
+                href: '/orders?tab=deliveries',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/orders') && tab === 'deliveries';
+                },
+                icon: Truck,
+            },
+        ],
+    },
+    {
+        key: 'inventory',
+        label: 'Inventory',
+        href: '/inventory',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/inventory'),
+        icon: Sprout,
+        children: [
+            {
+                label: 'Plant Catalog',
+                href: '/inventory',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/inventory') && tab !== 'restocks';
+                },
+                icon: Package,
+            },
+            {
+                label: 'Bulk Restock',
+                href: '/inventory?tab=restocks',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/inventory') && tab === 'restocks';
+                },
+                icon: PackagePlus,
+            },
+        ],
+    },
+    {
+        label: 'Suppliers',
+        href: '/suppliers',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/suppliers'),
+        icon: Store,
+    },
+    {
+        label: 'Customers',
+        href: '/customers',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/customers'),
+        icon: Users,
+    },
+    {
+        label: 'Personnel',
+        href: '/personnel',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/personnel'),
+        icon: UserCheck,
+    },
+    {
+        key: 'reports',
+        label: 'Reports',
+        href: '/reports',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/reports'),
+        icon: BarChart3,
+        children: [
+            {
+                label: 'Sales & Profit',
+                href: '/reports',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/reports') && tab !== 'restocks' && tab !== 'deliveries';
+                },
+                icon: TrendingUp,
+            },
+            {
+                label: 'Restocks & Suppliers',
+                href: '/reports?tab=restocks',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/reports') && tab === 'restocks';
+                },
+                icon: PackagePlus,
+            },
+            {
+                label: 'Delivery Trips',
+                href: '/reports?tab=deliveries',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/reports') && tab === 'deliveries';
+                },
+                icon: Truck,
+            },
+        ],
+    },
+    {
+        label: 'Backups',
+        href: '/backups',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/backups'),
+        icon: DatabaseBackup,
+    },
+    {
+        label: 'Profile',
+        href: '/profile',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/profile'),
+        icon: UserCircle2,
+    },
 ];
+
+const openMenus = ref({
+    orders: parsePathAndTab(currentUrl.value).pathname.startsWith('/orders'),
+    inventory: parsePathAndTab(currentUrl.value).pathname.startsWith('/inventory'),
+    reports: parsePathAndTab(currentUrl.value).pathname.startsWith('/reports'),
+});
+
+watch(currentUrl, (next) => {
+    const p = parsePathAndTab(next).pathname;
+    if (p.startsWith('/orders')) openMenus.value.orders = true;
+    if (p.startsWith('/inventory')) openMenus.value.inventory = true;
+    if (p.startsWith('/reports')) openMenus.value.reports = true;
+});
+
+const toggleMenu = (key) => {
+    openMenus.value[key] = !openMenus.value[key];
+};
+
+const closeMobileDrawer = () => {
+    const el = document.getElementById('rootstock-drawer');
+    if (el && 'checked' in el) {
+        el.checked = false;
+    }
+};
 
 const { confirmAction } = useConfirm();
 
@@ -150,7 +307,50 @@ const logout = async () => {
 
                 <ul class="menu w-full flex-1 px-3 py-4 gap-1">
                     <li v-for="item in navItems" :key="item.label">
+                        <template v-if="item.children">
+                            <button
+                                type="button"
+                                :class="[
+                                    'flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm transition-colors w-full',
+                                    item.match(currentUrl)
+                                        ? 'bg-primary-content/15 text-primary-content font-semibold'
+                                        : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content',
+                                ]"
+                                @click="toggleMenu(item.key)"
+                            >
+                                <span class="flex items-center gap-3">
+                                    <component :is="item.icon" class="w-4 h-4 shrink-0" />
+                                    <span>{{ item.label }}</span>
+                                </span>
+                                <ChevronDown
+                                    :class="[
+                                        'w-4 h-4 shrink-0 transition-transform duration-200',
+                                        openMenus[item.key] ? 'rotate-180' : '',
+                                    ]"
+                                />
+                            </button>
+
+                            <ul v-show="openMenus[item.key]" class="mt-1 ml-3 pl-2.5 border-l border-primary-content/20 space-y-1">
+                                <li v-for="child in item.children" :key="child.label">
+                                    <Link
+                                        :href="child.href"
+                                        :class="[
+                                            'flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors',
+                                            child.match(currentUrl)
+                                                ? 'bg-primary-content text-primary font-semibold shadow-xs'
+                                                : 'text-primary-content/85 hover:bg-primary-content/15 hover:text-primary-content',
+                                        ]"
+                                        @click="closeMobileDrawer"
+                                    >
+                                        <component :is="child.icon" class="w-3.5 h-3.5 shrink-0" />
+                                        <span>{{ child.label }}</span>
+                                    </Link>
+                                </li>
+                            </ul>
+                        </template>
+
                         <Link
+                            v-else
                             :href="item.href"
                             :class="[
                                 'flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm transition-colors',
@@ -158,6 +358,7 @@ const logout = async () => {
                                     ? 'bg-primary-content text-primary font-semibold shadow-xs'
                                     : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content',
                             ]"
+                            @click="closeMobileDrawer"
                         >
                             <component :is="item.icon" class="w-4 h-4 shrink-0" />
                             <span>{{ item.label }}</span>
