@@ -19,16 +19,16 @@ class EnsureAdminUser extends Command
             return self::SUCCESS;
         }
 
-        $password = (string) env('ROOTSTOCK_ADMIN_PASSWORD', '');
+        $password = (string) (config('rootstock.admin.password') ?: env('ROOTSTOCK_ADMIN_PASSWORD', ''));
         if (trim($password) === '') {
             $this->info('ROOTSTOCK_ADMIN_PASSWORD is not set; skipping initial admin creation.');
 
             return self::SUCCESS;
         }
 
-        $username = trim((string) env('ROOTSTOCK_ADMIN_USERNAME', 'admin')) ?: 'admin';
-        $name = trim((string) env('ROOTSTOCK_ADMIN_NAME', 'Admin')) ?: 'Admin';
-        $email = trim((string) env('ROOTSTOCK_ADMIN_EMAIL', 'admin@rootstock.local')) ?: 'admin@rootstock.local';
+        $username = trim((string) (config('rootstock.admin.username') ?: env('ROOTSTOCK_ADMIN_USERNAME', 'admin'))) ?: 'admin';
+        $name = trim((string) (config('rootstock.admin.name') ?: env('ROOTSTOCK_ADMIN_NAME', 'Admin'))) ?: 'Admin';
+        $email = trim((string) (config('rootstock.admin.email') ?: env('ROOTSTOCK_ADMIN_EMAIL', 'admin@rootstock.local'))) ?: 'admin@rootstock.local';
 
         User::create([
             'username' => $username,

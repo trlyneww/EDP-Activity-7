@@ -34,8 +34,10 @@ class DeploymentReadinessTest extends TestCase
 
     public function test_ensure_admin_command_creates_initial_admin_only_when_empty(): void
     {
-        putenv('ROOTSTOCK_ADMIN_USERNAME=nursery_boss');
-        putenv('ROOTSTOCK_ADMIN_PASSWORD=StrongPass99!');
+        config([
+            'rootstock.admin.username' => 'nursery_boss',
+            'rootstock.admin.password' => 'StrongPass99!',
+        ]);
 
         $this->artisan('rootstock:ensure-admin')->assertExitCode(0);
 
@@ -45,10 +47,23 @@ class DeploymentReadinessTest extends TestCase
         $this->assertTrue(Hash::check('StrongPass99!', $admin->password));
 
         // Second run must skip cleanly without duplicating or altering
-        putenv('ROOTSTOCK_ADMIN_PASSWORD=DifferentPass!');
+        config(['rootstock.admin.password' => 'DifferentPass!']);
         $this->artisan('rootstock:ensure-admin')->assertExitCode(0);
         $this->assertSame(1, User::count());
         $this->assertTrue(Hash::check('StrongPass99!', $admin->fresh()->password));
+    }
+
+    public function test_backup_service_respects_cached_rootstock_config(): void
+    {
+        config([
+            'rootstock.backup_dir' => $this->tempDir.DIRECTORY_SEPARATOR.'local',
+            'rootstock.external_backup_dir' => '',
+        ]);
+
+        $service = new BackupService();
+
+        $this->assertSame($this->tempDir.DIRECTORY_SEPARATOR.'local', $service->getLocalRoot());
+        $this->assertSame('', $service->getExternalRoot());
     }
 
     public function test_upload_restore_validates_and_replaces_sqlite_database_safely(): void

@@ -44,10 +44,10 @@ class BackupService
         ?string $externalRoot = null,
         ?string $databasePath = null,
     ) {
-        $this->localRoot = rtrim($localRoot ?? (string) env('ROOTSTOCK_BACKUP_DIR', base_path('backups')), '\\/');
+        $this->localRoot = rtrim($localRoot ?? (string) config('rootstock.backup_dir', base_path('backups')), '\\/');
         $defaultExternal = PHP_OS_FAMILY === 'Windows' ? 'C:\\Users\\crljs\\Backups\\RootStock' : '';
         $this->externalRoot = rtrim(
-            $externalRoot ?? (string) env('ROOTSTOCK_EXTERNAL_BACKUP_DIR', $defaultExternal),
+            $externalRoot ?? (string) config('rootstock.external_backup_dir', $defaultExternal),
             '\\/'
         );
         $configuredDb = (string) config('database.connections.sqlite.database', database_path('database.sqlite'));
