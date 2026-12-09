@@ -2,9 +2,8 @@
 set -euo pipefail
 
 PORT="${PORT:-8080}"
-echo "[rootstock] Configuring Apache on port ${PORT}..."
-sed -ri "s/^Listen [0-9]+/Listen ${PORT}/" /etc/apache2/ports.conf
-sed -ri "s/<VirtualHost \*:[0-9]+>/<VirtualHost *:${PORT}>/" /etc/apache2/sites-available/000-default.conf
+echo "[rootstock] Configuring Nginx on port ${PORT}..."
+sed "s/__PORT__/${PORT}/g" /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf
 
 if [ -z "${APP_URL:-}" ] && [ -n "${RAILWAY_PUBLIC_DOMAIN:-}" ]; then
     export APP_URL="https://${RAILWAY_PUBLIC_DOMAIN}"
@@ -38,7 +37,8 @@ php artisan view:cache
 
 chown -R www-data:www-data "$(dirname "$DB_FILE")" "$BACKUP_DIR" /var/www/html/storage /var/www/html/bootstrap/cache
 
-rm -f /etc/apache2/mods-enabled/mpm_event.* /etc/apache2/mods-enabled/mpm_worker.*
+nginx -t
 
-echo "[rootstock] Starting Apache web server..."
-exec apache2-foreground
+echo "[rootstock] Starting PHP-FPM and Nginx..."
+php-fpm -D
+exec nginx -g 'daemon off;'
