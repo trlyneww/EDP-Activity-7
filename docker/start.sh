@@ -38,5 +38,7 @@ php artisan view:cache
 
 chown -R www-data:www-data "$(dirname "$DB_FILE")" "$BACKUP_DIR" /var/www/html/storage /var/www/html/bootstrap/cache
 
+rm -f /etc/apache2/mods-enabled/mpm_event.* /etc/apache2/mods-enabled/mpm_worker.*
+
 echo "[rootstock] Starting Apache web server..."
 exec apache2-foreground

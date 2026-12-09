@@ -31,7 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     sqlite3 \
     unzip \
     && docker-php-ext-install -j"$(nproc)" pdo_sqlite intl bcmath zip opcache \
-    && a2enmod rewrite headers \
+    && rm -f /etc/apache2/mods-enabled/mpm_event.* /etc/apache2/mods-enabled/mpm_worker.* \
+    && a2enmod mpm_prefork rewrite headers \
     && rm -rf /var/lib/apt/lists/*
 
 RUN sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf \
