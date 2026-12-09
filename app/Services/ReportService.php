@@ -15,6 +15,33 @@ class ReportService
 {
     public const RESTOCK_MODES = ['all', 'stock_applied', 'history_only'];
 
+    public function __construct(private readonly DeliveryService $deliveryService)
+    {
+    }
+
+    public function effectiveQuantityExpr(string $status, string $itemAlias = 'order_items', string $orderAlias = 'orders'): string
+    {
+        if ($status === 'delivered') {
+            return "CASE WHEN {$orderAlias}.status = 'partially_delivered' THEN {$itemAlias}.delivered_quantity ELSE {$itemAlias}.quantity END";
+        }
+        if ($status === 'partially_delivered') {
+            return "MAX(0, {$itemAlias}.quantity - {$itemAlias}.delivered_quantity)";
+        }
+
+        return "{$itemAlias}.quantity";
+    }
+
+    public function effectiveDiscountExpr(string $status, string $orderAlias = 'orders'): string
+    {
+        if (! in_array($status, ['delivered', 'partially_delivered'], true)) {
+            return "COALESCE({$orderAlias}.order_discount, 0)";
+        }
+
+        $subQty = $status === 'delivered' ? 'oi.delivered_quantity' : 'MAX(0, oi.quantity - oi.delivered_quantity)';
+
+        return "CASE WHEN {$orderAlias}.status = 'partially_delivered' THEN COALESCE({$orderAlias}.order_discount, 0) * (CASE WHEN (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) > 0 THEN (1.0 * (SELECT COALESCE(SUM({$subQty} * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) / (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id)) ELSE 0 END) ELSE COALESCE({$orderAlias}.order_discount, 0) END";
+    }
+
     public function getReportData(
         string $dateFrom = '',
         string $dateTo = '',
@@ -26,9 +53,13 @@ class ReportService
         $restockMode = in_array($rawRestockMode, self::RESTOCK_MODES, true) ? $rawRestockMode : 'all';
         $exportLimit = max(5, min(20, $exportLimit));
 
-        $applyOrderFilters = function ($query, string $prefix = '') use ($dateFrom, $dateTo, $status): void {
+        $effectiveStatuses = $status === 'delivered' ? ['delivered', 'partially_delivered'] : [$status];
+        $qtyExpr = $this->effectiveQuantityExpr($status);
+        $discountExpr = $this->effectiveDiscountExpr($status);
+
+        $applyOrderFilters = function ($query, string $prefix = '') use ($dateFrom, $dateTo, $effectiveStatuses): void {
             $col = fn (string $c) => $prefix !== '' ? "{$prefix}.{$c}" : $c;
-            $query->where($col('status'), $status);
+            $query->whereIn($col('status'), $effectiveStatuses);
             if ($dateFrom !== '' || $dateTo !== '') {
                 $query->whereRaw($col('ordered_at')." GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
                 if ($dateFrom !== '') {
@@ -44,7 +75,7 @@ class ReportService
         $applyOrderFilters($orderTotalsQuery);
         $orderTotals = $orderTotalsQuery
             ->selectRaw('COUNT(*) as order_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
+            ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
             ->first();
 
@@ -53,9 +84,9 @@ class ReportService
             ->join('plants', 'plants.id', '=', 'order_items.plant_id');
         $applyOrderFilters($itemTotalsQuery, 'orders');
         $itemTotals = $itemTotalsQuery
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as units_sold")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost")
             ->first();
 
         $orderCount = (int) ($orderTotals->order_count ?? 0);
@@ -64,9 +95,22 @@ class ReportService
         $net = max(0.0, $gross - $discounts);
         $cost = (float) ($itemTotals->cost ?? 0);
         $commissions = (float) ($orderTotals->commissions ?? 0);
-        $netProfit = $net - $cost - $commissions;
 
-        $trends = $this->buildMultiPeriodTrends($applyOrderFilters);
+        $deliveryTotals = $status === 'delivered'
+            ? DB::table('deliveries')
+                ->where('status', 'completed')
+                ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
+                ->selectRaw('COALESCE(SUM(COALESCE(driver_fee, 0)), 0) as driver_fees, COALESCE(SUM(COALESCE(other_expenses, 0)), 0) as other_expenses')
+                ->first()
+            : null;
+        $totalDriverFees = (float) ($deliveryTotals->driver_fees ?? 0);
+        $totalOtherExpenses = (float) ($deliveryTotals->other_expenses ?? 0);
+        $totalDeliveryCosts = $totalDriverFees + $totalOtherExpenses;
+
+        $netProfit = $net - $cost - $commissions - $totalDeliveryCosts;
+
+        $trends = $this->buildMultiPeriodTrends($applyOrderFilters, $status);
 
         $undatedQuery = DB::table('orders')
             ->whereRaw("ordered_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
@@ -81,10 +125,11 @@ class ReportService
         $applyOrderFilters($byClassQuery, 'orders');
         $byClassification = $byClassQuery
             ->selectRaw("COALESCE(classifications.name, 'Uncategorized') as classification")
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as units_sold")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost")
             ->groupBy('classifications.name')
+            ->having('units_sold', '>', 0)
             ->orderByDesc('revenue')
             ->get()
             ->map(function ($r) use ($gross): array {
@@ -109,7 +154,7 @@ class ReportService
         $tierOrdersQuery = DB::table('orders');
         $applyOrderFilters($tierOrdersQuery);
         $tierDiscounts = $tierOrdersQuery
-            ->selectRaw('price_type, COUNT(*) as order_count, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
+            ->selectRaw("price_type, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as discounts")
             ->groupBy('price_type')
             ->get()
             ->keyBy('price_type');
@@ -119,7 +164,7 @@ class ReportService
             ->join('plants', 'plants.id', '=', 'order_items.plant_id');
         $applyOrderFilters($tierItemsQuery, 'orders');
         $tierItems = $tierItemsQuery
-            ->selectRaw('orders.price_type, COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross')
+            ->selectRaw("orders.price_type, COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross")
             ->groupBy('orders.price_type')
             ->pluck('gross', 'price_type');
 
@@ -145,10 +190,11 @@ class ReportService
         $applyOrderFilters($topPlantsQuery, 'orders');
         $topPlants = $topPlantsQuery
             ->selectRaw('plants.id, plants.name, COALESCE(classifications.name, "Uncategorized") as classification')
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as units_sold")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost")
             ->groupBy('plants.id', 'plants.name', 'classifications.name')
+            ->having('units_sold', '>', 0)
             ->orderByDesc('revenue')
             ->limit(10)
             ->get()
@@ -176,12 +222,12 @@ class ReportService
             ->join('order_items', 'orders.id', '=', 'order_items.order_id')
             ->join('plants', 'plants.id', '=', 'order_items.plant_id');
         $applyOrderFilters($custGrossSub, 'orders');
-        $custGrossSub->selectRaw('orders.customer_id, COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_spent')
+        $custGrossSub->selectRaw("orders.customer_id, COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_spent")
             ->groupBy('orders.customer_id');
 
         $custOrderSub = DB::table('orders');
         $applyOrderFilters($custOrderSub);
-        $custOrderSub->selectRaw('customer_id, COUNT(*) as order_count, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as total_discount')
+        $custOrderSub->selectRaw("customer_id, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as total_discount")
             ->groupBy('customer_id');
 
         $topCustomers = DB::table('customers')
@@ -241,6 +287,9 @@ class ReportService
                 'net_revenue' => round($net, 2),
                 'cost' => round($cost, 2),
                 'commissions' => round($commissions, 2),
+                'driver_fees' => round($totalDriverFees, 2),
+                'other_expenses' => round($totalOtherExpenses, 2),
+                'delivery_costs' => round($totalDeliveryCosts, 2),
                 'net_profit' => round($netProfit, 2),
                 'avg_order_value' => $orderCount > 0 ? round($net / $orderCount, 2) : 0.0,
                 'profit_margin_pct' => $net > 0 ? round(($netProfit / $net) * 100, 1) : 0.0,
@@ -285,15 +334,15 @@ class ReportService
      *     yearly_trend: array<int, array<string, int|float|string>>
      * }
      */
-    public function buildMultiPeriodTrends(callable $applyOrderFilters): array
+    public function buildMultiPeriodTrends(callable $applyOrderFilters, string $status = 'delivered'): array
     {
-        $dailyTrend = $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*', 10, 'date');
+        $dailyTrend = $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*', 10, 'date', $status);
 
         return [
             'daily_trend' => $dailyTrend,
             'weekly_trend' => $this->aggregateWeeklyFromDaily($dailyTrend),
-            'monthly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]*', 7, 'month'),
-            'yearly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]*', 4, 'year'),
+            'monthly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]*', 7, 'month', $status),
+            'yearly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]*', 4, 'year', $status),
         ];
     }
 
@@ -307,13 +356,17 @@ class ReportService
         string $globPattern,
         int $prefixLength,
         string $keyName,
+        string $status = 'delivered',
     ): array {
+        $qtyExpr = $this->effectiveQuantityExpr($status);
+        $discountExpr = $this->effectiveDiscountExpr($status);
+
         $ordersQuery = DB::table('orders')->whereRaw("ordered_at GLOB '{$globPattern}'");
         $applyOrderFilters($ordersQuery);
         $orderRows = $ordersQuery
             ->selectRaw("substr(ordered_at, 1, {$prefixLength}) as period_key")
             ->selectRaw('COUNT(*) as order_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
+            ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
             ->groupBy('period_key')
             ->orderBy('period_key')
@@ -327,9 +380,9 @@ class ReportService
         $applyOrderFilters($itemsQuery, 'orders');
         $itemRows = $itemsQuery
             ->selectRaw("substr(orders.ordered_at, 1, {$prefixLength}) as period_key")
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost')
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as units_sold")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as cost")
             ->groupBy('period_key')
             ->orderBy('period_key')
             ->get()
@@ -704,8 +757,10 @@ class ReportService
         $deliveries = Delivery::query()
             ->with([
                 'personnel:id,first_name,last_name',
-                'sourcingItems',
-                'orders.items.plant:id,price,cost_price',
+                'sourcingItems.supplier:id,name',
+                'orders.items.plant:id,name,price,cost_price',
+                'deliveryOrderItems.order.items.plant:id,name,price,cost_price',
+                'deliveryOrderItems.plant:id,name,price,cost_price',
             ])
             ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
             ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
@@ -721,6 +776,9 @@ class ReportService
         $totalRevenue = 0.0;
         $totalProfit = 0.0;
         $totalCommissions = 0.0;
+        $totalDriverFees = 0.0;
+        $totalOtherExpenses = 0.0;
+        $totalDeliveryCosts = 0.0;
         $totalSourcingSpend = 0.0;
         $ownStockPlants = 0;
         $sourcedPlantsTotal = 0;
@@ -730,6 +788,8 @@ class ReportService
         $yearlyBuckets = [];
         $areaMap = [];
         $tripSummaries = [];
+        $sourceMap = [];
+        $plantSourceMap = [];
 
         foreach ($deliveries as $delivery) {
             if ($delivery->status === 'completed') {
@@ -738,29 +798,88 @@ class ReportService
                 $scheduledTrips++;
             }
 
-            $ordersCount = $delivery->orders->count();
-            $tripPlants = 0;
-            $tripRevenue = 0.0;
-            $tripCost = 0.0;
-            $tripCommissions = 0.0;
+            if ($delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty()) {
+                $grouped = $delivery->deliveryOrderItems->groupBy('order_id');
+                $ordersCount = $grouped->count();
+                $tripPlants = 0;
+                $tripRevenue = 0.0;
+                $tripCost = 0.0;
+                $tripCommissions = 0.0;
 
-            foreach ($delivery->orders as $order) {
-                $gross = (float) $order->items->sum(
-                    fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-                );
-                $cost = (float) $order->items->sum(
-                    fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
-                );
-                $net = max(0.0, $gross - (float) ($order->order_discount ?? 0));
-                $comm = (float) ($order->commission_amount ?? 0);
+                foreach ($grouped as $tripItems) {
+                    $ord = $tripItems->first()->order;
+                    $fullGross = $ord ? (float) $ord->items->sum(
+                        fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+                    ) : 0.0;
+                    $fullQty = $ord ? (int) $ord->items->sum('quantity') : 0;
 
-                $tripRevenue += $net;
-                $tripCost += $cost;
-                $tripCommissions += $comm;
-                $tripPlants += (int) $order->items->sum('quantity');
+                    $subGross = 0.0;
+                    $subCost = 0.0;
+                    $subQty = 0;
+                    foreach ($tripItems as $di) {
+                        $q = (int) $di->quantity;
+                        $subGross += (float) $di->unit_price * $q;
+                        $subCost += (float) ($di->cost_price ?? $di->plant?->cost_price ?? 0) * $q;
+                        $subQty += $q;
+                    }
+                    $disc = $ord ? (float) ($ord->order_discount ?? 0) : 0.0;
+                    $subDisc = $fullGross > 0 ? $disc * ($subGross / $fullGross) : 0.0;
+                    $tripRevenue += max(0.0, $subGross - $subDisc);
+                    $tripCost += $subCost;
+                    $tripPlants += $subQty;
+
+                    if ($ord) {
+                        $comm = $subQty >= $fullQty && (int) $ord->delivery_id === (int) $delivery->id
+                            ? (float) ($ord->commission_amount ?? 0)
+                            : ($fullGross > 0 ? (float) ($ord->commission_amount ?? 0) * ($subGross / $fullGross) : 0.0);
+                        $tripCommissions += $comm;
+                    }
+                }
+            } else {
+                $ordersCount = $delivery->orders->count();
+                $tripPlants = 0;
+                $tripRevenue = 0.0;
+                $tripCost = 0.0;
+                $tripCommissions = 0.0;
+
+                foreach ($delivery->orders as $order) {
+                    $fullGross = (float) $order->items->sum(
+                        fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+                    );
+                    $gross = (float) $order->items->sum(function (OrderItem $i) use ($delivery, $order): float {
+                        $q = $delivery->status !== 'completed' && $order->status !== 'delivered'
+                            ? max(0, (int) $i->quantity - (int) $i->delivered_quantity)
+                            : (int) $i->quantity;
+
+                        return (float) ($i->unit_price ?? $i->plant?->price ?? 0) * $q;
+                    });
+                    $cost = (float) $order->items->sum(function (OrderItem $i) use ($delivery, $order): float {
+                        $q = $delivery->status !== 'completed' && $order->status !== 'delivered'
+                            ? max(0, (int) $i->quantity - (int) $i->delivered_quantity)
+                            : (int) $i->quantity;
+
+                        return (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * $q;
+                    });
+                    $disc = (float) ($order->order_discount ?? 0);
+                    $appliedDisc = $delivery->status !== 'completed' && $order->status !== 'delivered' && $fullGross > 0
+                        ? $disc * ($gross / $fullGross)
+                        : $disc;
+                    $net = max(0.0, $gross - $appliedDisc);
+                    $comm = (float) ($order->commission_amount ?? 0);
+
+                    $tripRevenue += $net;
+                    $tripCost += $cost;
+                    $tripCommissions += $comm;
+                    $tripPlants += (int) $order->items->sum(fn (OrderItem $i) => $delivery->status !== 'completed' && $order->status !== 'delivered'
+                        ? max(0, (int) $i->quantity - (int) $i->delivered_quantity)
+                        : (int) $i->quantity);
+                }
             }
 
-            $tripProfit = $tripRevenue - $tripCost - $tripCommissions;
+            $tripDriverFee = round((float) ($delivery->driver_fee ?? 0), 2);
+            $tripOtherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
+            $tripDeliveryCosts = round($tripDriverFee + $tripOtherExpenses, 2);
+            $tripProfit = $tripRevenue - $tripCost - $tripDeliveryCosts - $tripCommissions;
             $tripSourcingSpend = (float) $delivery->sourcingItems->sum('line_total');
             $rawSourcedQty = (int) $delivery->sourcingItems->sum('quantity');
             $tripSourcedPlants = min($tripPlants, $rawSourcedQty);
@@ -771,6 +890,9 @@ class ReportService
             $totalRevenue += $tripRevenue;
             $totalProfit += $tripProfit;
             $totalCommissions += $tripCommissions;
+            $totalDriverFees += $tripDriverFee;
+            $totalOtherExpenses += $tripOtherExpenses;
+            $totalDeliveryCosts += $tripDeliveryCosts;
             $totalSourcingSpend += $tripSourcingSpend;
             $ownStockPlants += $tripOwnPlants;
             $sourcedPlantsTotal += $tripSourcedPlants;
@@ -864,8 +986,56 @@ class ReportService
                 'sourced_plants' => $tripSourcedPlants,
                 'revenue' => round($tripRevenue, 2),
                 'profit' => round($tripProfit, 2),
+                'driver_fee' => $tripDriverFee,
+                'other_expenses' => $tripOtherExpenses,
+                'delivery_costs' => $tripDeliveryCosts,
                 'sourcing_spend' => round($tripSourcingSpend, 2),
             ];
+
+            $sheet = $this->deliveryService->buildTripRevenueSheet($delivery);
+            foreach ($sheet['rows'] as $row) {
+                $sKey = $row['source_key'];
+                if (! isset($sourceMap[$sKey])) {
+                    $sourceMap[$sKey] = [
+                        'source_key' => $sKey,
+                        'supplier_id' => $row['supplier_id'],
+                        'source_name' => $row['source_name'],
+                        'is_own' => $row['is_own'],
+                        'trip_ids' => [],
+                        'plants_count' => 0,
+                        'revenue' => 0.0,
+                        'cost' => 0.0,
+                        'sub_profit' => 0.0,
+                    ];
+                }
+                $sourceMap[$sKey]['trip_ids'][$delivery->id] = true;
+                $sourceMap[$sKey]['plants_count'] += (int) $row['qty'];
+                $sourceMap[$sKey]['revenue'] += (float) $row['revenue'];
+                $sourceMap[$sKey]['cost'] += (float) $row['total_cost'];
+                $sourceMap[$sKey]['sub_profit'] += (float) $row['sub_profit'];
+
+                $psKey = $row['plant_id'].'|'.$sKey;
+                if (! isset($plantSourceMap[$psKey])) {
+                    $plantSourceMap[$psKey] = [
+                        'plant_id' => $row['plant_id'],
+                        'plant_name' => $row['plant_name'],
+                        'source_key' => $sKey,
+                        'supplier_id' => $row['supplier_id'],
+                        'source_name' => $row['source_name'],
+                        'is_own' => $row['is_own'],
+                        'trip_ids' => [],
+                        'qty' => 0,
+                        'revenue' => 0.0,
+                        'total_cost' => 0.0,
+                        'sub_profit' => 0.0,
+                    ];
+                }
+                $plantSourceMap[$psKey]['trip_ids'][$delivery->id] = true;
+                $plantSourceMap[$psKey]['qty'] += (int) $row['qty'];
+                $plantSourceMap[$psKey]['revenue'] += (float) $row['revenue'];
+                $plantSourceMap[$psKey]['total_cost'] += (float) $row['total_cost'];
+                $plantSourceMap[$psKey]['sub_profit'] += (float) $row['sub_profit'];
+            }
         }
 
         $byArea = array_map(function (array $row) use ($totalRevenue): array {
@@ -940,6 +1110,68 @@ class ReportService
         }
         ksort($weeklyBuckets);
 
+        $totalSourceRevenue = round((float) array_sum(array_column($sourceMap, 'revenue')), 2);
+        $bySource = array_map(function (array $row) use ($totalSourceRevenue): array {
+            $rev = round($row['revenue'], 2);
+            $cost = round($row['cost'], 2);
+            $subProfit = round($rev - $cost, 2);
+
+            return [
+                'source_key' => $row['source_key'],
+                'supplier_id' => $row['supplier_id'],
+                'source_name' => $row['source_name'],
+                'is_own' => $row['is_own'],
+                'trip_count' => count($row['trip_ids']),
+                'plants_count' => (int) $row['plants_count'],
+                'revenue' => $rev,
+                'cost' => $cost,
+                'sub_profit' => $subProfit,
+                'margin_pct' => $rev > 0 ? round(($subProfit / $rev) * 100, 1) : 0.0,
+                'revenue_share_pct' => $totalSourceRevenue > 0 ? round(($rev / $totalSourceRevenue) * 100, 1) : 0.0,
+            ];
+        }, array_values($sourceMap));
+
+        usort($bySource, function (array $a, array $b): int {
+            $ownCmp = ($b['is_own'] ? 1 : 0) <=> ($a['is_own'] ? 1 : 0);
+            if ($ownCmp !== 0) {
+                return $ownCmp;
+            }
+
+            return $b['revenue'] <=> $a['revenue'];
+        });
+
+        $plantRevenueBySource = array_map(function (array $row): array {
+            $qty = (int) $row['qty'];
+            $rev = round($row['revenue'], 2);
+            $cost = round($row['total_cost'], 2);
+            $subProfit = round($rev - $cost, 2);
+
+            return [
+                'plant_id' => $row['plant_id'],
+                'plant_name' => $row['plant_name'],
+                'source_key' => $row['source_key'],
+                'supplier_id' => $row['supplier_id'],
+                'source_name' => $row['source_name'],
+                'is_own' => $row['is_own'],
+                'trip_count' => count($row['trip_ids']),
+                'qty' => $qty,
+                'avg_unit_price' => $qty > 0 ? round($rev / $qty, 2) : 0.0,
+                'revenue' => $rev,
+                'total_cost' => $cost,
+                'sub_profit' => $subProfit,
+                'margin_pct' => $rev > 0 ? round(($subProfit / $rev) * 100, 1) : 0.0,
+            ];
+        }, array_values($plantSourceMap));
+
+        usort($plantRevenueBySource, function (array $a, array $b): int {
+            $revCmp = $b['revenue'] <=> $a['revenue'];
+            if ($revCmp !== 0) {
+                return $revCmp;
+            }
+
+            return strnatcasecmp($a['plant_name'], $b['plant_name']);
+        });
+
         return [
             'summary' => [
                 'total_trips' => $totalTrips,
@@ -953,6 +1185,9 @@ class ReportService
                 'total_revenue' => round($totalRevenue, 2),
                 'total_profit' => round($totalProfit, 2),
                 'total_commissions' => round($totalCommissions, 2),
+                'total_driver_fees' => round($totalDriverFees, 2),
+                'total_other_expenses' => round($totalOtherExpenses, 2),
+                'total_delivery_costs' => round($totalDeliveryCosts, 2),
                 'total_sourcing_spend' => round($totalSourcingSpend, 2),
                 'own_stock_plants' => $ownStockPlants,
                 'sourced_plants' => $sourcedPlantsTotal,
@@ -966,6 +1201,8 @@ class ReportService
                 'yearly' => array_values(array_map($roundTripRow, $yearlyBuckets)),
             ],
             'byArea' => $byArea,
+            'bySource' => $bySource,
+            'plantRevenueBySource' => $plantRevenueBySource,
             'recentTrips' => array_slice($tripSummaries, 0, 15),
         ];
     }

@@ -222,4 +222,72 @@ class StockLotService
 
         return 0;
     }
+
+    public function restorePartialAllocations(OrderItem $item, int $qtyToRestore): int
+    {
+        if ($qtyToRestore <= 0) {
+            return 0;
+        }
+
+        $item->loadMissing(['lotAllocations.stockLot', 'plant']);
+        $remainingToRestore = $qtyToRestore;
+        $restoredTotal = 0;
+
+        // Restore newest allocations first (reverse of FIFO consumption)
+        $allocations = $item->lotAllocations->sortByDesc('id')->values();
+        foreach ($allocations as $alloc) {
+            if ($remainingToRestore <= 0) {
+                break;
+            }
+            $allocQty = (int) $alloc->quantity;
+            if ($allocQty <= 0) {
+                $alloc->delete();
+                continue;
+            }
+
+            $take = min($remainingToRestore, $allocQty);
+            if ($alloc->stockLot) {
+                $alloc->stockLot->increment('remaining_qty', $take);
+            } elseif ($item->plant) {
+                $this->createLot(
+                    $item->plant,
+                    $take,
+                    (float) $alloc->unit_cost,
+                    $alloc->supplier_id,
+                    $alloc->source_label ?? 'Restored Stock',
+                    '2026-01-01',
+                );
+            }
+
+            if ($take >= $allocQty) {
+                $alloc->delete();
+            } else {
+                $alloc->update(['quantity' => $allocQty - $take]);
+            }
+
+            $remainingToRestore -= $take;
+            $restoredTotal += $take;
+        }
+
+        if ($remainingToRestore > 0 && $item->plant && (int) ($item->stock_deducted_qty ?? 0) > $restoredTotal) {
+            $extra = min($remainingToRestore, (int) $item->stock_deducted_qty - $restoredTotal);
+            if ($extra > 0) {
+                $this->createLot(
+                    $item->plant,
+                    $extra,
+                    (float) ($item->cost_price ?? $item->plant->cost_price ?? 0),
+                    null,
+                    'Opening Stock',
+                    '2026-01-01',
+                );
+                $restoredTotal += $extra;
+            }
+        }
+
+        if ($item->plant && $restoredTotal > 0) {
+            $item->plant->increment('stock_quantity', $restoredTotal);
+        }
+
+        return $restoredTotal;
+    }
 }

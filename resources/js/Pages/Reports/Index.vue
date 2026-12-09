@@ -43,7 +43,7 @@ const props = defineProps({
     exportLimit: { type: Number, default: 5 },
     reportTypes: { type: Array, required: true },
     restockAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, bySupplier: [], topPlants: [] }) },
-    deliveryAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, byArea: [], recentTrips: [] }) },
+    deliveryAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, byArea: [], bySource: [], plantRevenueBySource: [], recentTrips: [] }) },
     activeTab: { type: String, default: 'sales' },
     filters: { type: Object, required: true },
 });
@@ -337,33 +337,36 @@ const visibleExports = computed(() =>
         </template>
 
         <Card>
-            <form class="flex flex-wrap items-end gap-3" @submit.prevent="applyFilters()">
-                <fieldset class="fieldset">
+            <form class="grid grid-cols-1 sm:flex sm:flex-wrap items-end gap-3" @submit.prevent="applyFilters()">
+                <fieldset class="fieldset w-full sm:w-auto">
                     <legend class="fieldset-legend text-xs font-semibold">From Date</legend>
-                    <Input v-model="dateFrom" type="date" />
+                    <Input v-model="dateFrom" type="date" class="w-full sm:w-auto" />
                 </fieldset>
-                <fieldset class="fieldset">
+                <fieldset class="fieldset w-full sm:w-auto">
                     <legend class="fieldset-legend text-xs font-semibold">To Date</legend>
-                    <Input v-model="dateTo" type="date" />
+                    <Input v-model="dateTo" type="date" class="w-full sm:w-auto" />
                 </fieldset>
-                <fieldset v-if="currentTab === 'sales'" class="fieldset">
+                <fieldset v-if="currentTab === 'sales'" class="fieldset w-full sm:w-auto">
                     <legend class="fieldset-legend text-xs font-semibold">Order Status</legend>
-                    <select v-model="status" class="select bg-base-100 border-primary/30 w-auto">
+                    <select v-model="status" class="select bg-base-100 border-primary/30 w-full sm:w-auto">
                         <option value="delivered">Delivered (Realized Sales)</option>
+                        <option value="partially_delivered">Partially Delivered (Remaining)</option>
                         <option value="will_order">Will Order (Pipeline)</option>
                         <option value="waiting_delivery">Waiting Delivery (Pipeline)</option>
                         <option value="will_pickup">Will Pickup (Pipeline)</option>
                     </select>
                 </fieldset>
-                <Button type="submit" variant="secondary">Apply</Button>
-                <Button
-                    v-if="dateFrom || dateTo || status !== 'delivered' || restockMode !== 'all'"
-                    type="button"
-                    variant="ghost"
-                    @click="resetFilters"
-                >
-                    Reset
-                </Button>
+                <div class="flex items-center gap-2">
+                    <Button type="submit" variant="secondary">Apply</Button>
+                    <Button
+                        v-if="dateFrom || dateTo || status !== 'delivered' || restockMode !== 'all'"
+                        type="button"
+                        variant="ghost"
+                        @click="resetFilters"
+                    >
+                        Reset
+                    </Button>
+                </div>
             </form>
         </Card>
 
@@ -854,6 +857,7 @@ const visibleExports = computed(() =>
             :analytics="deliveryAnalytics"
             :generating-type="generatingType"
             @export-deliveries="generateReport('Delivery Trips Report')"
+            @export-revenue-sheet="generateReport('Delivery Revenue Sheet')"
         />
 
         <Card>

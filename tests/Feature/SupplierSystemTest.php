@@ -168,11 +168,13 @@ class SupplierSystemTest extends TestCase
         SupplierPlantPrice::create(['supplier_id' => $supplierB->id, 'plant_id' => $cacao->id, 'unit_price' => 150]);
 
         $customer = Customer::create(['first_name' => 'Elena', 'last_name' => 'Reyes', 'address' => 'Albay, Legazpi', 'lead_status' => 'converted']);
-        $driver = Personnel::create(['first_name' => 'Marco', 'last_name' => 'Diaz', 'status' => 'active']);
+        $handler = Personnel::create(['first_name' => 'Blay', 'last_name' => 'Tuazon', 'role' => 'sales_handler', 'default_commission_rate' => 0.10, 'status' => 'active']);
+        $driver = Personnel::create(['first_name' => 'Marco', 'last_name' => 'Diaz', 'role' => 'driver', 'default_trip_fee' => 1000, 'status' => 'active']);
 
         // Order needs 5 Mango (own stock = 2, short = 3) + 4 Cacao (own stock = 0, short = 4)
         $order = Order::create([
             'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-08',
             'status' => 'waiting_delivery',
             'stock_deducted' => false,
@@ -217,10 +219,12 @@ class SupplierSystemTest extends TestCase
         $this->assertEquals(124.0, (float) $mangoItem->cost_price);
         $this->assertEquals(150.0, (float) $cacaoItem->cost_price);
 
-        // Mark delivery completed
+        // Mark delivery completed with driver fee 230 -> profit after delivery = 1230 - 230 = 1000; 10% handler comm = 100.00
         $this->actingAs($user)
             ->post("/deliveries/{$delivery->id}/complete", [
                 'personnel_id' => $driver->id,
+                'driver_fee' => 230,
+                'other_expenses' => 0,
                 'delivery_date' => '2026-12-10',
             ])
             ->assertRedirect('/orders?tab=deliveries')
@@ -232,10 +236,10 @@ class SupplierSystemTest extends TestCase
 
         $order->refresh()->load('items');
         $this->assertTrue($order->stock_deducted);
-        // Revenue = 5*250 + 4*300 = 1250 + 1200 = 2450
-        // Blended Cost = 5*124 + 4*150 = 620 + 600 = 1220
-        // Gross Profit = 1230; 10% commission = 123.00
-        $this->assertEquals(123.0, (float) $order->commission_amount);
+        $this->assertSame($handler->id, $order->personnel_id);
+        // Revenue = 5*250 + 4*300 = 2450, Blended Cost = 5*124 + 4*150 = 1220
+        // Gross Profit = 1230; after 230 driver_fee = 1000; 10% commission = 100.00
+        $this->assertEquals(100.0, (float) $order->commission_amount);
 
         // Check Supplier A detail page shows Delivery Sourcing entry & exact spend (3 * 140 = 420)
         $this->actingAs($user)

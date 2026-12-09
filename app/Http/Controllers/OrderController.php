@@ -20,7 +20,7 @@ use Inertia\Response;
 
 class OrderController extends Controller
 {
-    public const STATUSES = ['will_order', 'waiting_delivery', 'will_pickup', 'delivered'];
+    public const STATUSES = ['will_order', 'waiting_delivery', 'will_pickup', 'partially_delivered', 'delivered'];
 
     public const PRICE_TYPES = ['retail', 'pickup', 'discounted'];
 
@@ -39,7 +39,7 @@ class OrderController extends Controller
         $query = Order::query()
             ->select('orders.*')
             ->with([
-                'customer:id,first_name,last_name,contact_no,address',
+                'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'personnel:id,first_name,last_name',
                 'delivery:id,delivery_date,area,status',
                 'items.plant:id,name,price,pickup_price,discounted_price,cost_price',
@@ -57,6 +57,7 @@ class OrderController extends Controller
                     $sub->orWhereHas('customer', function ($cq) use ($like): void {
                         $cq->where('first_name', 'like', $like)
                             ->orWhere('last_name', 'like', $like)
+                            ->orWhere('fb_name', 'like', $like)
                             ->orWhere('contact_no', 'like', $like);
                     })->orWhereHas('items.plant', function ($pq) use ($like): void {
                         $pq->where('name', 'like', $like);
@@ -98,12 +99,27 @@ class OrderController extends Controller
             $commission = (float) ($order->commission_amount ?? 0);
             $netTotal = max(0.0, $gross - $discount);
 
+            $totalQty = (int) $order->items->sum('quantity');
+            $deliveredQty = $order->status === 'delivered'
+                ? $totalQty
+                : ($order->status === 'partially_delivered' ? (int) $order->items->sum('delivered_quantity') : 0);
+            $remainingQty = max(0, $totalQty - $deliveredQty);
+            $deliveredGross = (float) $order->items->sum(function ($i) use ($order): float {
+                $qty = $order->status === 'delivered' ? (int) $i->quantity : (int) $i->delivered_quantity;
+
+                return (float) ($i->unit_price ?? $i->plant?->price ?? 0) * $qty;
+            });
+            $deliveredDiscount = $gross > 0 ? $discount * ($deliveredGross / $gross) : 0.0;
+            $deliveredNetTotal = max(0.0, $deliveredGross - $deliveredDiscount);
+
             return [
                 'id' => $order->id,
                 'customer_id' => $order->customer_id,
                 'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+                'customer_fb_name' => $order->customer?->fb_name,
                 'customer_contact' => $order->customer?->contact_no,
                 'customer_address' => $order->customer?->address,
+                'customer_landmark' => $order->customer?->landmark,
                 'personnel_id' => $order->personnel_id,
                 'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
                 'delivery' => $order->delivery ? [
@@ -120,22 +136,32 @@ class OrderController extends Controller
                 'commission_amount' => round($commission, 2),
                 'gross_total' => round($gross, 2),
                 'net_total' => round($netTotal, 2),
+                'delivered_net_total' => round($deliveredNetTotal, 2),
+                'total_qty' => $totalQty,
+                'delivered_qty' => $deliveredQty,
+                'remaining_qty' => $remainingQty,
                 'total_cost' => round($cost, 2),
                 'net_profit' => round($netTotal - $cost - $commission, 2),
-                'items' => $order->items->map(function ($item): array {
+                'items' => $order->items->map(function ($item) use ($order): array {
                     $finalUnit = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
                     $itemDisc = (float) ($item->item_discount ?? 0);
+                    $qty = (int) $item->quantity;
+                    $deliv = $order->status === 'delivered'
+                        ? $qty
+                        : ($order->status === 'partially_delivered' ? min($qty, (int) $item->delivered_quantity) : 0);
 
                     return [
                         'id' => $item->id,
                         'plant_id' => $item->plant_id,
                         'plant_name' => $item->plant?->name ?? 'Unknown Plant',
-                        'quantity' => (int) $item->quantity,
+                        'quantity' => $qty,
+                        'delivered_quantity' => $deliv,
+                        'remaining_quantity' => max(0, $qty - $deliv),
                         'unit_price' => $finalUnit,
                         'item_discount' => round($itemDisc, 2),
                         'base_unit_price' => round($finalUnit + $itemDisc, 2),
                         'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
-                        'line_total' => round($finalUnit * (int) $item->quantity, 2),
+                        'line_total' => round($finalUnit * $qty, 2),
                         'lot_allocations' => $item->lotAllocations->map(fn ($alloc) => [
                             'id' => $alloc->id,
                             'supplier_name' => $alloc->supplier?->name ?? $alloc->source_label ?? 'Opening Stock',
@@ -175,13 +201,16 @@ class OrderController extends Controller
             ]);
 
         $personnelList = Personnel::query()
-            ->select(['id', 'first_name', 'last_name', 'status'])
+            ->select(['id', 'first_name', 'last_name', 'role', 'default_commission_rate', 'default_trip_fee', 'status'])
             ->orderBy('first_name')
             ->orderBy('last_name')
             ->get()
             ->map(fn (Personnel $p) => [
                 'id' => $p->id,
                 'name' => trim($p->first_name.' '.$p->last_name),
+                'role' => $p->role ?? 'sales_handler',
+                'default_commission_rate' => (float) ($p->default_commission_rate ?? 0.10),
+                'default_trip_fee' => round((float) ($p->default_trip_fee ?? 0), 2),
                 'status' => $p->status,
             ]);
 
@@ -229,6 +258,31 @@ class OrderController extends Controller
         $orderService->updateStatus($order, $validated['status']);
 
         return back()->with('success', "Order #{$order->id} status updated.");
+    }
+
+    public function updateFulfillment(Request $request, Order $order, OrderService $orderService): RedirectResponse
+    {
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.order_item_id' => ['required', 'integer', 'exists:order_items,id'],
+            'items.*.delivered_quantity' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $map = [];
+        foreach ($validated['items'] as $row) {
+            $map[(int) $row['order_item_id']] = (int) $row['delivered_quantity'];
+        }
+
+        $updated = $orderService->recordPartialDelivery($order, $map);
+
+        return back()->with('success', "Delivery quantities updated for Order #{$updated->id}.");
+    }
+
+    public function closePartial(Order $order, OrderService $orderService): RedirectResponse
+    {
+        $closed = $orderService->closePartialOrder($order);
+
+        return back()->with('success', "Order #{$closed->id} leftover plants cancelled and order closed as Delivered.");
     }
 
     public function destroy(Order $order, OrderService $orderService): RedirectResponse

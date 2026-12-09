@@ -4,7 +4,7 @@ import { useForm } from '@inertiajs/vue3';
 import Button from '@/Components/ui/Button.vue';
 import Input from '@/Components/ui/Input.vue';
 import { useConfirm } from '@/composables/useConfirm';
-import { ORDER_STATUS_LABELS } from '@/lib/statusStyles';
+import { ORDER_STATUS_LABELS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
 import { Check, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -26,6 +26,11 @@ const customerSearch = ref('');
 const showCustomerDropdown = ref(false);
 const dateNa = ref(false);
 const selectedPlantId = ref(null);
+const mobileTab = ref('catalog');
+
+const totalCartUnits = computed(() =>
+    form.items.reduce((acc, item) => acc + Number(item.quantity || 0), 0),
+);
 
 const plantsById = computed(() => {
     const map = new Map();
@@ -62,6 +67,7 @@ const resolvePlantPrice = (plantId, priceType) => {
 const formatCustomerLabel = (c) => (c.contact_no ? `${c.name} (${c.contact_no})` : c.name);
 
 const resetForOpen = () => {
+    mobileTab.value = 'catalog';
     form.clearErrors();
     productSearch.value = '';
     activeCategory.value = '';
@@ -268,6 +274,13 @@ const livePreview = computed(() => {
     return { baseSubtotal, bulkDiscount, gross, discount, net, cost, commission, profit };
 });
 
+const onPersonnelChange = () => {
+    const person = props.personnel.find((p) => Number(p.id) === Number(form.personnel_id));
+    if (person && person.default_commission_rate !== undefined && person.default_commission_rate !== null) {
+        form.commission_rate = Number(person.default_commission_rate);
+    }
+};
+
 const itemLineAmount = (item) => {
     const qty = Number(item.quantity || 0);
     const unit = Number(item.unit_price || 0);
@@ -325,10 +338,10 @@ const formatCurrency = (value) =>
 <template>
     <div v-if="open" class="modal modal-open">
         <div
-            class="modal-box max-w-6xl w-[96vw] lg:h-[88vh] max-h-[92vh] p-0 bg-white dark:bg-base-100 text-base-content border border-primary/25 shadow-2xl flex flex-col overflow-hidden"
+            class="modal-box w-full h-[100dvh] max-h-[100dvh] rounded-none sm:rounded-box sm:max-w-6xl sm:w-[96vw] lg:h-[88vh] sm:max-h-[92vh] p-0 bg-white dark:bg-base-100 text-base-content border border-primary/25 shadow-2xl flex flex-col overflow-hidden"
         >
             <!-- Top Title Bar -->
-            <div class="px-5 py-3 border-b border-primary/15 bg-slate-50 dark:bg-base-200 flex items-center justify-between gap-3 shrink-0">
+            <div class="px-4 sm:px-5 py-3 border-b border-primary/15 bg-slate-50 dark:bg-base-200 flex items-center justify-between gap-3 shrink-0">
                 <div class="flex items-center gap-2.5 min-w-0">
                     <div class="p-1.5 rounded-lg bg-primary/15 text-primary shrink-0">
                         <ShoppingBag class="w-4 h-4" />
@@ -347,10 +360,35 @@ const formatCurrency = (value) =>
                 </button>
             </div>
 
+            <!-- Mobile View Switcher (Catalog vs. Cart) -->
+            <div role="tablist" class="tabs tabs-box tabs-sm lg:hidden mx-4 mt-2.5 shrink-0">
+                <button
+                    type="button"
+                    role="tab"
+                    :class="['tab flex-1 font-semibold', mobileTab === 'catalog' ? 'tab-active' : '']"
+                    @click="mobileTab = 'catalog'"
+                >
+                    Details &amp; Plants
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    :class="['tab flex-1 font-semibold', mobileTab === 'cart' ? 'tab-active' : '']"
+                    @click="mobileTab = 'cart'"
+                >
+                    Cart ({{ totalCartUnits }})
+                </button>
+            </div>
+
             <!-- Two-Column POS Body -->
-            <form class="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-y-auto lg:overflow-hidden" @submit.prevent="submitOrder">
+            <form class="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 overflow-hidden" @submit.prevent="submitOrder">
                 <!-- Left Panel: Order Header + Filter Pills + Plant Catalog Grid -->
-                <div class="lg:col-span-7 flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-primary/15 bg-slate-50/80 dark:bg-base-200/40">
+                <div
+                    :class="[
+                        'lg:col-span-7 flex-1 flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-primary/15 bg-slate-50/80 dark:bg-base-200/40',
+                        mobileTab === 'catalog' ? 'flex' : 'hidden lg:flex',
+                    ]"
+                >
                     <!-- Top Controls Strip -->
                     <div class="p-4 border-b border-primary/15 bg-white dark:bg-base-100 space-y-3 shrink-0">
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -549,10 +587,30 @@ const formatCurrency = (value) =>
                             </button>
                         </div>
                     </div>
+
+                    <!-- Mobile Sticky Review Cart Footer -->
+                    <div class="lg:hidden px-4 py-2.5 bg-primary text-primary-content flex items-center justify-between gap-3 shrink-0">
+                        <div class="min-w-0 text-xs">
+                            <div class="font-bold">{{ formatCurrency(livePreview.net) }}</div>
+                            <div class="opacity-85">{{ totalCartUnits }} plant(s) · {{ form.items.length }} line(s)</div>
+                        </div>
+                        <button
+                            type="button"
+                            class="btn btn-sm bg-primary-content text-primary border-none font-bold"
+                            @click="mobileTab = 'cart'"
+                        >
+                            Review Cart ({{ totalCartUnits }})
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Right Panel: Live Cart + Grand Total + Item Inspector + Submit -->
-                <div class="lg:col-span-5 flex flex-col min-h-0 bg-white dark:bg-base-100">
+                <div
+                    :class="[
+                        'lg:col-span-5 flex-1 flex-col min-h-0 bg-white dark:bg-base-100',
+                        mobileTab === 'cart' ? 'flex' : 'hidden lg:flex',
+                    ]"
+                >
                     <!-- Grand Total Summary Banner -->
                     <div class="px-4 py-3 bg-primary text-primary-content shrink-0">
                         <div class="flex items-baseline justify-between gap-2">
@@ -579,12 +637,12 @@ const formatCurrency = (value) =>
                         </div>
                         <div>
                             <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
-                                Personnel
+                                Sales Handler
                             </label>
-                            <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30">
+                            <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30" @change="onPersonnelChange">
                                 <option value="">None</option>
                                 <option v-for="person in personnel" :key="person.id" :value="person.id">
-                                    {{ person.name }}
+                                    {{ person.name }} ({{ PERSONNEL_ROLE_LABELS[person.role] ?? 'Staff' }})
                                 </option>
                             </select>
                         </div>

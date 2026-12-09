@@ -55,8 +55,10 @@ class CustomerController extends Controller
                 $q->where(function ($sub) use ($like): void {
                     $sub->where('customers.first_name', 'like', $like)
                         ->orWhere('customers.last_name', 'like', $like)
+                        ->orWhere('customers.fb_name', 'like', $like)
                         ->orWhere('customers.contact_no', 'like', $like)
-                        ->orWhere('customers.address', 'like', $like);
+                        ->orWhere('customers.address', 'like', $like)
+                        ->orWhere('customers.landmark', 'like', $like);
                 });
             });
 
@@ -75,9 +77,11 @@ class CustomerController extends Controller
                 'id' => $c->id,
                 'first_name' => $c->first_name,
                 'last_name' => $c->last_name,
+                'fb_name' => $c->fb_name,
                 'full_name' => trim(($c->first_name ?? '').' '.($c->last_name ?? '')),
                 'contact_no' => $c->contact_no,
                 'address' => $c->address,
+                'landmark' => $c->landmark,
                 'lead_status' => $c->lead_status,
                 'orders_count' => (int) $c->orders_count,
                 'total_spent' => round(max(0.0, (float) $c->total_spent), 2),
@@ -134,8 +138,10 @@ class CustomerController extends Controller
             'customer' => [
                 'id' => $customer->id,
                 'full_name' => trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')),
+                'fb_name' => $customer->fb_name,
                 'contact_no' => $customer->contact_no,
                 'address' => $customer->address,
+                'landmark' => $customer->landmark,
                 'lead_status' => $customer->lead_status,
             ],
             'orders' => $orders,
@@ -183,15 +189,17 @@ class CustomerController extends Controller
     {
         $rows = Customer::query()->withCount('orders')->orderBy('id')->get();
         $handle = fopen('php://temp', 'r+');
-        fputcsv($handle, ['ID', 'First Name', 'Last Name', 'Contact No', 'Address', 'Lead Status', 'Orders Count', 'Created At']);
+        fputcsv($handle, ['ID', 'First Name', 'Last Name', 'FB Name', 'Contact No', 'Address', 'Landmark', 'Lead Status', 'Orders Count', 'Created At']);
 
         foreach ($rows as $c) {
             fputcsv($handle, [
                 $c->id,
                 $c->first_name,
                 $c->last_name,
+                $c->fb_name,
                 $c->contact_no,
                 $c->address,
+                $c->landmark,
                 $c->lead_status,
                 $c->orders_count,
                 $c->created_at?->toDateTimeString(),

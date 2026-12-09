@@ -22,7 +22,7 @@ const props = defineProps({
     generatingType: { type: String, default: null },
 });
 
-const emit = defineEmits(['export-deliveries']);
+const emit = defineEmits(['export-deliveries', 'export-revenue-sheet']);
 
 const periodOptions = [
     { key: 'daily', label: 'Daily', singular: 'Day', subtitle: 'Day-by-day delivery trip revenue & profit' },
@@ -89,6 +89,8 @@ const expanded = ref({
     trend: false,
     areas: false,
     trips: false,
+    sources: false,
+    plantSheet: false,
 });
 
 const trendSort = ref({ col: 'key', dir: 'desc' });
@@ -119,6 +121,36 @@ const visibleAreas = computed(() => (expanded.value.areas ? areas.value : areas.
 const recentTrips = computed(() => props.analytics?.recentTrips ?? []);
 const visibleTrips = computed(() => (expanded.value.trips ? recentTrips.value : recentTrips.value.slice(0, PREVIEW_LIMIT)));
 
+const bySource = computed(() => props.analytics?.bySource ?? []);
+const visibleSources = computed(() => (expanded.value.sources ? bySource.value : bySource.value.slice(0, PREVIEW_LIMIT)));
+
+const selectedSourceFilter = ref('all');
+const plantRevenueBySource = computed(() => props.analytics?.plantRevenueBySource ?? []);
+const filteredPlantSourceRows = computed(() => {
+    if (selectedSourceFilter.value === 'all') {
+        return plantRevenueBySource.value;
+    }
+    return plantRevenueBySource.value.filter((row) => row.source_key === selectedSourceFilter.value);
+});
+const PLANT_SHEET_PREVIEW = 10;
+const visiblePlantSourceRows = computed(() =>
+    expanded.value.plantSheet ? filteredPlantSourceRows.value : filteredPlantSourceRows.value.slice(0, PLANT_SHEET_PREVIEW),
+);
+const filteredPlantSheetTotals = computed(() => {
+    const rows = filteredPlantSourceRows.value;
+    const qty = rows.reduce((acc, r) => acc + Number(r.qty || 0), 0);
+    const revenue = rows.reduce((acc, r) => acc + Number(r.revenue || 0), 0);
+    const total_cost = rows.reduce((acc, r) => acc + Number(r.total_cost || 0), 0);
+    const sub_profit = revenue - total_cost;
+    return {
+        qty,
+        revenue,
+        total_cost,
+        sub_profit,
+        margin_pct: revenue > 0 ? Number(((sub_profit / revenue) * 100).toFixed(1)) : 0,
+    };
+});
+
 const summary = computed(() => props.analytics?.summary ?? {});
 
 const formatCurrency = (val) =>
@@ -132,15 +164,26 @@ const formatCurrency = (val) =>
                 Bulk delivery scheduling performance, regional Bicol coverage, and supplier sourcing share
             </div>
 
-            <Button
-                size="sm"
-                variant="outline"
-                :disabled="generatingType === 'Delivery Trips Report'"
-                @click="emit('export-deliveries')"
-            >
-                <FileSpreadsheet class="w-4 h-4" />
-                {{ generatingType === 'Delivery Trips Report' ? 'Generating...' : 'Export Delivery Trips' }}
-            </Button>
+            <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    size="sm"
+                    variant="outline"
+                    :disabled="generatingType === 'Delivery Revenue Sheet'"
+                    @click="emit('export-revenue-sheet')"
+                >
+                    <FileSpreadsheet class="w-4 h-4" />
+                    {{ generatingType === 'Delivery Revenue Sheet' ? 'Generating...' : 'Export Revenue Sheet' }}
+                </Button>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    :disabled="generatingType === 'Delivery Trips Report'"
+                    @click="emit('export-deliveries')"
+                >
+                    <FileSpreadsheet class="w-4 h-4" />
+                    {{ generatingType === 'Delivery Trips Report' ? 'Generating...' : 'Export Delivery Trips' }}
+                </Button>
+            </div>
         </div>
 
         <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
@@ -172,7 +215,12 @@ const formatCurrency = (val) =>
                 </div>
                 <div class="stat-title text-base-content/70">Delivery Revenue</div>
                 <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.total_revenue) }}</div>
-                <div class="stat-desc text-base-content/65">Net Profit {{ formatCurrency(summary.total_profit) }}</div>
+                <div class="stat-desc text-base-content/65">
+                    Net Profit {{ formatCurrency(summary.total_profit) }}
+                    <template v-if="summary.total_delivery_costs > 0">
+                        · Driver/Exp -{{ formatCurrency(summary.total_delivery_costs) }}
+                    </template>
+                </div>
             </div>
 
             <div class="stat">
@@ -363,7 +411,11 @@ const formatCurrency = (val) =>
                                 <tr v-for="t in visibleTrips" :key="t.id">
                                     <td>
                                         <div class="font-semibold text-base-content">#{{ t.id }} · {{ t.area }}</div>
-                                        <div class="text-[11px] text-base-content/65">{{ t.delivery_date }} · {{ t.orders_count }} order(s)</div>
+                                        <div class="text-[11px] text-base-content/65">
+                                            {{ t.delivery_date }} · {{ t.orders_count }} order(s)
+                                            <template v-if="t.driver_fee > 0"> · Driver {{ formatCurrency(t.driver_fee) }}</template>
+                                            <template v-if="t.other_expenses > 0"> + Exp {{ formatCurrency(t.other_expenses) }}</template>
+                                        </div>
                                     </td>
                                     <td>
                                         <Badge :variant="t.status === 'completed' ? 'success' : 'warning'">
@@ -391,5 +443,168 @@ const formatCurrency = (val) =>
                 </div>
             </Card>
         </div>
+
+        <!-- Revenue & Sub-Profit by Source (Own Nursery vs. Suppliers) -->
+        <Card>
+            <template #header>
+                <button
+                    type="button"
+                    class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                    @click="expanded.sources = !expanded.sources"
+                >
+                    <span class="inline-flex items-center gap-2 text-sm font-semibold text-base-content">
+                        <Store class="w-4 h-4 text-primary shrink-0" />
+                        Revenue &amp; Sub-Profit by Source (Own vs. Suppliers)
+                    </span>
+                    <span class="inline-flex items-center gap-2">
+                        <Badge variant="outline">{{ visibleSources.length }} / {{ bySource.length }}</Badge>
+                        <ChevronDown
+                            v-if="bySource.length > PREVIEW_LIMIT"
+                            :class="['w-4 h-4 text-base-content/60 transition-transform duration-200', expanded.sources ? 'rotate-180 text-primary' : '']"
+                        />
+                    </span>
+                </button>
+            </template>
+
+            <div v-if="bySource.length === 0" class="py-6 text-center text-xs text-base-content/60">
+                No plant deliveries recorded in this period to break down by source.
+            </div>
+
+            <div v-else class="space-y-3 text-xs">
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div
+                        v-for="src in visibleSources"
+                        :key="src.source_key"
+                        class="rounded-box border border-base-300 bg-base-200/70 p-3 space-y-2"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span
+                                :class="[
+                                    'badge badge-sm font-bold',
+                                    src.is_own ? 'badge-success badge-soft' : 'badge-warning badge-soft',
+                                ]"
+                            >
+                                {{ src.source_name }}
+                            </span>
+                            <span class="text-[11px] font-semibold text-base-content/70">
+                                {{ src.revenue_share_pct }}% share · {{ src.margin_pct }}% margin
+                            </span>
+                        </div>
+
+                        <div class="flex items-baseline justify-between gap-2">
+                            <div>
+                                <div class="text-base font-bold text-base-content">{{ formatCurrency(src.revenue) }}</div>
+                                <div class="text-[11px] text-base-content/70">
+                                    {{ src.plants_count }} plants · {{ src.trip_count }} trip(s)
+                                </div>
+                            </div>
+                            <div class="text-right">
+                                <div class="font-bold text-primary">+{{ formatCurrency(src.sub_profit) }}</div>
+                                <div class="text-[11px] text-base-content/65">Cost {{ formatCurrency(src.cost) }}</div>
+                            </div>
+                        </div>
+
+                        <progress
+                            :class="['progress h-1.5 w-full', src.is_own ? 'progress-success' : 'progress-warning']"
+                            :value="src.revenue_share_pct"
+                            max="100"
+                        />
+                    </div>
+                </div>
+
+                <div v-if="bySource.length > PREVIEW_LIMIT" class="flex justify-center pt-1">
+                    <button type="button" class="btn btn-xs btn-ghost text-primary" @click="expanded.sources = !expanded.sources">
+                        {{ expanded.sources ? 'Show top 3' : `Show all ${bySource.length} sources` }}
+                    </button>
+                </div>
+            </div>
+        </Card>
+
+        <!-- Digital Revenue Sheet: Plant Revenue & Sub-Profit by Source -->
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-sm font-semibold text-base-content">Plant Revenue Sheet (By Source)</h2>
+                        <p class="text-xs text-base-content/65">
+                            Plant-by-plant revenue, cost, and sub-profit split between Own Nursery and individual Suppliers
+                        </p>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <label class="text-xs font-medium text-base-content/75">Source:</label>
+                        <select v-model="selectedSourceFilter" class="select select-xs bg-base-100 border-primary/30 min-w-40">
+                            <option value="all">All Sources ({{ bySource.length }})</option>
+                            <option v-for="src in bySource" :key="src.source_key" :value="src.source_key">
+                                {{ src.source_name }} ({{ formatCurrency(src.revenue) }})
+                            </option>
+                        </select>
+                    </div>
+                </div>
+            </template>
+
+            <div v-if="filteredPlantSourceRows.length === 0" class="py-8 text-center text-xs text-base-content/60">
+                No plant revenue rows match the selected period and source filter.
+            </div>
+
+            <div v-else class="space-y-3">
+                <div class="overflow-x-auto">
+                    <table class="table table-zebra table-xs w-full">
+                        <thead>
+                            <tr class="text-[11px] uppercase tracking-wider text-base-content/70">
+                                <th>Plant</th>
+                                <th>Source</th>
+                                <th class="text-right">Trips</th>
+                                <th class="text-right">Qty</th>
+                                <th class="text-right">Avg Sell ₱</th>
+                                <th class="text-right">Revenue</th>
+                                <th class="text-right">Total Cost</th>
+                                <th class="text-right">Sub-Profit</th>
+                                <th class="text-right">Margin</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(r, idx) in visiblePlantSourceRows" :key="`${r.plant_id}-${r.source_key}-${idx}`">
+                                <td class="font-semibold text-base-content">{{ r.plant_name }}</td>
+                                <td>
+                                    <span
+                                        :class="[
+                                            'badge badge-xs font-semibold',
+                                            r.is_own ? 'badge-success badge-soft' : 'badge-warning badge-soft',
+                                        ]"
+                                    >
+                                        {{ r.source_name }}
+                                    </span>
+                                </td>
+                                <td class="text-right">{{ r.trip_count }}</td>
+                                <td class="text-right font-medium">{{ r.qty }}</td>
+                                <td class="text-right text-base-content/80">{{ formatCurrency(r.avg_unit_price) }}</td>
+                                <td class="text-right font-semibold">{{ formatCurrency(r.revenue) }}</td>
+                                <td class="text-right">{{ formatCurrency(r.total_cost) }}</td>
+                                <td class="text-right font-bold text-primary">{{ formatCurrency(r.sub_profit) }}</td>
+                                <td class="text-right text-base-content/75">{{ r.margin_pct }}%</td>
+                            </tr>
+                        </tbody>
+                        <tfoot>
+                            <tr class="bg-base-200 font-bold text-xs text-base-content">
+                                <td colspan="3">Total ({{ filteredPlantSourceRows.length }} rows)</td>
+                                <td class="text-right">{{ filteredPlantSheetTotals.qty }}</td>
+                                <td class="text-right">—</td>
+                                <td class="text-right">{{ formatCurrency(filteredPlantSheetTotals.revenue) }}</td>
+                                <td class="text-right">{{ formatCurrency(filteredPlantSheetTotals.total_cost) }}</td>
+                                <td class="text-right text-primary">{{ formatCurrency(filteredPlantSheetTotals.sub_profit) }}</td>
+                                <td class="text-right">{{ filteredPlantSheetTotals.margin_pct }}%</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+
+                <div v-if="filteredPlantSourceRows.length > PLANT_SHEET_PREVIEW" class="flex justify-center pt-1">
+                    <button type="button" class="btn btn-xs btn-ghost text-primary" @click="expanded.plantSheet = !expanded.plantSheet">
+                        {{ expanded.plantSheet ? `Show top ${PLANT_SHEET_PREVIEW}` : `Show all ${filteredPlantSourceRows.length} rows` }}
+                    </button>
+                </div>
+            </div>
+        </Card>
     </div>
 </template>

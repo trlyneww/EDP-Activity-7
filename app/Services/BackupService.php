@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
@@ -24,6 +25,7 @@ class BackupService
         'personnel',
         'deliveries',
         'delivery_sourcing_items',
+        'delivery_order_items',
         'orders',
         'order_items',
         'order_item_lot_allocations',
@@ -42,12 +44,15 @@ class BackupService
         ?string $externalRoot = null,
         ?string $databasePath = null,
     ) {
-        $this->localRoot = rtrim($localRoot ?? base_path('backups'), '\\/');
+        $this->localRoot = rtrim($localRoot ?? (string) env('ROOTSTOCK_BACKUP_DIR', base_path('backups')), '\\/');
+        $defaultExternal = PHP_OS_FAMILY === 'Windows' ? 'C:\\Users\\crljs\\Backups\\RootStock' : '';
         $this->externalRoot = rtrim(
-            $externalRoot ?? (string) env('ROOTSTOCK_EXTERNAL_BACKUP_DIR', 'C:\\Users\\crljs\\Backups\\RootStock'),
+            $externalRoot ?? (string) env('ROOTSTOCK_EXTERNAL_BACKUP_DIR', $defaultExternal),
             '\\/'
         );
-        $this->databasePath = $databasePath ?? database_path('database.sqlite');
+        $configuredDb = (string) config('database.connections.sqlite.database', database_path('database.sqlite'));
+        $this->databasePath = $databasePath
+            ?? ($configuredDb !== '' && $configuredDb !== ':memory:' ? $configuredDb : database_path('database.sqlite'));
     }
 
     public function getLocalRoot(): string
@@ -213,8 +218,12 @@ class BackupService
 
         $safety = $this->createSnapshot('pre-restore');
 
-        DB::disconnect();
-        gc_collect_cycles();
+        $isDefaultActiveFile = config('database.connections.sqlite.database') === $this->databasePath;
+
+        if ($isDefaultActiveFile) {
+            DB::disconnect();
+            gc_collect_cycles();
+        }
 
         foreach (['-wal', '-shm'] as $suffix) {
             $sidecar = $this->databasePath.$suffix;
@@ -227,12 +236,80 @@ class BackupService
             throw new RuntimeException("Failed to copy snapshot {$snapshot} to {$this->databasePath}.");
         }
 
-        $pdo = DB::reconnect()->getPdo();
-        $pdo->exec('PRAGMA journal_mode = WAL;');
-        $pdo->exec('PRAGMA foreign_keys = ON;');
+        if ($isDefaultActiveFile) {
+            $pdo = DB::reconnect()->getPdo();
+            $pdo->exec('PRAGMA journal_mode = WAL;');
+            $pdo->exec('PRAGMA foreign_keys = ON;');
+        }
 
         return [
             'restored' => $snapshot,
+            'safety_snapshot' => $safety['snapshot'],
+        ];
+    }
+
+    public function restoreFromUploadedSqlite(string $uploadedPath, string $originalName = 'uploaded.sqlite'): array
+    {
+        if (! is_file($uploadedPath) || filesize($uploadedPath) < 100) {
+            throw new RuntimeException('The uploaded file is empty or unreadable.');
+        }
+
+        $header = @file_get_contents($uploadedPath, false, null, 0, 16);
+        if ($header !== "SQLite format 3\0") {
+            throw new RuntimeException('The uploaded file is not a valid SQLite backup file.');
+        }
+
+        if ($this->checkSqliteIntegrity($uploadedPath) !== 'ok') {
+            throw new RuntimeException('Uploaded backup failed integrity check and cannot be restored.');
+        }
+
+        $readPdo = new PDO('sqlite:'.$uploadedPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY,
+        ]);
+        $tables = $readPdo->query("SELECT name FROM sqlite_master WHERE type = 'table'")->fetchAll(PDO::FETCH_COLUMN);
+        unset($readPdo);
+
+        foreach (['users', 'plants', 'customers', 'orders'] as $requiredTable) {
+            if (! in_array($requiredTable, $tables, true)) {
+                throw new RuntimeException('Uploaded file is not a valid RootStock v2 database backup.');
+            }
+        }
+
+        $safety = $this->createSnapshot('pre-upload-restore');
+
+        $dbDir = dirname($this->databasePath);
+        if (! is_dir($dbDir)) {
+            mkdir($dbDir, 0775, true);
+        }
+
+        $isDefaultActiveFile = config('database.connections.sqlite.database') === $this->databasePath;
+
+        if ($isDefaultActiveFile) {
+            DB::disconnect();
+            gc_collect_cycles();
+        }
+
+        foreach (['-wal', '-shm'] as $suffix) {
+            $sidecar = $this->databasePath.$suffix;
+            if (is_file($sidecar)) {
+                @unlink($sidecar);
+            }
+        }
+
+        if (! copy($uploadedPath, $this->databasePath)) {
+            throw new RuntimeException('Failed to write uploaded backup over live database.');
+        }
+
+        if ($isDefaultActiveFile) {
+            $pdo = DB::reconnect()->getPdo();
+            $pdo->exec('PRAGMA journal_mode = WAL;');
+            $pdo->exec('PRAGMA foreign_keys = ON;');
+            Artisan::call('migrate', ['--force' => true]);
+        }
+
+        return [
+            'restored' => $originalName,
             'safety_snapshot' => $safety['snapshot'],
         ];
     }

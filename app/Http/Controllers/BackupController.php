@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Services\BackupService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -59,6 +60,39 @@ class BackupController extends Controller
         return back()->with(
             'success',
             "Database restored from {$result['restored']}. Safety backup created: {$result['safety_snapshot']}."
+        );
+    }
+
+    public function uploadRestore(Request $request, BackupService $backups): RedirectResponse
+    {
+        $request->validate([
+            'backup_file' => ['required', 'file', 'max:51200'],
+        ]);
+
+        $file = $request->file('backup_file');
+
+        try {
+            $result = $backups->restoreFromUploadedSqlite(
+                $file->getRealPath(),
+                $file->getClientOriginalName()
+            );
+        } catch (Throwable $e) {
+            return back()->with('error', 'Upload restore failed: '.$e->getMessage());
+        }
+
+        if (! Auth::user()?->fresh()) {
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return redirect()
+                ->route('login')
+                ->with('success', "Backup restored from {$result['restored']}. Please sign in with your restored account.");
+        }
+
+        return back()->with(
+            'success',
+            "Database restored from uploaded file {$result['restored']}. Safety backup created: {$result['safety_snapshot']}."
         );
     }
 }

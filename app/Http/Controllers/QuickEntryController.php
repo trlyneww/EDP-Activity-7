@@ -1,0 +1,339 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Customer;
+use App\Models\Personnel;
+use App\Models\Plant;
+use App\Services\OrderService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Inertia\Inertia;
+use Inertia\Response;
+
+class QuickEntryController extends Controller
+{
+    private const BICOL_ADDRESS_PRESETS = [
+        'Albay, Legazpi',
+        'Albay, Daraga',
+        'Albay, Tabaco',
+        'Albay, Ligao',
+        'Albay, Guinobatan',
+        'Albay, Camalig',
+        'Albay, Polangui',
+        'Albay, Oas',
+        'Albay, Tiwi',
+        'Albay, Bacacay',
+        'Albay, Sto. Domingo',
+        'Camarines Sur, Naga',
+        'Camarines Sur, Iriga',
+        'Camarines Sur, Pili',
+        'Camarines Sur, Baao',
+        'Camarines Sur, Nabua',
+        'Camarines Sur, Libmanan',
+        'Camarines Sur, Sipocot',
+        'Camarines Sur, Calabanga',
+        'Camarines Sur, Goa',
+        'Camarines Sur, Tigaon',
+        'Camarines Sur, Partido',
+        'Camarines Norte, Daet',
+        'Camarines Norte, Labo',
+        'Sorsogon, Sorsogon City',
+        'Sorsogon, Bulan',
+        'Sorsogon, Irosin',
+        'Sorsogon, Gubat',
+        'Sorsogon, Pilar',
+        'Sorsogon, Castilla',
+        'Sorsogon, Casiguran',
+        'Catanduanes, Virac',
+        'Masbate, Masbate City',
+    ];
+
+    public function index(): Response
+    {
+        $customers = Customer::query()
+            ->select(['id', 'first_name', 'last_name', 'fb_name', 'contact_no', 'address', 'landmark', 'lead_status'])
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn (Customer $c) => [
+                'id' => $c->id,
+                'first_name' => $c->first_name,
+                'last_name' => $c->last_name,
+                'fb_name' => $c->fb_name,
+                'full_name' => trim(($c->first_name ?? '').' '.($c->last_name ?? '')),
+                'contact_no' => $c->contact_no,
+                'address' => $c->address,
+                'landmark' => $c->landmark,
+                'lead_status' => $c->lead_status,
+            ])
+            ->values()
+            ->all();
+
+        $plants = Plant::query()
+            ->with('classification:id,name')
+            ->select(['id', 'classification_id', 'name', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
+            ->orderBy('name')
+            ->get()
+            ->map(fn (Plant $p) => [
+                'id' => $p->id,
+                'name' => $p->name,
+                'classification' => $p->classification?->name ?? 'Uncategorized',
+                'price' => (float) $p->price,
+                'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,
+                'discounted_price' => $p->discounted_price !== null ? (float) $p->discounted_price : null,
+                'cost_price' => $p->cost_price !== null ? (float) $p->cost_price : 0.0,
+                'stock_quantity' => (int) $p->stock_quantity,
+            ])
+            ->values()
+            ->all();
+
+        $personnel = Personnel::query()
+            ->select(['id', 'first_name', 'last_name', 'role', 'default_commission_rate', 'default_trip_fee', 'status'])
+            ->orderBy('first_name')
+            ->orderBy('last_name')
+            ->get()
+            ->map(fn (Personnel $p) => [
+                'id' => $p->id,
+                'name' => trim($p->first_name.' '.$p->last_name),
+                'role' => $p->role ?? 'sales_handler',
+                'default_commission_rate' => (float) ($p->default_commission_rate ?? 0.10),
+                'default_trip_fee' => round((float) ($p->default_trip_fee ?? 0), 2),
+                'status' => $p->status,
+            ])
+            ->values()
+            ->all();
+
+        $existingAddresses = collect($customers)
+            ->pluck('address')
+            ->map(fn ($addr) => trim((string) $addr))
+            ->filter(fn ($addr) => $addr !== '' && strtoupper($addr) !== 'N/A');
+
+        $addressSuggestions = collect(self::BICOL_ADDRESS_PRESETS)
+            ->merge($existingAddresses)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+
+        return Inertia::render('Orders/QuickEntry', [
+            'customers' => $customers,
+            'plants' => $plants,
+            'personnel' => $personnel,
+            'addressSuggestions' => $addressSuggestions,
+        ]);
+    }
+
+    public function store(Request $request, OrderService $orderService): JsonResponse
+    {
+        $validated = $request->validate([
+            'customer_id' => ['nullable', 'integer', 'exists:customers,id'],
+            'full_name' => ['required_without_all:customer_id,fb_name', 'nullable', 'string', 'max:160'],
+            'fb_name' => ['nullable', 'string', 'max:150'],
+            'contact_no' => ['nullable', 'string', 'max:60'],
+            'address' => ['nullable', 'string', 'max:255'],
+            'landmark' => ['nullable', 'string', 'max:255'],
+            'lead_status' => ['nullable', Rule::in(CustomerController::LEAD_STATUSES)],
+            'update_existing_customer' => ['nullable', 'boolean'],
+            'items' => ['nullable', 'array'],
+            'items.*.plant_id' => ['required_with:items', 'integer', 'exists:plants,id'],
+            'items.*.quantity' => ['required_with:items', 'integer', 'min:1'],
+            'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
+            'items.*.item_discount' => ['nullable', 'numeric', 'min:0'],
+            'ordered_at' => ['nullable', 'string', 'max:30'],
+            'status' => ['nullable', Rule::in(OrderController::STATUSES)],
+            'price_type' => ['nullable', Rule::in(OrderController::PRICE_TYPES)],
+            'order_discount' => ['nullable', 'numeric', 'min:0'],
+            'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
+        ]);
+
+        $result = DB::transaction(function () use ($validated, $orderService): array {
+            $items = $validated['items'] ?? [];
+            $hasItems = count($items) > 0;
+            $fbName = isset($validated['fb_name']) && trim((string) $validated['fb_name']) !== ''
+                ? trim((string) $validated['fb_name'])
+                : null;
+            $contact = isset($validated['contact_no']) && trim((string) $validated['contact_no']) !== ''
+                ? trim((string) $validated['contact_no'])
+                : null;
+            $address = isset($validated['address']) && trim((string) $validated['address']) !== ''
+                ? trim((string) $validated['address'])
+                : null;
+            $landmark = isset($validated['landmark']) && trim((string) $validated['landmark']) !== ''
+                ? trim((string) $validated['landmark'])
+                : null;
+
+            $customerCreated = false;
+            if (! empty($validated['customer_id'])) {
+                $customer = Customer::findOrFail((int) $validated['customer_id']);
+                $updates = [];
+
+                if (! empty($validated['update_existing_customer'])) {
+                    if ($fbName !== null) {
+                        $updates['fb_name'] = $fbName;
+                    }
+                    if ($contact !== null) {
+                        $updates['contact_no'] = $contact;
+                    }
+                    if ($address !== null) {
+                        $updates['address'] = $address;
+                    }
+                    if ($landmark !== null) {
+                        $updates['landmark'] = $landmark;
+                    }
+                } else {
+                    if (empty($customer->fb_name) && $fbName !== null) {
+                        $updates['fb_name'] = $fbName;
+                    }
+                    if (empty($customer->contact_no) && $contact !== null) {
+                        $updates['contact_no'] = $contact;
+                    }
+                    if (empty($customer->address) && $address !== null) {
+                        $updates['address'] = $address;
+                    }
+                    if (empty($customer->landmark) && $landmark !== null) {
+                        $updates['landmark'] = $landmark;
+                    }
+                }
+
+                if ($hasItems && $customer->lead_status !== 'converted') {
+                    $updates['lead_status'] = 'converted';
+                }
+
+                if ($updates !== []) {
+                    $customer->update($updates);
+                    $customer->refresh();
+                }
+            } else {
+                $rawName = trim((string) ($validated['full_name'] ?? ''));
+                [$firstName, $lastName] = $this->splitFullName($rawName !== '' ? $rawName : ($fbName ?? ''));
+                $leadStatus = $hasItems
+                    ? 'converted'
+                    : (string) ($validated['lead_status'] ?? 'new');
+
+                $customer = Customer::create([
+                    'first_name' => $firstName,
+                    'last_name' => $lastName,
+                    'fb_name' => $fbName,
+                    'contact_no' => $contact,
+                    'address' => $address,
+                    'landmark' => $landmark,
+                    'lead_status' => $leadStatus,
+                ]);
+                $customerCreated = true;
+            }
+
+            $customerPayload = [
+                'id' => $customer->id,
+                'first_name' => $customer->first_name,
+                'last_name' => $customer->last_name,
+                'fb_name' => $customer->fb_name,
+                'full_name' => trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')),
+                'contact_no' => $customer->contact_no,
+                'address' => $customer->address,
+                'landmark' => $customer->landmark,
+                'lead_status' => $customer->lead_status,
+            ];
+
+            if (! $hasItems) {
+                return [
+                    'mode' => 'customer_only',
+                    'customer_created' => $customerCreated,
+                    'customer' => $customerPayload,
+                    'order' => null,
+                ];
+            }
+
+            $rawDate = trim((string) ($validated['ordered_at'] ?? ''));
+            $order = $orderService->createOrder([
+                'customer_id' => $customer->id,
+                'personnel_id' => $validated['personnel_id'] ?? null,
+                'ordered_at' => $rawDate !== '' ? $rawDate : 'N/A',
+                'status' => $validated['status'] ?? 'waiting_delivery',
+                'price_type' => $validated['price_type'] ?? 'retail',
+                'order_discount' => $validated['order_discount'] ?? 0,
+                'commission_rate' => $validated['commission_rate'] ?? null,
+                'items' => $items,
+            ]);
+
+            $order->load(['customer', 'personnel', 'items.plant']);
+            $gross = (float) $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
+            $cost = (float) $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
+            $discount = (float) ($order->order_discount ?? 0);
+            $commission = (float) ($order->commission_amount ?? 0);
+            $netTotal = max(0.0, $gross - $discount);
+
+            $orderPayload = [
+                'id' => $order->id,
+                'customer_id' => $order->customer_id,
+                'customer_name' => $customerPayload['full_name'] ?: 'Unknown Customer',
+                'customer_fb_name' => $customer->fb_name,
+                'customer_contact' => $customer->contact_no,
+                'customer_address' => $customer->address,
+                'customer_landmark' => $customer->landmark,
+                'personnel_id' => $order->personnel_id,
+                'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+                'ordered_at' => $order->ordered_at,
+                'status' => $order->status,
+                'price_type' => $order->price_type,
+                'order_discount' => round($discount, 2),
+                'commission_rate' => (float) $order->commission_rate,
+                'commission_amount' => round($commission, 2),
+                'gross_total' => round($gross, 2),
+                'net_total' => round($netTotal, 2),
+                'total_cost' => round($cost, 2),
+                'net_profit' => round($netTotal - $cost - $commission, 2),
+                'items' => $order->items->map(function ($item): array {
+                    $finalUnit = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+                    $itemDisc = (float) ($item->item_discount ?? 0);
+
+                    return [
+                        'id' => $item->id,
+                        'plant_id' => $item->plant_id,
+                        'plant_name' => $item->plant?->name ?? 'Unknown Plant',
+                        'quantity' => (int) $item->quantity,
+                        'unit_price' => $finalUnit,
+                        'item_discount' => round($itemDisc, 2),
+                        'base_unit_price' => round($finalUnit + $itemDisc, 2),
+                        'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
+                        'line_total' => round($finalUnit * (int) $item->quantity, 2),
+                    ];
+                })->values()->all(),
+            ];
+
+            return [
+                'mode' => 'order',
+                'customer_created' => $customerCreated,
+                'customer' => $customerPayload,
+                'order' => $orderPayload,
+            ];
+        });
+
+        return response()->json($result, 201);
+    }
+
+    /**
+     * Split a full name on its last whitespace token into [firstName, lastName].
+     *
+     * @return array{0: string, 1: ?string}
+     */
+    private function splitFullName(string $fullName): array
+    {
+        $clean = preg_replace('/\s+/', ' ', trim($fullName)) ?? '';
+        if ($clean === '') {
+            return ['Customer', null];
+        }
+
+        $lastSpace = strrpos($clean, ' ');
+        if ($lastSpace === false) {
+            return [$clean, null];
+        }
+
+        return [
+            substr($clean, 0, $lastSpace),
+            substr($clean, $lastSpace + 1),
+        ];
+    }
+}

@@ -16,10 +16,13 @@ class DeliveryController extends Controller
             'delivery_date' => ['required', 'date'],
             'area' => ['required', Rule::in(Delivery::AREAS)],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'driver_fee' => ['nullable', 'numeric', 'min:0'],
+            'other_expenses' => ['nullable', 'numeric', 'min:0'],
             'status' => ['required', Rule::in(['scheduled', 'completed'])],
             'notes' => ['nullable', 'string', 'max:500'],
             'order_ids' => ['required', 'array', 'min:1'],
             'order_ids.*' => ['integer', 'exists:orders,id'],
+            ...$this->deliveredItemsRules(),
             ...$this->sourcingRules(),
         ]);
 
@@ -48,16 +51,29 @@ class DeliveryController extends Controller
         $validated = $request->validate([
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
             'delivery_date' => ['nullable', 'date'],
+            'driver_fee' => ['nullable', 'numeric', 'min:0'],
+            'other_expenses' => ['nullable', 'numeric', 'min:0'],
+            ...$this->deliveredItemsRules(),
             ...$this->sourcingRules(),
         ]);
 
         $hasSourcingPayload = array_key_exists('sourcing', $validated);
+        $driverFee = array_key_exists('driver_fee', $validated) && $validated['driver_fee'] !== null
+            ? (float) $validated['driver_fee']
+            : null;
+        $otherExpenses = array_key_exists('other_expenses', $validated) && $validated['other_expenses'] !== null
+            ? (float) $validated['other_expenses']
+            : null;
+        $deliveredItems = $this->extractDeliveredItemsMap($validated['delivered_items'] ?? null);
 
         $completed = $service->completeDelivery(
             $delivery,
             isset($validated['personnel_id']) ? (int) $validated['personnel_id'] : null,
             $validated['delivery_date'] ?? null,
             $hasSourcingPayload ? ($validated['sourcing'] ?? []) : null,
+            $driverFee,
+            $otherExpenses,
+            $deliveredItems,
         );
 
         return redirect()
@@ -79,11 +95,37 @@ class DeliveryController extends Controller
     {
         return [
             'sourcing' => ['nullable', 'array'],
-            'sourcing.*.plant_id' => ['required', 'integer', 'distinct', 'exists:plants,id'],
+            'sourcing.*.plant_id' => ['required', 'integer', 'exists:plants,id'],
             'sourcing.*.supplier_id' => ['required', 'integer', 'exists:suppliers,id'],
             'sourcing.*.quantity' => ['required', 'integer', 'min:1'],
             'sourcing.*.unit_cost' => ['required', 'numeric', 'min:0'],
             'sourcing.*.notes' => ['nullable', 'string', 'max:255'],
         ];
+    }
+
+    private function deliveredItemsRules(): array
+    {
+        return [
+            'delivered_items' => ['nullable', 'array'],
+            'delivered_items.*.order_item_id' => ['required', 'integer', 'exists:order_items,id'],
+            'delivered_items.*.quantity' => ['required', 'integer', 'min:0'],
+        ];
+    }
+
+    /**
+     * @return array<int, int>|null
+     */
+    private function extractDeliveredItemsMap(?array $rows): ?array
+    {
+        if ($rows === null) {
+            return null;
+        }
+
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(int) $row['order_item_id']] = max(0, (int) $row['quantity']);
+        }
+
+        return $map;
     }
 }

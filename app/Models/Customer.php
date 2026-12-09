@@ -10,8 +10,10 @@ class Customer extends Model
     protected $fillable = [
         'first_name',
         'last_name',
+        'fb_name',
         'contact_no',
         'address',
+        'landmark',
         'lead_status',
     ];
 

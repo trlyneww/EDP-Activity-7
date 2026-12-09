@@ -29,21 +29,51 @@ class CustomersTest extends TestCase
             ->post('/customers', [
                 'first_name' => 'Elena',
                 'last_name' => 'Santos',
+                'fb_name' => 'Elena S. Bicol',
                 'contact_no' => '09170001111',
                 'address' => 'Quezon City',
+                'landmark' => 'Near Circle',
                 'lead_status' => 'new',
             ])
             ->assertSessionHas('success');
 
         $customer = Customer::where('first_name', 'Elena')->firstOrFail();
-
-        $this->actingAs($user)->get('/customers')->assertStatus(200);
-        $this->actingAs($user)->getJson("/customers/{$customer->id}")->assertStatus(200)->assertJsonPath('customer.id', $customer->id);
+        $this->assertSame('Elena S. Bicol', $customer->fb_name);
+        $this->assertSame('Near Circle', $customer->landmark);
 
         $this->actingAs($user)
+            ->get('/customers?search=Bicol')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('customers.data.0.id', $customer->id)
+                ->where('customers.data.0.fb_name', 'Elena S. Bicol')
+                ->where('customers.data.0.landmark', 'Near Circle')
+            );
+
+        $this->actingAs($user)
+            ->get('/customers?search=Circle')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('customers.data.0.id', $customer->id)
+            );
+
+        $this->actingAs($user)
+            ->getJson("/customers/{$customer->id}")
+            ->assertStatus(200)
+            ->assertJsonPath('customer.id', $customer->id)
+            ->assertJsonPath('customer.fb_name', 'Elena S. Bicol')
+            ->assertJsonPath('customer.landmark', 'Near Circle');
+
+        $csvResponse = $this->actingAs($user)
             ->get('/customers/export/csv')
             ->assertStatus(200)
             ->assertHeader('content-type', 'text/csv; charset=UTF-8');
+
+        $csvContent = $csvResponse->getContent();
+        $this->assertStringContainsString('FB Name', $csvContent);
+        $this->assertStringContainsString('Landmark', $csvContent);
+        $this->assertStringContainsString('Elena S. Bicol', $csvContent);
+        $this->assertStringContainsString('Near Circle', $csvContent);
 
         $this->assertDatabaseHas('export_history', [
             'report_type' => 'Customer Report',

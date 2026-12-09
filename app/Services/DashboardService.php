@@ -10,6 +10,7 @@ class DashboardService
 {
     public const VALID_STATUSES = [
         'delivered',
+        'partially_delivered',
         'will_order',
         'waiting_delivery',
         'will_pickup',
@@ -23,25 +24,27 @@ class DashboardService
     {
         $status = in_array($statusFilter, self::VALID_STATUSES, true) ? $statusFilter : 'delivered';
 
-        $orderQuery = DB::table('orders');
-        if ($status !== null) {
-            $orderQuery->where('status', $status);
-        }
+        $isRealized = $status === 'delivered';
+        $effectiveStatuses = $isRealized ? ['delivered', 'partially_delivered'] : [$status];
+        $qtyExpr = $this->reportService->effectiveQuantityExpr($status);
+        $discountExpr = $this->reportService->effectiveDiscountExpr($status);
+
+        $orderQuery = DB::table('orders')->whereIn('status', $effectiveStatuses);
 
         $orderTotals = (clone $orderQuery)
             ->selectRaw('COUNT(*) as total_orders')
-            ->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as total_discounts')
+            ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as total_discounts")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as total_commissions')
             ->first();
 
         $itemTotals = DB::table('order_items')
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->join('plants', 'plants.id', '=', 'order_items.plant_id')
-            ->when($status !== null, fn ($q) => $q->where('orders.status', $status))
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as total_items_qty')
-            ->selectRaw('COUNT(*) as line_items_count')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as total_cost')
+            ->whereIn('orders.status', $effectiveStatuses)
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as total_items_qty")
+            ->selectRaw("COUNT(CASE WHEN {$qtyExpr} > 0 THEN 1 END) as line_items_count")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.cost_price, plants.cost_price, 0)), 0) as total_cost")
             ->first();
 
         $grossRevenue = (float) ($itemTotals->gross_revenue ?? 0);
@@ -49,20 +52,33 @@ class DashboardService
         $netRevenue = $grossRevenue - $totalDiscounts;
         $totalCost = (float) ($itemTotals->total_cost ?? 0);
         $totalCommissions = (float) ($orderTotals->total_commissions ?? 0);
-        $netProfit = $netRevenue - $totalCost - $totalCommissions;
 
+        $deliveryTotals = $isRealized
+            ? DB::table('deliveries')
+                ->where('status', 'completed')
+                ->selectRaw('COALESCE(SUM(COALESCE(driver_fee, 0)), 0) as total_driver_fees, COALESCE(SUM(COALESCE(other_expenses, 0)), 0) as total_other_expenses')
+                ->first()
+            : null;
+        $totalDriverFees = (float) ($deliveryTotals->total_driver_fees ?? 0);
+        $totalOtherExpenses = (float) ($deliveryTotals->total_other_expenses ?? 0);
+        $totalDeliveryCosts = $totalDriverFees + $totalOtherExpenses;
+
+        $netProfit = $netRevenue - $totalCost - $totalCommissions - $totalDeliveryCosts;
+
+        $statusQtyExpr = "CASE WHEN orders.status = 'partially_delivered' THEN MAX(0, order_items.quantity - order_items.delivered_quantity) ELSE order_items.quantity END";
         $statusRows = DB::table('orders')
             ->leftJoin('order_items', 'orders.id', '=', 'order_items.order_id')
             ->leftJoin('plants', 'plants.id', '=', 'order_items.plant_id')
             ->selectRaw('orders.status')
             ->selectRaw('COUNT(DISTINCT orders.id) as order_count')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue')
+            ->selectRaw("COALESCE(SUM({$statusQtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as gross_revenue")
             ->groupBy('orders.status')
             ->get()
             ->keyBy('status');
 
+        $remDiscExpr = $this->reportService->effectiveDiscountExpr('partially_delivered');
         $discountByStatus = DB::table('orders')
-            ->selectRaw('status, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as discounts')
+            ->selectRaw("status, COALESCE(SUM({$remDiscExpr}), 0) as discounts")
             ->groupBy('status')
             ->pluck('discounts', 'status');
 
@@ -89,12 +105,11 @@ class DashboardService
         }
 
         $trends = $this->reportService->buildMultiPeriodTrends(
-            function ($query, string $prefix = '') use ($status): void {
-                if ($status !== null) {
-                    $col = $prefix !== '' ? "{$prefix}.status" : 'status';
-                    $query->where($col, $status);
-                }
-            }
+            function ($query, string $prefix = '') use ($effectiveStatuses): void {
+                $col = $prefix !== '' ? "{$prefix}.status" : 'status';
+                $query->whereIn($col, $effectiveStatuses);
+            },
+            $status,
         );
 
         $undatedOrdersCount = (clone $orderQuery)
@@ -105,12 +120,13 @@ class DashboardService
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->join('plants', 'plants.id', '=', 'order_items.plant_id')
             ->leftJoin('classifications', 'classifications.id', '=', 'plants.classification_id')
-            ->when($status !== null, fn ($q) => $q->where('orders.status', $status))
+            ->whereIn('orders.status', $effectiveStatuses)
             ->selectRaw('plants.id, plants.name, plants.stock_quantity')
             ->selectRaw('classifications.name as classification')
-            ->selectRaw('COALESCE(SUM(order_items.quantity), 0) as units_sold')
-            ->selectRaw('COALESCE(SUM(order_items.quantity * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue')
+            ->selectRaw("COALESCE(SUM({$qtyExpr}), 0) as units_sold")
+            ->selectRaw("COALESCE(SUM({$qtyExpr} * COALESCE(order_items.unit_price, plants.price, 0)), 0) as revenue")
             ->groupBy('plants.id', 'plants.name', 'plants.stock_quantity', 'classifications.name')
+            ->having('units_sold', '>', 0)
             ->orderByDesc('revenue')
             ->limit(5)
             ->get()
@@ -127,7 +143,7 @@ class DashboardService
 
         $topPersonnel = DB::table('orders')
             ->join('personnel', 'personnel.id', '=', 'orders.personnel_id')
-            ->when($status !== null, fn ($q) => $q->where('orders.status', $status))
+            ->whereIn('orders.status', $effectiveStatuses)
             ->selectRaw('personnel.id, personnel.first_name, personnel.last_name')
             ->selectRaw('COUNT(orders.id) as order_count')
             ->selectRaw('COALESCE(SUM(COALESCE(orders.commission_amount, 0)), 0) as commission_total')
@@ -178,6 +194,9 @@ class DashboardService
                 'net_revenue' => round($netRevenue, 2),
                 'total_cost' => round($totalCost, 2),
                 'total_commissions' => round($totalCommissions, 2),
+                'total_driver_fees' => round($totalDriverFees, 2),
+                'total_other_expenses' => round($totalOtherExpenses, 2),
+                'total_delivery_costs' => round($totalDeliveryCosts, 2),
                 'net_profit' => round($netProfit, 2),
                 'pipeline_value' => round($pipelineValue, 2),
                 'pending_orders_count' => $pendingOrdersCount,

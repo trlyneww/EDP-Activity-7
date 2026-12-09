@@ -359,22 +359,22 @@ const formatCurrency = (value) =>
         <template v-else>
         <Card>
             <div class="flex flex-wrap items-center gap-3">
-                <form class="flex-1 min-w-60 flex gap-2" @submit.prevent="applyFilters">
-                    <label class="input bg-base-100 border-primary/30 flex items-center gap-2 flex-1">
-                        <Search class="w-4 h-4 text-base-content/50" />
-                        <input v-model="searchInput" type="search" placeholder="Search plant name..." class="grow" />
+                <form class="w-full sm:flex-1 sm:min-w-60 flex gap-2" @submit.prevent="applyFilters">
+                    <label class="input input-sm sm:input-md bg-base-100 border-primary/30 flex items-center gap-2 flex-1 min-w-0">
+                        <Search class="w-4 h-4 text-base-content/50 shrink-0" />
+                        <input v-model="searchInput" type="search" placeholder="Search plant name..." class="grow min-w-0" />
                     </label>
-                    <Button type="submit" variant="secondary">Search</Button>
+                    <Button type="submit" size="sm" variant="secondary">Search</Button>
                 </form>
 
-                <select v-model="classificationFilter" class="select bg-base-100 border-primary/30 w-auto" @change="applyFilters">
+                <select v-model="classificationFilter" class="select select-sm sm:select-md bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
                     <option value="">All Classifications</option>
                     <option v-for="c in classifications" :key="c.id" :value="c.id">
                         {{ c.name }} ({{ c.plants_count }})
                     </option>
                 </select>
 
-                <select v-model="stockFilter" class="select bg-base-100 border-primary/30 w-auto" @change="applyFilters">
+                <select v-model="stockFilter" class="select select-sm sm:select-md bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
                     <option value="all">All Stock Levels</option>
                     <option value="low">Low Stock (1–5)</option>
                     <option value="out">Out of Stock (0)</option>
@@ -383,7 +383,88 @@ const formatCurrency = (value) =>
         </Card>
 
         <Card>
-            <div class="overflow-x-auto">
+            <!-- Mobile Card View -->
+            <div class="md:hidden space-y-3">
+                <div v-if="plants.data.length === 0" class="py-8 text-center text-sm text-base-content/65">
+                    No plants match your filters.
+                </div>
+                <div
+                    v-for="plant in plants.data"
+                    :key="`mob-${plant.id}`"
+                    class="rounded-box border border-primary/20 bg-base-100 p-3.5 space-y-2.5 shadow-2xs"
+                >
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="font-semibold text-base-content truncate">{{ plant.name }}</div>
+                            <div class="text-xs text-base-content/65 truncate">{{ plant.classification_name }}</div>
+                        </div>
+                        <button
+                            type="button"
+                            class="inline-flex flex-col items-end gap-0.5 shrink-0 cursor-pointer"
+                            @click="plant.stock_lots?.length ? (expandedLotsPlantId = expandedLotsPlantId === plant.id ? null : plant.id) : null"
+                        >
+                            <Badge :variant="plant.stock_quantity === 0 ? 'destructive' : plant.stock_quantity <= 5 ? 'warning' : 'success'">
+                                {{ plant.stock_quantity }} stock
+                            </Badge>
+                            <span v-if="plant.stock_lots?.length > 1" class="text-[10px] font-semibold text-primary underline">
+                                {{ plant.stock_lots.length }} batches
+                            </span>
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2 rounded-box bg-base-200/70 p-2 text-xs">
+                        <div>
+                            <span class="text-base-content/60">Retail:</span>
+                            <strong class="ml-1 text-base-content">{{ formatCurrency(plant.price) }}</strong>
+                        </div>
+                        <div>
+                            <span class="text-base-content/60">Pickup:</span>
+                            <strong class="ml-1 text-base-content">{{ formatCurrency(plant.pickup_price) }}</strong>
+                        </div>
+                        <div>
+                            <span class="text-base-content/60">Discounted:</span>
+                            <strong class="ml-1 text-primary">{{ formatCurrency(plant.discounted_price) }}</strong>
+                        </div>
+                        <div>
+                            <span class="text-base-content/60">Cost:</span>
+                            <strong class="ml-1 text-base-content">{{ formatCurrency(plant.cost_price) }}</strong>
+                        </div>
+                    </div>
+
+                    <div v-if="expandedLotsPlantId === plant.id && plant.stock_lots?.length" class="space-y-1.5 pt-1">
+                        <div
+                            v-for="lot in plant.stock_lots"
+                            :key="lot.id"
+                            class="rounded-box border border-base-300 bg-base-200/50 px-2.5 py-1.5 flex items-center justify-between text-xs"
+                        >
+                            <div>
+                                <div class="font-semibold text-base-content">{{ lot.source_label }}</div>
+                                <div class="text-[11px] text-base-content/65">Received {{ lot.received_at }}</div>
+                            </div>
+                            <div class="text-right">
+                                <div class="font-bold text-primary">{{ lot.remaining_qty }} left</div>
+                                <div class="text-[11px] text-base-content/75">@ {{ formatCurrency(lot.unit_cost) }}</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-end gap-1.5 pt-2 border-t border-base-200">
+                        <Button size="xs" variant="outline" @click="openRestock(plant)">
+                            <PackagePlus class="w-3.5 h-3.5 text-primary" />
+                            Restock
+                        </Button>
+                        <Button size="xs" variant="ghost" title="Edit" @click="openEditPlant(plant)">
+                            <Edit3 class="w-4 h-4" />
+                        </Button>
+                        <Button size="xs" variant="ghost" title="Delete" @click="deletePlant(plant)">
+                            <Trash2 class="w-4 h-4 text-error" />
+                        </Button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Desktop Table View -->
+            <div class="hidden md:block overflow-x-auto">
                 <table class="table table-zebra table-sm">
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
@@ -482,8 +563,8 @@ const formatCurrency = (value) =>
         </Card>
         </template>
 
-        <div v-if="showPlantModal" class="modal modal-open">
-            <div class="modal-box max-w-lg bg-base-100 text-base-content border border-primary/25 space-y-4">
+        <div v-if="showPlantModal" class="modal modal-open modal-bottom sm:modal-middle">
+            <div class="modal-box max-w-lg max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <div class="flex items-center justify-between">
                     <h3 class="font-display text-base uppercase text-primary">
                         {{ editingPlantId ? 'Edit Plant' : 'Add New Plant' }}
@@ -568,8 +649,8 @@ const formatCurrency = (value) =>
             <div class="modal-backdrop" @click="showPlantModal = false" />
         </div>
 
-        <div v-if="restockPlant" class="modal modal-open">
-            <div class="modal-box max-w-md bg-base-100 text-base-content border border-primary/25 space-y-4">
+        <div v-if="restockPlant" class="modal modal-open modal-bottom sm:modal-middle">
+            <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <h3 class="font-display text-base uppercase text-primary">Restock {{ restockPlant.name }}</h3>
                 <form class="space-y-3" @submit.prevent="submitRestock">
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -661,8 +742,8 @@ const formatCurrency = (value) =>
             <div class="modal-backdrop" @click="restockPlant = null" />
         </div>
 
-        <div v-if="showClassModal" class="modal modal-open">
-            <div class="modal-box max-w-sm bg-base-100 text-base-content border border-primary/25 space-y-4">
+        <div v-if="showClassModal" class="modal modal-open modal-bottom sm:modal-middle">
+            <div class="modal-box max-w-sm max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <h3 class="font-display text-base uppercase text-primary">New Classification</h3>
                 <form class="space-y-4" @submit.prevent="submitClassification">
                     <fieldset class="fieldset">

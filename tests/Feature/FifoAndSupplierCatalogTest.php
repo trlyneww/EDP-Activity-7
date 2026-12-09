@@ -163,11 +163,13 @@ class FifoAndSupplierCatalogTest extends TestCase
 
         $supplierExt = Supplier::create(['name' => 'Partner Nursery', 'status' => 'active']);
         $customer = Customer::create(['first_name' => 'Ben', 'last_name' => 'Lim', 'address' => 'Albay, Legazpi', 'lead_status' => 'converted']);
-        $driver = Personnel::create(['first_name' => 'Marco', 'last_name' => 'Diaz', 'status' => 'active']);
+        $handler = Personnel::create(['first_name' => 'Blay', 'last_name' => 'Tuazon', 'role' => 'sales_handler', 'default_commission_rate' => 0.10, 'status' => 'active']);
+        $driver = Personnel::create(['first_name' => 'Marco', 'last_name' => 'Diaz', 'role' => 'driver', 'default_trip_fee' => 1000, 'status' => 'active']);
 
         // Order needs 5 (own lot has 2 @ 75, remaining 3 sourced externally @ 120)
         $order = Order::create([
             'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-08',
             'status' => 'waiting_delivery',
             'stock_deducted' => false,
@@ -180,6 +182,8 @@ class FifoAndSupplierCatalogTest extends TestCase
             'delivery_date' => '2026-12-10',
             'area' => 'Albay',
             'personnel_id' => $driver->id,
+            'driver_fee' => 0,
+            'other_expenses' => 0,
             'status' => 'completed',
             'order_ids' => [$order->id],
             'sourcing' => [

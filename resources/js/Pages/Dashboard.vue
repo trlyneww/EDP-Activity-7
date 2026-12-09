@@ -72,7 +72,7 @@ const selectStatus = (status) => {
                     </p>
                 </div>
 
-                <div class="join flex-wrap">
+                <div class="join flex-wrap max-w-full">
                     <button
                         v-for="row in analytics.status_breakdown"
                         :key="row.status"

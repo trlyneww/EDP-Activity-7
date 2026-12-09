@@ -9,6 +9,7 @@ use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PersonnelController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\QuickEntryController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SupplierController;
 use Illuminate\Support\Facades\Route;
@@ -24,9 +25,13 @@ Route::middleware('auth')->group(function () {
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
 
     Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
+    Route::get('/orders/quick-entry', [QuickEntryController::class, 'index'])->name('orders.quick-entry');
+    Route::post('/orders/quick-entry', [QuickEntryController::class, 'store'])->name('orders.quick-entry.store');
     Route::post('/orders', [OrderController::class, 'store'])->name('orders.store');
     Route::put('/orders/{order}', [OrderController::class, 'update'])->name('orders.update');
     Route::patch('/orders/{order}/status', [OrderController::class, 'updateStatus'])->name('orders.status');
+    Route::patch('/orders/{order}/fulfillment', [OrderController::class, 'updateFulfillment'])->name('orders.fulfillment');
+    Route::post('/orders/{order}/close-partial', [OrderController::class, 'closePartial'])->name('orders.closePartial');
     Route::delete('/orders/{order}', [OrderController::class, 'destroy'])->name('orders.destroy');
 
     Route::post('/deliveries', [DeliveryController::class, 'store'])->name('deliveries.store');
@@ -65,6 +70,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/personnel', [PersonnelController::class, 'store'])->name('personnel.store');
     Route::put('/personnel/{personnel}', [PersonnelController::class, 'update'])->name('personnel.update');
     Route::patch('/personnel/{personnel}/status', [PersonnelController::class, 'updateStatus'])->name('personnel.status');
+    Route::patch('/personnel/{personnel}/rate', [PersonnelController::class, 'updateRate'])->name('personnel.updateRate');
     Route::delete('/personnel/{personnel}', [PersonnelController::class, 'destroy'])->name('personnel.destroy');
 
     Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
@@ -77,6 +83,7 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/backups', [BackupController::class, 'index'])->name('backups.index');
     Route::post('/backups', [BackupController::class, 'store'])->name('backups.store');
+    Route::post('/backups/upload-restore', [BackupController::class, 'uploadRestore'])->name('backups.upload-restore');
     Route::get('/backups/{snapshot}/download/{format}', [BackupController::class, 'download'])
         ->where('format', 'sqlite|json|manifest')
         ->name('backups.download');

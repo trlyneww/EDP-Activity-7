@@ -34,7 +34,7 @@ obj/
 *.suo
 *.log
 desktop.ini
-backups/
+/backups/
 rootstock.db
 rootstock.db-*
 *.xlsx

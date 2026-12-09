@@ -25,6 +25,8 @@ class Delivery extends Model
         'delivery_date',
         'area',
         'personnel_id',
+        'driver_fee',
+        'other_expenses',
         'status',
         'notes',
         'completed_at',
@@ -33,6 +35,8 @@ class Delivery extends Model
     protected function casts(): array
     {
         return [
+            'driver_fee' => 'decimal:2',
+            'other_expenses' => 'decimal:2',
             'completed_at' => 'datetime',
         ];
     }
@@ -50,5 +54,10 @@ class Delivery extends Model
     public function sourcingItems(): HasMany
     {
         return $this->hasMany(DeliverySourcingItem::class);
+    }
+
+    public function deliveryOrderItems(): HasMany
+    {
+        return $this->hasMany(DeliveryOrderItem::class);
     }
 }

@@ -106,25 +106,40 @@ class DeliveryScheduleTest extends TestCase
         $custWait = Customer::create(['first_name' => 'Ana', 'last_name' => 'Cruz', 'address' => 'Albay, Legazpi', 'lead_status' => 'converted']);
         $custFollow = Customer::create(['first_name' => 'Ben', 'last_name' => 'Lim', 'address' => 'Albay, Daraga', 'lead_status' => 'new']);
         $custBackfill = Customer::create(['first_name' => 'Cara', 'last_name' => 'Diaz', 'address' => 'Sorsogon, Bulan', 'lead_status' => 'converted']);
-        $driver = Personnel::create(['first_name' => 'Leo', 'last_name' => 'Tan', 'status' => 'active']);
+        $handler = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Leo',
+            'last_name' => 'Tan',
+            'role' => 'driver',
+            'default_trip_fee' => 1000,
+            'status' => 'active',
+        ]);
 
         $waitingOrder = Order::create([
             'customer_id' => $custWait->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => 'N/A',
             'status' => 'waiting_delivery',
             'price_type' => 'retail',
             'commission_rate' => 0.10,
         ]);
-        $waitingOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 200, 'cost_price' => 100]);
+        $waitingOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 8, 'unit_price' => 200, 'cost_price' => 100]);
 
         $followOrder = Order::create([
             'customer_id' => $custFollow->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-01',
             'status' => 'will_order',
             'price_type' => 'retail',
             'commission_rate' => 0.10,
         ]);
-        $followOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 3, 'unit_price' => 200, 'cost_price' => 100]);
+        $followOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 200, 'cost_price' => 100]);
 
         $deliveredUnbatched = Order::create([
             'customer_id' => $custBackfill->id,
@@ -168,10 +183,12 @@ class DeliveryScheduleTest extends TestCase
         // Stock must NOT be touched when scheduling (deducted only upon completion)
         $this->assertSame(5, $plant->fresh()->stock_quantity);
 
-        // 3. Complete the scheduled delivery with driver assigned -> fills N/A ordered_at, preserves dated ordered_at, calculates 10% profit commission
+        // 3. Complete the scheduled delivery with driver assigned -> preserves Sales Handler on orders, records driver_fee + other_expenses, calculates commission on profit after delivery costs
         $this->actingAs($user)
             ->post("/deliveries/{$scheduled->id}/complete", [
                 'personnel_id' => $driver->id,
+                'driver_fee' => 500,
+                'other_expenses' => 100,
                 'delivery_date' => '2026-12-11',
             ])
             ->assertRedirect('/orders?tab=deliveries')
@@ -183,14 +200,20 @@ class DeliveryScheduleTest extends TestCase
 
         $this->assertSame('completed', $scheduled->status);
         $this->assertSame($driver->id, $scheduled->personnel_id);
+        $this->assertEquals(500.0, (float) $scheduled->driver_fee);
+        $this->assertEquals(100.0, (float) $scheduled->other_expenses);
+        // Delivery NEVER overwrites the Sales Handler assigned on orders
+        $this->assertSame($handler->id, $waitingOrder->personnel_id);
+        $this->assertSame($handler->id, $followOrder->personnel_id);
         $this->assertSame('2026-12-11', $waitingOrder->ordered_at); // N/A backfilled
         $this->assertSame('2026-12-01', $followOrder->ordered_at);  // Already dated preserved
         $this->assertSame('delivered', $waitingOrder->status);
         $this->assertSame('delivered', $followOrder->status);
-        // Profit on waitingOrder: (4 * 200) - (4 * 100) = 400; 10% comm = 40
+        // Gross profits: waitingOrder = 800, followOrder = 400 -> Total trip GP = 1200; deliveryCosts = 600 (500 + 100)
+        // Allocated delivery shares: waitingOrder = 600 * (800/1200) = 400 -> remaining 400 -> 10% = 40.0
+        // followOrder = 600 * (400/1200) = 200 -> remaining 200 -> 10% = 20.0
         $this->assertEquals(40.0, (float) $waitingOrder->commission_amount);
-        // Profit on followOrder: (3 * 200) - (3 * 100) = 300; 10% comm = 30
-        $this->assertEquals(30.0, (float) $followOrder->commission_amount);
+        $this->assertEquals(20.0, (float) $followOrder->commission_amount);
         // Completing the delivery deducts available nursery stock (5 needed >= 5 available -> 0 remaining)
         $this->assertSame(0, $plant->fresh()->stock_quantity);
 

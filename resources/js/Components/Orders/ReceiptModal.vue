@@ -72,7 +72,7 @@ const handleExportPng = async (mode) => {
         <!-- View 1: Invoice Options Chooser (Customer vs Admin) -->
         <div
             v-if="viewMode === 'choice'"
-            class="modal-box max-w-lg w-[94vw] bg-white text-slate-900 rounded-xl shadow-2xl p-7 border border-slate-200 space-y-5"
+            class="modal-box max-w-lg w-[94vw] max-h-[92dvh] overflow-y-auto bg-white text-slate-900 rounded-xl shadow-2xl p-5 sm:p-7 border border-slate-200 space-y-5"
         >
             <div class="flex items-start justify-between gap-3">
                 <div>
@@ -129,7 +129,7 @@ const handleExportPng = async (mode) => {
         <!-- View 2: Customer Invoice (v1 Paper Layout) -->
         <div
             v-else-if="viewMode === 'customer'"
-            class="modal-box max-w-[660px] w-[96vw] max-h-[90vh] overflow-y-auto bg-white text-[#1e2d3d] rounded-lg shadow-2xl p-8 sm:p-10 relative print:max-h-none print:w-full print:shadow-none print:p-4"
+            class="modal-box max-w-[660px] w-[96vw] max-h-[92dvh] overflow-y-auto bg-white text-[#1e2d3d] rounded-lg shadow-2xl p-5 sm:p-10 relative print:max-h-none print:w-full print:shadow-none print:p-4"
         >
             <button
                 type="button"
@@ -142,7 +142,15 @@ const handleExportPng = async (mode) => {
 
             <div class="flex items-end justify-between mb-6 pr-8 print:pr-0">
                 <div class="flex-1 h-[2px] bg-[#1e2d3d] mr-4 mb-2" />
-                <h2 class="text-2xl sm:text-3xl font-black tracking-wider text-[#1e2d3d] leading-none">INVOICE</h2>
+                <div class="text-right">
+                    <span
+                        v-if="order.status === 'partially_delivered'"
+                        class="inline-block px-2.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-extrabold uppercase tracking-wider mb-1"
+                    >
+                        Partially Delivered
+                    </span>
+                    <h2 class="text-2xl sm:text-3xl font-black tracking-wider text-[#1e2d3d] leading-none">INVOICE</h2>
+                </div>
             </div>
 
             <div class="flex flex-col sm:flex-row justify-between gap-6 mb-7">
@@ -252,7 +260,7 @@ const handleExportPng = async (mode) => {
         <!-- View 3: Admin Audit Invoice (v1 Paper Layout) -->
         <div
             v-else
-            class="modal-box max-w-[860px] w-[96vw] max-h-[90vh] overflow-y-auto bg-white text-[#1e2d3d] rounded-lg shadow-2xl p-8 sm:p-10 relative print:max-h-none print:w-full print:shadow-none print:p-4"
+            class="modal-box max-w-[860px] w-[96vw] max-h-[92dvh] overflow-y-auto bg-white text-[#1e2d3d] rounded-lg shadow-2xl p-5 sm:p-10 relative print:max-h-none print:w-full print:shadow-none print:p-4"
         >
             <button
                 type="button"

@@ -1,0 +1,1099 @@
+<script setup>
+import { computed, nextTick, onMounted, ref } from 'vue';
+import { Head, Link, router } from '@inertiajs/vue3';
+import AppLayout from '@/Layouts/AppLayout.vue';
+import Card from '@/Components/ui/Card.vue';
+import Button from '@/Components/ui/Button.vue';
+import Badge from '@/Components/ui/Badge.vue';
+import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
+import { useConfirm } from '@/composables/useConfirm';
+import { parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
+import {
+    LEAD_STATUS_LABELS,
+    ORDER_STATUS_BADGE_VARIANT,
+    ORDER_STATUS_LABELS,
+    PRICE_TYPE_LABELS,
+} from '@/lib/statusStyles';
+import {
+    AlertTriangle,
+    CheckCircle2,
+    ClipboardPaste,
+    History,
+    Minus,
+    Plus,
+    Receipt,
+    RotateCcw,
+    Search,
+    Sparkles,
+    Trash2,
+    UserCheck,
+    UserPlus,
+    X,
+    Zap,
+} from 'lucide-vue-next';
+
+const props = defineProps({
+    customers: { type: Array, required: true },
+    plants: { type: Array, required: true },
+    personnel: { type: Array, required: true },
+    addressSuggestions: { type: Array, default: () => [] },
+});
+
+const { confirmAction } = useConfirm();
+
+const getTodayLocal = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+};
+
+const customersList = ref([...props.customers]);
+const messengerInput = ref('');
+const nameInputRef = ref(null);
+const plantSearchRef = ref(null);
+
+const selectedCustomerId = ref(null);
+const updateExistingCustomer = ref(false);
+const fullName = ref('');
+const fbName = ref('');
+const contactNo = ref('');
+const address = ref('');
+const landmark = ref('');
+const leadStatus = ref('new');
+const showNameDropdown = ref(false);
+
+const defaultSalesHandlerId =
+    props.personnel.find((p) => p.role === 'sales_handler' && p.status === 'active')?.id ??
+    props.personnel.find((p) => p.role === 'sales_handler')?.id ??
+    '';
+
+// Sticky defaults preserved across entries
+const orderedAt = ref(getTodayLocal());
+const dateNa = ref(false);
+const orderStatus = ref('waiting_delivery');
+const priceType = ref('retail');
+const orderDiscount = ref(0);
+const personnelId = ref(defaultSalesHandlerId);
+
+const selectedHandler = computed(() =>
+    props.personnel.find((p) => Number(p.id) === Number(personnelId.value)) ?? null,
+);
+
+const cartItems = ref([]);
+const plantSearch = ref('');
+
+const parseSummary = ref(null);
+const unmatchedLines = ref([]);
+const clipboardError = ref('');
+const submitError = ref('');
+const lastSavedBanner = ref('');
+const saving = ref(false);
+
+const sessionLog = ref([]);
+const receiptOrder = ref(null);
+
+const plantsById = computed(() => {
+    const map = new Map();
+    for (const p of props.plants) map.set(p.id, p);
+    return map;
+});
+
+const resolvePlantPrice = (plantId, tier) => {
+    const p = plantsById.value.get(Number(plantId));
+    if (!p) return 0;
+    if (tier === 'pickup' || tier === 'reseller') return Number(p.pickup_price ?? p.price ?? 0);
+    if (tier === 'discounted') return Number(p.discounted_price ?? p.price ?? 0);
+    return Number(p.price ?? 0);
+};
+
+const selectedCustomer = computed(() =>
+    selectedCustomerId.value
+        ? customersList.value.find((c) => Number(c.id) === Number(selectedCustomerId.value)) ?? null
+        : null,
+);
+
+const matchingCustomersByName = computed(() => {
+    if (selectedCustomerId.value) return [];
+    const q = fullName.value.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return customersList.value
+        .filter(
+            (c) =>
+                (c.full_name ?? '').toLowerCase().includes(q) ||
+                (c.fb_name ?? '').toLowerCase().includes(q) ||
+                (c.contact_no ?? '').toLowerCase().includes(q),
+        )
+        .slice(0, 8);
+});
+
+const duplicatePhoneMatch = computed(() => {
+    if (selectedCustomerId.value) return null;
+    const digits = normalizePhoneDigits(contactNo.value);
+    const last10 = digits.slice(-10);
+    if (last10.length < 10) return null;
+
+    return (
+        customersList.value.find((c) => {
+            const cDigits = normalizePhoneDigits(c.contact_no);
+            return cDigits.length >= 10 && cDigits.slice(-10) === last10;
+        }) ?? null
+    );
+});
+
+const duplicateFbMatch = computed(() => {
+    if (selectedCustomerId.value) return null;
+    const needle = fbName.value.trim().toLowerCase();
+    if (needle.length < 3) return null;
+
+    const match =
+        customersList.value.find((c) => (c.fb_name ?? '').trim().toLowerCase() === needle) ?? null;
+    if (match && duplicatePhoneMatch.value && Number(match.id) === Number(duplicatePhoneMatch.value.id)) {
+        return null;
+    }
+    return match;
+});
+
+const selectExistingCustomer = (c) => {
+    selectedCustomerId.value = c.id;
+    fullName.value = c.full_name || '';
+    if (!fbName.value && c.fb_name) fbName.value = c.fb_name;
+    if (!contactNo.value && c.contact_no) contactNo.value = c.contact_no;
+    if (!address.value && c.address) address.value = c.address;
+    if (!landmark.value && c.landmark) landmark.value = c.landmark;
+    leadStatus.value = c.lead_status || 'new';
+    showNameDropdown.value = false;
+};
+
+const switchToNewCustomer = () => {
+    selectedCustomerId.value = null;
+    updateExistingCustomer.value = false;
+    showNameDropdown.value = false;
+};
+
+const filteredPlants = computed(() => {
+    const q = plantSearch.value.trim().toLowerCase();
+    if (!q) {
+        return props.plants.slice(0, 12);
+    }
+    return props.plants
+        .filter(
+            (p) =>
+                p.name.toLowerCase().includes(q) ||
+                (p.classification ?? '').toLowerCase().includes(q),
+        )
+        .slice(0, 12);
+});
+
+const addPlant = (plant, qty = 1) => {
+    const existing = cartItems.value.find((i) => i.plant_id === plant.id);
+    if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + qty;
+    } else {
+        cartItems.value.push({
+            plant_id: plant.id,
+            plant_name: plant.name,
+            quantity: qty,
+            unit_price: resolvePlantPrice(plant.id, priceType.value),
+            item_discount: 0,
+        });
+    }
+};
+
+const addTopPlantMatch = () => {
+    if (filteredPlants.value.length === 0) return;
+    addPlant(filteredPlants.value[0], 1);
+    plantSearch.value = '';
+    nextTick(() => plantSearchRef.value?.focus());
+};
+
+const removeCartItem = (plantId) => {
+    cartItems.value = cartItems.value.filter((i) => i.plant_id !== plantId);
+};
+
+const onPriceTypeChange = () => {
+    for (const item of cartItems.value) {
+        item.unit_price = resolvePlantPrice(item.plant_id, priceType.value);
+    }
+};
+
+const onDateNaToggle = () => {
+    if (dateNa.value) {
+        orderedAt.value = '';
+    } else if (!orderedAt.value) {
+        orderedAt.value = getTodayLocal();
+    }
+};
+
+const orderTotals = computed(() => {
+    let gross = 0;
+    let cost = 0;
+    let totalUnits = 0;
+
+    for (const item of cartItems.value) {
+        const qty = Math.max(1, Number(item.quantity || 1));
+        const unit = Math.max(0, Number(item.unit_price || 0));
+        const disc = Math.max(0, Number(item.item_discount || 0));
+        const netUnit = Math.max(0, unit - disc);
+        const plant = plantsById.value.get(Number(item.plant_id));
+
+        totalUnits += qty;
+        gross += qty * netUnit;
+        cost += qty * Number(plant?.cost_price || 0);
+    }
+
+    const discount = Math.max(0, Number(orderDiscount.value || 0));
+    const netTotal = Math.max(0, gross - discount);
+    const estProfit = netTotal - cost;
+
+    return { totalUnits, gross, netTotal, cost, estProfit };
+});
+
+const runMessengerAutoFill = () => {
+    if (!messengerInput.value.trim()) return;
+
+    const parsed = parseMessengerText(messengerInput.value, {
+        plants: props.plants,
+        customers: customersList.value,
+    });
+
+    if (parsed.matchedCustomer) {
+        selectedCustomerId.value = parsed.matchedCustomer.id;
+        fullName.value = parsed.matchedCustomer.full_name || parsed.fullName;
+        fbName.value = parsed.fbName || parsed.matchedCustomer.fb_name || '';
+        contactNo.value = parsed.contactNo || parsed.matchedCustomer.contact_no || '';
+        address.value = parsed.address || parsed.matchedCustomer.address || '';
+        landmark.value = parsed.landmark || parsed.matchedCustomer.landmark || '';
+    } else {
+        selectedCustomerId.value = null;
+        if (parsed.fullName) fullName.value = parsed.fullName;
+        if (parsed.fbName) fbName.value = parsed.fbName;
+        if (parsed.contactNo) contactNo.value = parsed.contactNo;
+        if (parsed.address) address.value = parsed.address;
+        if (parsed.landmark) landmark.value = parsed.landmark;
+    }
+
+    if (parsed.items.length > 0) {
+        cartItems.value = [];
+        for (const row of parsed.items) {
+            const plant = plantsById.value.get(row.plant_id);
+            if (plant) {
+                addPlant(plant, row.quantity);
+            }
+        }
+    }
+
+    unmatchedLines.value = parsed.unmatchedLines;
+    parseSummary.value = {
+        customerFound: Boolean(parsed.matchedCustomer),
+        hasName: Boolean(parsed.fullName),
+        hasFbName: Boolean(parsed.fbName),
+        hasPhone: Boolean(parsed.contactNo),
+        hasAddress: Boolean(parsed.address),
+        hasLandmark: Boolean(parsed.landmark),
+        itemsMatched: parsed.items.length,
+    };
+};
+
+const pasteFromClipboard = async () => {
+    clipboardError.value = '';
+    if (!navigator.clipboard?.readText) {
+        clipboardError.value = 'Clipboard button is unavailable on this browser — tap inside the box and paste manually.';
+        return;
+    }
+    try {
+        const text = await navigator.clipboard.readText();
+        if (!text || !text.trim()) {
+            clipboardError.value = 'Clipboard is empty — copy a Messenger chat first, then tap Paste.';
+            return;
+        }
+        messengerInput.value = text;
+        runMessengerAutoFill();
+    } catch {
+        clipboardError.value = 'Clipboard access blocked — tap inside the box and paste manually.';
+    }
+};
+
+const clearEntryForm = () => {
+    messengerInput.value = '';
+    clipboardError.value = '';
+    selectedCustomerId.value = null;
+    updateExistingCustomer.value = false;
+    fullName.value = '';
+    fbName.value = '';
+    contactNo.value = '';
+    address.value = '';
+    landmark.value = '';
+    leadStatus.value = 'new';
+    showNameDropdown.value = false;
+    orderDiscount.value = 0;
+    cartItems.value = [];
+    plantSearch.value = '';
+    parseSummary.value = null;
+    unmatchedLines.value = [];
+    submitError.value = '';
+};
+
+const readXsrfHeaders = () => {
+    const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+    };
+
+    const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+    if (metaToken) {
+        headers['X-CSRF-TOKEN'] = metaToken;
+    }
+
+    const xsrfCookie = document.cookie
+        .split('; ')
+        .find((row) => row.startsWith('XSRF-TOKEN='));
+    if (xsrfCookie) {
+        headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie.split('=')[1]);
+    }
+
+    return headers;
+};
+
+const canSubmit = computed(() =>
+    Boolean(selectedCustomerId.value || fullName.value.trim().length > 0 || fbName.value.trim().length > 0) && !saving.value,
+);
+
+const saveAndNext = async () => {
+    if (!canSubmit.value) return;
+    saving.value = true;
+    submitError.value = '';
+    lastSavedBanner.value = '';
+
+    try {
+        const res = await fetch('/orders/quick-entry', {
+            method: 'POST',
+            headers: readXsrfHeaders(),
+            body: JSON.stringify({
+                customer_id: selectedCustomerId.value || null,
+                full_name: selectedCustomerId.value ? null : (fullName.value.trim() || fbName.value.trim()),
+                fb_name: fbName.value.trim() || null,
+                contact_no: contactNo.value.trim() || null,
+                address: address.value.trim() || null,
+                landmark: landmark.value.trim() || null,
+                lead_status: cartItems.value.length > 0 ? 'converted' : leadStatus.value,
+                update_existing_customer: Boolean(updateExistingCustomer.value),
+                ordered_at: dateNa.value ? 'N/A' : (orderedAt.value || getTodayLocal()),
+                status: orderStatus.value,
+                price_type: priceType.value,
+                order_discount: Number(orderDiscount.value || 0),
+                personnel_id: personnelId.value ? Number(personnelId.value) : null,
+                commission_rate: selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0.1) : null,
+                items: cartItems.value.map((item) => ({
+                    plant_id: item.plant_id,
+                    quantity: Math.max(1, Number(item.quantity || 1)),
+                    unit_price: Number(item.unit_price || 0),
+                    item_discount: Math.max(0, Number(item.item_discount || 0)),
+                })),
+            }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            const firstErr = data?.errors ? Object.values(data.errors).flat()[0] : null;
+            submitError.value = firstErr || data?.message || 'Unable to save entry. Check fields and try again.';
+            return;
+        }
+
+        // Update local customer list so duplicate detection works immediately on the very next entry
+        if (data.customer) {
+            const existingIdx = customersList.value.findIndex((c) => Number(c.id) === Number(data.customer.id));
+            if (existingIdx >= 0) {
+                customersList.value.splice(existingIdx, 1, data.customer);
+            } else {
+                customersList.value.unshift(data.customer);
+            }
+        }
+
+        sessionLog.value.unshift({
+            uid: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            mode: data.mode,
+            customer_created: data.customer_created,
+            customer: data.customer,
+            order: data.order,
+            savedAt: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+        });
+
+        lastSavedBanner.value =
+            data.mode === 'order'
+                ? `Saved ${data.customer.full_name} · Order #${data.order.id} (${formatCurrency(data.order.net_total)})`
+                : `Saved customer lead: ${data.customer.full_name}`;
+
+        clearEntryForm();
+        await nextTick();
+        nameInputRef.value?.focus();
+    } catch {
+        submitError.value = 'Network error while saving. Please try again.';
+    } finally {
+        saving.value = false;
+    }
+};
+
+const handleFormKeydown = (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        saveAndNext();
+    }
+};
+
+const undoSessionEntry = async (entry) => {
+    const label = entry.order
+        ? `Order #${entry.order.id} for ${entry.customer.full_name}`
+        : `Customer '${entry.customer.full_name}'`;
+
+    const ok = await confirmAction({
+        title: 'Undo Entry?',
+        message: `Remove ${label}?`,
+        detail: entry.order && entry.customer_created
+            ? 'This deletes the order (and if no other orders exist, removes the customer too).'
+            : undefined,
+        confirmText: 'Remove',
+        cancelText: 'Keep',
+        variant: 'destructive',
+    });
+    if (!ok) return;
+
+    if (entry.order) {
+        router.delete(`/orders/${entry.order.id}`, {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
+                sessionLog.value = sessionLog.value.filter((e) => e.uid !== entry.uid);
+            },
+        });
+    } else {
+        router.delete(`/customers/${entry.customer.id}`, {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
+                sessionLog.value = sessionLog.value.filter((e) => e.uid !== entry.uid);
+                customersList.value = customersList.value.filter((c) => Number(c.id) !== Number(entry.customer.id));
+            },
+        });
+    }
+};
+
+const sessionTotals = computed(() => {
+    let ordersCount = 0;
+    let leadsCount = 0;
+    let totalRevenue = 0;
+
+    for (const entry of sessionLog.value) {
+        if (entry.mode === 'order' && entry.order) {
+            ordersCount++;
+            totalRevenue += Number(entry.order.net_total || 0);
+        } else {
+            leadsCount++;
+        }
+    }
+
+    return {
+        total: sessionLog.value.length,
+        ordersCount,
+        leadsCount,
+        totalRevenue,
+    };
+});
+
+const formatCurrency = (value) =>
+    new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
+
+onMounted(() => {
+    nameInputRef.value?.focus();
+});
+</script>
+
+<template>
+    <Head title="Quick Entry" />
+
+    <AppLayout>
+        <template #header>
+            <div class="flex flex-wrap items-center justify-between gap-2 sm:gap-4 w-full">
+                <div class="min-w-0">
+                    <h1 class="font-display text-base sm:text-lg uppercase text-primary flex items-center gap-2 truncate">
+                        <Zap class="w-4 h-4 shrink-0" />
+                        <span>Quick Entry</span>
+                        <span class="hidden sm:inline">(Messenger Batch)</span>
+                    </h1>
+                    <p class="text-xs text-base-content/70 hidden sm:block">
+                        Paste Messenger chats, auto-match or add customers, and queue orders continuously with Save &amp; Next
+                    </p>
+                </div>
+
+                <div class="flex items-center gap-1.5 sm:gap-2">
+                    <Link href="/orders" class="btn btn-xs sm:btn-sm btn-outline btn-primary">All Orders</Link>
+                    <Link href="/customers" class="btn btn-xs sm:btn-sm btn-ghost hidden sm:inline-flex">Customers</Link>
+                </div>
+            </div>
+        </template>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pb-20 lg:pb-0" @keydown="handleFormKeydown">
+            <div class="lg:col-span-7 space-y-4">
+                <div v-if="lastSavedBanner" role="alert" class="alert alert-success alert-soft py-2.5 text-xs">
+                    <CheckCircle2 class="w-4 h-4 shrink-0" />
+                    <span class="font-semibold">{{ lastSavedBanner }} — Ready for next chat!</span>
+                </div>
+
+                <div v-if="submitError" role="alert" class="alert alert-error alert-soft py-2.5 text-xs">
+                    <AlertTriangle class="w-4 h-4 shrink-0" />
+                    <span>{{ submitError }}</span>
+                </div>
+
+                <!-- 1. Paste from Messenger -->
+                <Card class="border-primary/30">
+                    <template #header>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                                <ClipboardPaste class="w-4 h-4 text-primary" />
+                                <h2 class="font-display text-sm uppercase text-primary">Paste from Messenger (Optional)</h2>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                    v-if="messengerInput.trim()"
+                                    size="xs"
+                                    variant="ghost"
+                                    @click="messengerInput = ''; clipboardError = ''; parseSummary = null; unmatchedLines = []"
+                                >
+                                    Clear
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    @click="pasteFromClipboard"
+                                >
+                                    <ClipboardPaste class="w-3.5 h-3.5" />
+                                    Paste &amp; Fill
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    :disabled="!messengerInput.trim()"
+                                    @click="runMessengerAutoFill"
+                                >
+                                    <Sparkles class="w-3.5 h-3.5" />
+                                    Auto-Fill
+                                </Button>
+                            </div>
+                        </div>
+                    </template>
+
+                    <div class="space-y-3">
+                        <div v-if="clipboardError" role="alert" class="alert alert-info alert-soft text-xs py-2">
+                            <span>{{ clipboardError }}</span>
+                        </div>
+                        <textarea
+                            v-model="messengerInput"
+                            rows="3"
+                            class="textarea w-full bg-base-100 border-primary/30 text-xs leading-relaxed"
+                            placeholder="Paste Messenger thread/order message here, e.g.&#10;Maria C. Santos&#10;10:24 AM&#10;0917 123 4567 · Brgy. Rawis, Legazpi, Albay near Petron&#10;2x Guimaras Mango, 3 Calamansi XL"
+                        />
+
+                        <div v-if="parseSummary" class="flex flex-wrap items-center gap-1.5 text-xs">
+                            <Badge v-if="parseSummary.customerFound" variant="success">Matched Existing Customer</Badge>
+                            <Badge v-if="parseSummary.hasFbName" variant="outline">FB Name Filled</Badge>
+                            <Badge v-if="parseSummary.hasName" variant="outline">Name Filled</Badge>
+                            <Badge v-if="parseSummary.hasPhone" variant="outline">Phone Filled</Badge>
+                            <Badge v-if="parseSummary.hasAddress" variant="outline">Address Filled</Badge>
+                            <Badge v-if="parseSummary.hasLandmark" variant="outline">Landmark Filled</Badge>
+                            <Badge variant="primary">{{ parseSummary.itemsMatched }} Plant(s) Matched</Badge>
+                        </div>
+
+                        <div v-if="unmatchedLines.length > 0" role="alert" class="alert alert-warning alert-soft text-xs py-2">
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <div>
+                                <span class="font-semibold">Unrecognized lines (check manually):</span>
+                                {{ unmatchedLines.join(' · ') }}
+                            </div>
+                        </div>
+                    </div>
+                </Card>
+
+                <!-- 2. Customer Details -->
+                <Card>
+                    <template #header>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                                <component :is="selectedCustomer ? UserCheck : UserPlus" class="w-4 h-4 text-primary" />
+                                <h2 class="font-display text-sm uppercase text-primary">Customer Details</h2>
+                            </div>
+                            <Badge v-if="selectedCustomer" variant="success">
+                                Returning Customer (#{{ selectedCustomer.id }})
+                            </Badge>
+                            <Badge v-else variant="outline">New Customer</Badge>
+                        </div>
+                    </template>
+
+                    <div class="space-y-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                            <div class="relative">
+                                <fieldset class="fieldset">
+                                    <legend class="fieldset-legend text-xs font-semibold">Full Name</legend>
+                                    <div class="flex items-center gap-2">
+                                        <input
+                                            ref="nameInputRef"
+                                            v-model="fullName"
+                                            type="text"
+                                            :disabled="Boolean(selectedCustomer)"
+                                            placeholder="Type full name (or search returning customer)..."
+                                            class="input input-sm w-full bg-base-100 border-primary/35 font-semibold"
+                                            @focus="showNameDropdown = true"
+                                            @input="showNameDropdown = true"
+                                        />
+                                        <Button
+                                            v-if="selectedCustomer"
+                                            size="xs"
+                                            variant="outline"
+                                            class="shrink-0"
+                                            @click="switchToNewCustomer"
+                                        >
+                                            Switch to New
+                                        </Button>
+                                    </div>
+                                </fieldset>
+
+                                <div
+                                    v-if="showNameDropdown && matchingCustomersByName.length > 0"
+                                    class="absolute left-0 right-0 z-20 mt-1 rounded-box border border-primary/30 bg-base-100 shadow-lg max-h-48 overflow-y-auto divide-y divide-base-200"
+                                >
+                                    <button
+                                        v-for="c in matchingCustomersByName"
+                                        :key="c.id"
+                                        type="button"
+                                        class="w-full px-3 py-2 text-left text-xs hover:bg-primary/10 flex items-center justify-between gap-2 cursor-pointer"
+                                        @click="selectExistingCustomer(c)"
+                                    >
+                                        <div>
+                                            <div class="font-semibold text-base-content">
+                                                {{ c.full_name }}
+                                                <span v-if="c.fb_name" class="text-[11px] font-medium text-primary ml-1">(FB: {{ c.fb_name }})</span>
+                                            </div>
+                                            <div class="text-[11px] text-base-content/65">
+                                                {{ c.contact_no || 'No phone' }} · {{ c.address || 'No address' }}
+                                            </div>
+                                        </div>
+                                        <Badge variant="outline">{{ LEAD_STATUS_LABELS[c.lead_status] ?? c.lead_status }}</Badge>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">FB Name (Chat Tracking)</legend>
+                                <input
+                                    v-model="fbName"
+                                    type="text"
+                                    placeholder="Exact Facebook / Messenger name"
+                                    class="input input-sm w-full bg-base-100 border-primary/30"
+                                />
+                            </fieldset>
+                        </div>
+
+                        <div v-if="duplicatePhoneMatch" role="alert" class="alert alert-warning alert-soft py-2 text-xs">
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <div class="flex-1">
+                                Matching phone number found: <strong>{{ duplicatePhoneMatch.full_name }}</strong>
+                                <span v-if="duplicatePhoneMatch.fb_name"> · FB: {{ duplicatePhoneMatch.fb_name }}</span>
+                                ({{ duplicatePhoneMatch.address || 'No address' }})
+                            </div>
+                            <Button size="xs" variant="outline" @click="selectExistingCustomer(duplicatePhoneMatch)">
+                                Use Existing
+                            </Button>
+                        </div>
+
+                        <div v-if="duplicateFbMatch" role="alert" class="alert alert-warning alert-soft py-2 text-xs">
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <div class="flex-1">
+                                Matching FB name found: <strong>{{ duplicateFbMatch.full_name }}</strong>
+                                ({{ duplicateFbMatch.contact_no || 'No phone' }} · {{ duplicateFbMatch.address || 'No address' }})
+                            </div>
+                            <Button size="xs" variant="outline" @click="selectExistingCustomer(duplicateFbMatch)">
+                                Use Existing
+                            </Button>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">Contact Number</legend>
+                                <input
+                                    v-model="contactNo"
+                                    type="text"
+                                    placeholder="09XX XXX XXXX"
+                                    class="input input-sm w-full bg-base-100 border-primary/30"
+                                />
+                            </fieldset>
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">
+                                    {{ cartItems.length > 0 ? 'Lead Status (Auto: Converted)' : 'Lead Status (Customer Only)' }}
+                                </legend>
+                                <select
+                                    v-if="cartItems.length === 0 && !selectedCustomer"
+                                    v-model="leadStatus"
+                                    class="select select-sm w-full bg-base-100 border-primary/30"
+                                >
+                                    <option value="new">New Lead</option>
+                                    <option value="no_reply">No Reply</option>
+                                    <option value="converted">Converted</option>
+                                </select>
+                                <div v-else class="input input-sm w-full bg-base-200 border-base-300 flex items-center text-xs font-semibold text-base-content/80">
+                                    {{ cartItems.length > 0 ? 'Converted (with order)' : (LEAD_STATUS_LABELS[selectedCustomer?.lead_status] ?? 'Existing') }}
+                                </div>
+                            </fieldset>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">Address (Bicol town / province suggestions)</legend>
+                                <input
+                                    v-model="address"
+                                    type="text"
+                                    list="bicol-address-suggestions"
+                                    placeholder="e.g. Albay, Legazpi or Camarines Sur, Naga"
+                                    class="input input-sm w-full bg-base-100 border-primary/30"
+                                />
+                                <datalist id="bicol-address-suggestions">
+                                    <option v-for="addr in addressSuggestions" :key="addr" :value="addr" />
+                                </datalist>
+                            </fieldset>
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">Nearest Landmark (optional)</legend>
+                                <input
+                                    v-model="landmark"
+                                    type="text"
+                                    placeholder="e.g. Near SM Legazpi / Tapat ng 7-Eleven"
+                                    class="input input-sm w-full bg-base-100 border-primary/30"
+                                />
+                            </fieldset>
+                        </div>
+
+                        <label v-if="selectedCustomer" class="flex items-center gap-2 text-xs text-base-content/75 cursor-pointer">
+                            <input v-model="updateExistingCustomer" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+                            <span>Update this returning customer's saved FB name, phone, address, or landmark with what I typed above</span>
+                        </label>
+                    </div>
+                </Card>
+
+                <!-- 3. Order & Plant Picker -->
+                <Card>
+                    <template #header>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h2 class="font-display text-sm uppercase text-primary">Order Items &amp; Sticky Settings</h2>
+                                <p class="text-[11px] text-base-content/65">
+                                    Leave plants empty to save a Customer Lead only · Date, Status &amp; Tier stay remembered across entries
+                                </p>
+                            </div>
+                            <Badge variant="outline">{{ cartItems.length }} plant(s)</Badge>
+                        </div>
+                    </template>
+
+                    <div class="space-y-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-box border border-base-300 bg-base-200/70 p-3">
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-[11px] font-semibold flex items-center justify-between w-full">
+                                    <span>Order Date</span>
+                                    <label class="inline-flex items-center gap-1 cursor-pointer font-normal">
+                                        <input v-model="dateNa" type="checkbox" class="checkbox checkbox-xs" @change="onDateNaToggle" />
+                                        <span>N/A</span>
+                                    </label>
+                                </legend>
+                                <input
+                                    v-model="orderedAt"
+                                    type="date"
+                                    :disabled="dateNa"
+                                    class="input input-xs w-full bg-base-100 border-primary/30"
+                                />
+                            </fieldset>
+
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Order Status</legend>
+                                <select v-model="orderStatus" class="select select-xs w-full bg-base-100 border-primary/30">
+                                    <option v-for="(label, key) in ORDER_STATUS_LABELS" :key="key" :value="key">{{ label }}</option>
+                                </select>
+                            </fieldset>
+
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Price Tier</legend>
+                                <select v-model="priceType" class="select select-xs w-full bg-base-100 border-primary/30" @change="onPriceTypeChange">
+                                    <option v-for="(label, key) in PRICE_TYPE_LABELS" :key="key" :value="key">{{ label }}</option>
+                                </select>
+                            </fieldset>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="input input-sm bg-base-100 border-primary/35 flex items-center gap-2">
+                                <Search class="w-4 h-4 text-base-content/50" />
+                                <input
+                                    ref="plantSearchRef"
+                                    v-model="plantSearch"
+                                    type="search"
+                                    placeholder="Type plant name & press Enter to add top match immediately..."
+                                    class="grow"
+                                    @keydown.enter.prevent="addTopPlantMatch"
+                                />
+                            </label>
+
+                            <div class="flex flex-wrap gap-1.5">
+                                <button
+                                    v-for="p in filteredPlants"
+                                    :key="p.id"
+                                    type="button"
+                                    class="btn btn-xs btn-ghost bg-base-200 hover:btn-primary border border-base-300 font-normal"
+                                    @click="addPlant(p, 1)"
+                                >
+                                    <Plus class="w-3 h-3" />
+                                    <span class="font-medium">{{ p.name }}</span>
+                                    <span class="opacity-70">{{ formatCurrency(resolvePlantPrice(p.id, priceType)) }}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div v-if="cartItems.length > 0" class="rounded-box border border-base-300 divide-y divide-base-300">
+                            <div
+                                v-for="item in cartItems"
+                                :key="item.plant_id"
+                                class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                                <div class="min-w-36 flex-1">
+                                    <div class="font-semibold text-base-content">{{ item.plant_name }}</div>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <div class="join">
+                                        <button
+                                            type="button"
+                                            class="btn btn-xs join-item btn-ghost bg-base-200"
+                                            @click="item.quantity > 1 ? (item.quantity--) : removeCartItem(item.plant_id)"
+                                        >
+                                            <Minus class="w-3 h-3" />
+                                        </button>
+                                        <input
+                                            v-model.number="item.quantity"
+                                            type="number"
+                                            min="1"
+                                            class="input input-xs join-item w-14 text-center bg-base-100 border-primary/30 font-semibold"
+                                        />
+                                        <button
+                                            type="button"
+                                            class="btn btn-xs join-item btn-ghost bg-base-200"
+                                            @click="item.quantity++"
+                                        >
+                                            <Plus class="w-3 h-3" />
+                                        </button>
+                                    </div>
+
+                                    <label class="flex items-center gap-1">
+                                        <span class="text-base-content/60">₱</span>
+                                        <input
+                                            v-model.number="item.unit_price"
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            class="input input-xs w-20 text-right bg-base-100 border-primary/30"
+                                        />
+                                    </label>
+
+                                    <label class="flex items-center gap-1" title="Per-unit discount">
+                                        <span class="text-base-content/60">-</span>
+                                        <input
+                                            v-model.number="item.item_discount"
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            class="input input-xs w-16 text-right bg-base-100 border-base-300"
+                                        />
+                                    </label>
+
+                                    <span class="font-semibold text-primary w-20 text-right">
+                                        {{ formatCurrency(Math.max(0, Number(item.unit_price || 0) - Number(item.item_discount || 0)) * Number(item.quantity || 0)) }}
+                                    </span>
+
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-xs btn-square text-base-content/55 hover:text-error"
+                                        @click="removeCartItem(item.plant_id)"
+                                    >
+                                        <X class="w-3.5 h-3.5" />
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div v-if="cartItems.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">Order Discount (₱ optional)</legend>
+                                <input
+                                    v-model.number="orderDiscount"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    class="input input-xs w-full bg-base-100 border-primary/30"
+                                />
+                            </fieldset>
+                            <fieldset class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold">Sales Handler (optional)</legend>
+                                <select v-model="personnelId" class="select select-xs w-full bg-base-100 border-primary/30">
+                                    <option value="">None (Assign later)</option>
+                                    <option v-for="person in personnel" :key="person.id" :value="person.id">
+                                        {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
+                                    </option>
+                                </select>
+                            </fieldset>
+                        </div>
+
+                        <div class="rounded-box border border-base-300 bg-base-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                            <div v-if="cartItems.length > 0" class="text-xs space-y-0.5">
+                                <div class="text-base-content/75">
+                                    {{ orderTotals.totalUnits }} plant(s) · Net Total:
+                                    <strong class="text-base text-primary ml-1">{{ formatCurrency(orderTotals.netTotal) }}</strong>
+                                </div>
+                                <div class="text-base-content/65">
+                                    Est. Profit (before comm): <strong>{{ formatCurrency(orderTotals.estProfit) }}</strong>
+                                </div>
+                            </div>
+                            <div v-else class="text-xs text-base-content/70">
+                                No plants added — will save Customer profile only.
+                            </div>
+
+                            <div class="flex items-center gap-2">
+                                <Button size="sm" variant="ghost" @click="clearEntryForm">
+                                    <RotateCcw class="w-3.5 h-3.5" />
+                                    Reset
+                                </Button>
+                                <Button size="sm" :disabled="!canSubmit" @click="saveAndNext">
+                                    <Zap class="w-4 h-4" />
+                                    {{
+                                        saving
+                                            ? 'Saving...'
+                                            : cartItems.length > 0
+                                              ? 'Save Customer + Order & Next'
+                                              : 'Save Customer Lead & Next'
+                                    }}
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+                </Card>
+            </div>
+
+            <!-- Right Column: Sticky Session Log -->
+            <div class="lg:col-span-5 lg:sticky lg:top-24 space-y-4">
+                <Card class="border-primary/30 shadow-md">
+                    <template #header>
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                                <History class="w-4 h-4 text-primary" />
+                                <h2 class="font-display text-sm uppercase text-primary">Encoded This Session</h2>
+                            </div>
+                            <Badge variant="primary">{{ sessionTotals.total }}</Badge>
+                        </div>
+                    </template>
+
+                    <div class="space-y-4">
+                        <div class="grid grid-cols-3 gap-2 rounded-box bg-base-200 p-2.5 text-center text-xs">
+                            <div>
+                                <div class="text-[10px] uppercase text-base-content/65">Orders</div>
+                                <div class="text-base font-bold text-primary">{{ sessionTotals.ordersCount }}</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] uppercase text-base-content/65">Leads Only</div>
+                                <div class="text-base font-bold text-base-content">{{ sessionTotals.leadsCount }}</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] uppercase text-base-content/65">Revenue</div>
+                                <div class="text-base font-bold text-base-content">{{ formatCurrency(sessionTotals.totalRevenue) }}</div>
+                            </div>
+                        </div>
+
+                        <div v-if="sessionLog.length === 0" class="py-10 text-center text-xs text-base-content/60">
+                            Entries you save during this session will appear here so you can check totals, view invoices, or undo mistakes.
+                        </div>
+
+                        <div v-else class="max-h-[520px] overflow-y-auto space-y-2.5">
+                            <div
+                                v-for="entry in sessionLog"
+                                :key="entry.uid"
+                                class="rounded-box border border-base-300 bg-base-100 p-3 space-y-1.5 text-xs"
+                            >
+                                <div class="flex items-start justify-between gap-2">
+                                    <div>
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <span class="font-semibold text-sm text-base-content">{{ entry.customer.full_name }}</span>
+                                            <Badge :variant="entry.customer_created ? 'info' : 'outline'">
+                                                {{ entry.customer_created ? 'New' : 'Returning' }}
+                                            </Badge>
+                                        </div>
+                                        <div v-if="entry.customer.fb_name" class="text-[11px] font-medium text-primary">
+                                            FB: {{ entry.customer.fb_name }}
+                                        </div>
+                                        <div class="text-[11px] text-base-content/65">
+                                            {{ entry.customer.contact_no || 'No phone' }} · {{ entry.customer.address || 'No address' }}
+                                            <span v-if="entry.customer.landmark"> · Landmark: {{ entry.customer.landmark }}</span>
+                                        </div>
+                                    </div>
+                                    <span class="text-[10px] text-base-content/55 shrink-0">{{ entry.savedAt }}</span>
+                                </div>
+
+                                <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
+                                    <div v-if="entry.order" class="flex flex-wrap items-center gap-1.5">
+                                        <span class="font-semibold text-primary">#{{ entry.order.id }}</span>
+                                        <Badge :variant="ORDER_STATUS_BADGE_VARIANT[entry.order.status] ?? 'default'">
+                                            {{ ORDER_STATUS_LABELS[entry.order.status] ?? entry.order.status }}
+                                        </Badge>
+                                        <span class="font-bold text-base-content">{{ formatCurrency(entry.order.net_total) }}</span>
+                                    </div>
+                                    <div v-else class="text-base-content/75">
+                                        <Badge variant="default">{{ LEAD_STATUS_LABELS[entry.customer.lead_status] ?? 'Lead' }}</Badge>
+                                        <span class="ml-1">Customer profile only</span>
+                                    </div>
+
+                                    <div class="flex items-center gap-1 shrink-0">
+                                        <Button
+                                            v-if="entry.order"
+                                            size="xs"
+                                            variant="ghost"
+                                            title="View Invoice"
+                                            @click="receiptOrder = entry.order"
+                                        >
+                                            <Receipt class="w-3.5 h-3.5" />
+                                        </Button>
+                                        <Button
+                                            size="xs"
+                                            variant="ghost"
+                                            title="Undo / Remove"
+                                            @click="undoSessionEntry(entry)"
+                                        >
+                                            <Trash2 class="w-3.5 h-3.5 text-error" />
+                                        </Button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </Card>
+            </div>
+        </div>
+
+        <div class="lg:hidden fixed bottom-14 left-0 right-0 z-20 bg-base-100/95 backdrop-blur border-t border-primary/20 px-3 py-2 shadow-lg flex items-center justify-between gap-2">
+            <div class="min-w-0 text-xs">
+                <template v-if="cartItems.length > 0">
+                    <div class="font-bold text-primary truncate">{{ formatCurrency(orderTotals.netTotal) }}</div>
+                    <div class="text-[11px] text-base-content/70">{{ orderTotals.totalUnits }} plant(s) in cart</div>
+                </template>
+                <template v-else>
+                    <div class="font-semibold text-base-content truncate">{{ fullName.trim() || fbName.trim() || 'New Entry' }}</div>
+                    <div class="text-[11px] text-base-content/65">Customer Lead Only</div>
+                </template>
+            </div>
+            <Button size="sm" :disabled="!canSubmit" @click="saveAndNext">
+                <Zap class="w-4 h-4" />
+                {{ saving ? 'Saving...' : (cartItems.length > 0 ? 'Save Order' : 'Save Lead') }}
+            </Button>
+        </div>
+
+        <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />
+    </AppLayout>
+</template>

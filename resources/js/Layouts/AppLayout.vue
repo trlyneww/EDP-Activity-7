@@ -24,6 +24,7 @@ import {
     Package,
     PackagePlus,
     TrendingUp,
+    Zap,
 } from 'lucide-vue-next';
 
 const page = usePage();
@@ -84,16 +85,22 @@ const navItems = [
                 href: '/orders',
                 match: (url) => {
                     const { pathname, tab } = parsePathAndTab(url);
-                    return pathname.startsWith('/orders') && tab !== 'deliveries';
+                    return pathname === '/orders' && tab !== 'deliveries';
                 },
                 icon: ShoppingBag,
+            },
+            {
+                label: 'Quick Entry',
+                href: '/orders/quick-entry',
+                match: (url) => parsePathAndTab(url).pathname === '/orders/quick-entry',
+                icon: Zap,
             },
             {
                 label: 'Delivery Schedules',
                 href: '/orders?tab=deliveries',
                 match: (url) => {
                     const { pathname, tab } = parsePathAndTab(url);
-                    return pathname.startsWith('/orders') && tab === 'deliveries';
+                    return pathname === '/orders' && tab === 'deliveries';
                 },
                 icon: Truck,
             },
@@ -211,12 +218,28 @@ const toggleMenu = (key) => {
     openMenus.value[key] = !openMenus.value[key];
 };
 
+const openMobileDrawer = () => {
+    const el = document.getElementById('rootstock-drawer');
+    if (el && 'checked' in el) {
+        el.checked = true;
+    }
+};
+
 const closeMobileDrawer = () => {
     const el = document.getElementById('rootstock-drawer');
     if (el && 'checked' in el) {
         el.checked = false;
     }
 };
+
+const activeDockKey = computed(() => {
+    const { pathname, tab } = parsePathAndTab(currentUrl.value);
+    if (pathname === '/') return 'dashboard';
+    if (pathname === '/orders/quick-entry') return 'quick_entry';
+    if (pathname === '/orders' && tab === 'deliveries') return 'deliveries';
+    if (pathname.startsWith('/orders')) return 'orders';
+    return 'menu';
+});
 
 const { confirmAction } = useConfirm();
 
@@ -239,9 +262,9 @@ const logout = async () => {
         <input id="rootstock-drawer" type="checkbox" class="drawer-toggle" />
 
         <div class="drawer-content flex flex-col min-w-0">
-            <header class="navbar bg-base-100 border-b border-primary/15 px-4 lg:px-8 min-h-18 sticky top-0 z-30 gap-3 print:hidden">
+            <header class="navbar bg-base-100 border-b border-primary/15 px-3 sm:px-4 lg:px-8 py-2 min-h-14 lg:min-h-18 sticky top-0 z-30 gap-2 sm:gap-3 print:hidden">
                 <div class="flex-none lg:hidden">
-                    <label for="rootstock-drawer" aria-label="open sidebar" class="btn btn-ghost btn-square drawer-button">
+                    <label for="rootstock-drawer" aria-label="open sidebar" class="btn btn-ghost btn-square btn-sm sm:btn-md drawer-button">
                         <Menu class="w-5 h-5" />
                     </label>
                 </div>
@@ -252,7 +275,7 @@ const logout = async () => {
                     </slot>
                 </div>
 
-                <div class="flex-none flex items-center gap-2 ml-2">
+                <div class="flex-none flex items-center gap-2 ml-1 sm:ml-2">
                     <label
                         class="swap swap-rotate btn btn-ghost btn-circle btn-sm"
                         :title="isDark ? 'Switch to RootStock Cream' : 'Switch to RootStock Dark'"
@@ -270,7 +293,7 @@ const logout = async () => {
                 </div>
             </header>
 
-            <main class="p-4 lg:p-8 space-y-6 flex-1">
+            <main class="p-3 sm:p-4 lg:p-8 pb-24 lg:pb-8 space-y-5 lg:space-y-6 flex-1 min-w-0">
                 <div v-if="flash.success" role="alert" class="alert alert-success shadow-sm">
                     <CheckCircle2 class="w-4 h-4 shrink-0" />
                     <span class="text-sm font-medium">{{ flash.success }}</span>
@@ -283,6 +306,29 @@ const logout = async () => {
 
                 <slot />
             </main>
+
+            <div class="dock dock-sm lg:hidden bg-base-100 border-t border-primary/15 text-base-content/75 z-30 shadow-lg print:hidden">
+                <Link href="/" :class="activeDockKey === 'dashboard' ? 'dock-active text-primary' : ''">
+                    <LayoutDashboard class="w-5 h-5" />
+                    <span class="dock-label text-[10px]">Dashboard</span>
+                </Link>
+                <Link href="/orders/quick-entry" :class="activeDockKey === 'quick_entry' ? 'dock-active text-primary' : ''">
+                    <Zap class="w-5 h-5" />
+                    <span class="dock-label text-[10px]">Quick</span>
+                </Link>
+                <Link href="/orders" :class="activeDockKey === 'orders' ? 'dock-active text-primary' : ''">
+                    <ShoppingBag class="w-5 h-5" />
+                    <span class="dock-label text-[10px]">Orders</span>
+                </Link>
+                <Link href="/orders?tab=deliveries" :class="activeDockKey === 'deliveries' ? 'dock-active text-primary' : ''">
+                    <Truck class="w-5 h-5" />
+                    <span class="dock-label text-[10px]">Deliveries</span>
+                </Link>
+                <button type="button" :class="activeDockKey === 'menu' ? 'dock-active text-primary' : ''" @click="openMobileDrawer">
+                    <Menu class="w-5 h-5" />
+                    <span class="dock-label text-[10px]">Menu</span>
+                </button>
+            </div>
         </div>
 
         <div class="drawer-side z-40 print:hidden">

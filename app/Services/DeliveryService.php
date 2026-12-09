@@ -3,10 +3,12 @@
 namespace App\Services;
 
 use App\Models\Delivery;
+use App\Models\DeliveryOrderItem;
 use App\Models\DeliverySourcingItem;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderItemLotAllocation;
+use App\Models\Personnel;
 use App\Models\Plant;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -159,13 +161,13 @@ class DeliveryService
         return Order::query()
             ->whereNull('delivery_id')
             ->with([
-                'customer:id,first_name,last_name,contact_no,address',
-                'personnel:id,first_name,last_name',
+                'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
+                'personnel:id,first_name,last_name,role,default_commission_rate',
                 'items.plant:id,name,price,cost_price,stock_quantity',
             ])
             ->orderByDesc('id')
             ->get()
-            ->map(fn (Order $order) => $this->summarizeOrder($order))
+            ->map(fn (Order $order) => $this->summarizeOrder($order, true))
             ->values()
             ->all();
     }
@@ -179,18 +181,40 @@ class DeliveryService
     {
         return Delivery::query()
             ->with([
-                'personnel:id,first_name,last_name',
+                'personnel:id,first_name,last_name,role,default_trip_fee',
                 'sourcingItems.supplier:id,name',
                 'sourcingItems.plant:id,name',
-                'orders.customer:id,first_name,last_name,contact_no,address',
-                'orders.personnel:id,first_name,last_name',
+                'orders.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
+                'orders.personnel:id,first_name,last_name,role,default_commission_rate',
                 'orders.items.plant:id,name,price,cost_price,stock_quantity',
+                'deliveryOrderItems.order.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
+                'deliveryOrderItems.order.personnel:id,first_name,last_name,role,default_commission_rate',
+                'deliveryOrderItems.order.items.plant:id,name,price,cost_price,stock_quantity',
+                'deliveryOrderItems.plant:id,name,price,cost_price,stock_quantity',
             ])
             ->orderByDesc('delivery_date')
             ->orderByDesc('id')
             ->get()
             ->map(function (Delivery $delivery): array {
-                $orders = $delivery->orders->map(fn (Order $order) => $this->summarizeOrder($order))->values()->all();
+                $useTripItems = $delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty();
+
+                if ($useTripItems) {
+                    $grouped = $delivery->deliveryOrderItems->groupBy('order_id');
+                    $orders = $grouped
+                        ->map(function ($tripItems) use ($delivery): array {
+                            /** @var Order $ord */
+                            $ord = $tripItems->first()->order;
+
+                            return $this->summarizeDeliveryOrder($ord, $tripItems, $delivery);
+                        })
+                        ->values()
+                        ->all();
+                } else {
+                    $orders = $delivery->orders
+                        ->map(fn (Order $order) => $this->summarizeOrder($order, $delivery->status !== 'completed'))
+                        ->values()
+                        ->all();
+                }
 
                 $sourcingByPlant = [];
                 $sourcingList = [];
@@ -210,25 +234,30 @@ class DeliveryService
                         'notes' => $src->notes,
                     ];
                     $sourcingList[] = $entry;
-                    $sourcingByPlant[(int) $src->plant_id] = $entry;
+                    $sourcingByPlant[(int) $src->plant_id][] = $entry;
                 }
 
                 $loadMap = [];
                 $totalPlants = 0;
                 $totalRevenue = 0.0;
-                $totalProfit = 0.0;
+                $totalPlantCost = 0.0;
                 $totalCommission = 0.0;
 
                 foreach ($orders as $ord) {
                     $totalRevenue += (float) $ord['net_total'];
-                    $totalProfit += (float) $ord['net_profit'];
+                    $totalPlantCost += (float) $ord['total_cost'];
                     $totalCommission += (float) $ord['commission_amount'];
                     foreach ($ord['items'] as $item) {
-                        $totalPlants += (int) $item['quantity'];
+                        $qty = $useTripItems
+                            ? (int) $item['quantity']
+                            : (int) ($item['remaining_quantity'] ?? $item['quantity']);
+                        $totalPlants += $qty;
                         $pid = (int) $item['plant_id'];
                         if (! isset($loadMap[$pid])) {
                             $currentStock = (int) $item['stock_quantity'];
-                            $src = $sourcingByPlant[$pid] ?? null;
+                            $srcEntries = $sourcingByPlant[$pid] ?? [];
+                            $srcQtySum = (int) array_sum(array_column($srcEntries, 'quantity'));
+                            $srcLineSum = round((float) array_sum(array_column($srcEntries, 'line_total')), 2);
                             $loadMap[$pid] = [
                                 'plant_id' => $pid,
                                 'plant_name' => $item['plant_name'],
@@ -236,20 +265,31 @@ class DeliveryService
                                 'current_stock' => $currentStock,
                                 'shortage_qty' => 0,
                                 'own_cost_price' => (float) ($item['own_cost_price'] ?? $item['cost_price'] ?? 0),
-                                'sourced_qty' => $src['quantity'] ?? 0,
-                                'supplier_id' => $src['supplier_id'] ?? null,
-                                'supplier_name' => $src['supplier_name'] ?? null,
-                                'sourcing_unit_cost' => $src['unit_cost'] ?? null,
-                                'sourcing_line_total' => $src['line_total'] ?? 0.0,
+                                'sources' => $srcEntries,
+                                'sourced_qty' => $srcQtySum,
+                                'supplier_id' => count($srcEntries) === 1 ? $srcEntries[0]['supplier_id'] : null,
+                                'supplier_name' => count($srcEntries) === 1
+                                    ? $srcEntries[0]['supplier_name']
+                                    : (count($srcEntries) > 1 ? count($srcEntries).' suppliers' : null),
+                                'sourcing_unit_cost' => $srcQtySum > 0 ? round($srcLineSum / $srcQtySum, 2) : null,
+                                'sourcing_line_total' => $srcLineSum,
                             ];
                         }
-                        $loadMap[$pid]['needed_qty'] += (int) $item['quantity'];
+                        $loadMap[$pid]['needed_qty'] += $qty;
                         $loadMap[$pid]['shortage_qty'] = max(0, $loadMap[$pid]['needed_qty'] - $loadMap[$pid]['current_stock']);
                     }
                 }
 
                 $loadSheet = array_values($loadMap);
                 usort($loadSheet, fn ($a, $b) => $b['needed_qty'] <=> $a['needed_qty']);
+
+                $sheet = $this->buildTripRevenueSheet($delivery);
+
+                $driverFee = round((float) ($delivery->driver_fee ?? 0), 2);
+                $otherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
+                $totalDeliveryCosts = round($driverFee + $otherExpenses, 2);
+                $grossProfitBeforeDelivery = round($totalRevenue - $totalPlantCost, 2);
+                $totalProfit = round($totalRevenue - $totalPlantCost - $totalDeliveryCosts - $totalCommission, 2);
 
                 return [
                     'id' => $delivery->id,
@@ -259,17 +299,24 @@ class DeliveryService
                     'personnel_name' => $delivery->personnel
                         ? trim($delivery->personnel->first_name.' '.$delivery->personnel->last_name)
                         : null,
+                    'driver_role' => $delivery->personnel?->role,
+                    'driver_fee' => $driverFee,
+                    'other_expenses' => $otherExpenses,
+                    'total_delivery_costs' => $totalDeliveryCosts,
                     'status' => $delivery->status,
                     'notes' => $delivery->notes,
                     'completed_at' => $delivery->completed_at?->toDateTimeString(),
                     'orders_count' => count($orders),
                     'total_plants' => $totalPlants,
                     'total_revenue' => round($totalRevenue, 2),
-                    'total_profit' => round($totalProfit, 2),
+                    'gross_profit_before_delivery' => $grossProfitBeforeDelivery,
+                    'total_profit' => $totalProfit,
                     'total_commission' => round($totalCommission, 2),
                     'total_sourcing_cost' => round($totalSourcingCost, 2),
                     'sourcing_items' => $sourcingList,
                     'load_sheet' => $loadSheet,
+                    'revenue_sheet' => $sheet['rows'],
+                    'source_subtotals' => $sheet['source_subtotals'],
                     'orders' => $orders,
                 ];
             })
@@ -295,11 +342,25 @@ class DeliveryService
 
             $status = (string) ($data['status'] ?? 'scheduled');
             $personnelId = ! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null;
+            $driver = $personnelId ? Personnel::find($personnelId) : null;
+
+            $driverFee = array_key_exists('driver_fee', $data) && $data['driver_fee'] !== null && $data['driver_fee'] !== ''
+                ? round(max(0.0, (float) $data['driver_fee']), 2)
+                : ($driver
+                    ? ((float) $driver->default_trip_fee > 0
+                        ? (float) $driver->default_trip_fee
+                        : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))
+                    : 0.0);
+            $otherExpenses = isset($data['other_expenses']) && $data['other_expenses'] !== ''
+                ? round(max(0.0, (float) $data['other_expenses']), 2)
+                : 0.0;
 
             $delivery = Delivery::create([
                 'delivery_date' => (string) $data['delivery_date'],
                 'area' => (string) $data['area'],
                 'personnel_id' => $personnelId,
+                'driver_fee' => $driverFee,
+                'other_expenses' => $otherExpenses,
                 'status' => $status,
                 'notes' => $data['notes'] ?? null,
                 'completed_at' => $status === 'completed' ? now() : null,
@@ -307,9 +368,6 @@ class DeliveryService
 
             foreach ($orders as $order) {
                 $updates = ['delivery_id' => $delivery->id];
-                if ($personnelId !== null) {
-                    $updates['personnel_id'] = $personnelId;
-                }
                 if ($status !== 'completed' && $order->status === 'will_order') {
                     $updates['status'] = 'waiting_delivery';
                 }
@@ -321,12 +379,8 @@ class DeliveryService
             }
 
             if ($status === 'completed') {
-                $this->finalizeDeliveryFifoAndSourcing($delivery);
-
-                $delivery->load('orders.items.plant');
-                foreach ($delivery->orders as $order) {
-                    $this->completeOrderForDelivery($order, $delivery, $personnelId !== null);
-                }
+                $deliveredMap = $this->normalizeDeliveredItemsMap($data['delivered_items'] ?? null);
+                $this->finalizeAndCompleteDelivery($delivery, $deliveredMap);
             }
 
             return $delivery->fresh(['personnel', 'orders', 'sourcingItems.supplier']);
@@ -353,13 +407,31 @@ class DeliveryService
         ?int $personnelId = null,
         ?string $deliveryDate = null,
         ?array $sourcingRows = null,
+        ?float $driverFee = null,
+        ?float $otherExpenses = null,
+        ?array $deliveredItems = null,
     ): Delivery {
-        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows): Delivery {
+        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows, $driverFee, $otherExpenses, $deliveredItems): Delivery {
             $effectivePersonnelId = $personnelId ?? $delivery->personnel_id;
-            $personnelChanged = $personnelId !== null && $personnelId !== $delivery->personnel_id;
+            $driver = $effectivePersonnelId ? Personnel::find($effectivePersonnelId) : null;
+
+            $effectiveDriverFee = $driverFee !== null
+                ? round(max(0.0, $driverFee), 2)
+                : ((float) $delivery->driver_fee > 0
+                    ? (float) $delivery->driver_fee
+                    : ($driver
+                        ? ((float) $driver->default_trip_fee > 0
+                            ? (float) $driver->default_trip_fee
+                            : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))
+                        : 0.0));
+            $effectiveOtherExpenses = $otherExpenses !== null
+                ? round(max(0.0, $otherExpenses), 2)
+                : (float) ($delivery->other_expenses ?? 0.0);
 
             $delivery->update([
                 'personnel_id' => $effectivePersonnelId,
+                'driver_fee' => $effectiveDriverFee,
+                'other_expenses' => $effectiveOtherExpenses,
                 'delivery_date' => $deliveryDate ?: $delivery->delivery_date,
                 'status' => 'completed',
                 'completed_at' => now(),
@@ -369,14 +441,10 @@ class DeliveryService
                 $this->syncSourcing($delivery, $sourcingRows);
             }
 
-            $this->finalizeDeliveryFifoAndSourcing($delivery);
+            $deliveredMap = $this->normalizeDeliveredItemsMap($deliveredItems);
+            $this->finalizeAndCompleteDelivery($delivery, $deliveredMap);
 
-            $delivery->load('orders.items.plant');
-            foreach ($delivery->orders as $order) {
-                $this->completeOrderForDelivery($order, $delivery, $personnelChanged);
-            }
-
-            return $delivery->fresh(['personnel', 'orders', 'sourcingItems.supplier']);
+            return $delivery->fresh(['personnel', 'orders', 'sourcingItems.supplier', 'deliveryOrderItems']);
         });
     }
 
@@ -403,20 +471,309 @@ class DeliveryService
         });
     }
 
+    /**
+     * Build the per-plant & per-source revenue sheet (Own Nursery vs. individual Suppliers) for a delivery trip.
+     *
+     * @return array{rows: array<int, array<string, mixed>>, source_subtotals: array<int, array<string, mixed>>}
+     */
+    public function buildTripRevenueSheet(Delivery $delivery): array
+    {
+        $delivery->loadMissing([
+            'orders.items.plant:id,name,price,cost_price',
+            'deliveryOrderItems.order.items.plant:id,name,price,cost_price',
+            'deliveryOrderItems.plant:id,name,price,cost_price',
+            'sourcingItems.supplier:id,name',
+        ]);
+
+        $plantMap = [];
+        $useTripItems = $delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty();
+
+        if ($useTripItems) {
+            foreach ($delivery->deliveryOrderItems->groupBy('order_id') as $tripItems) {
+                /** @var Order|null $ord */
+                $ord = $tripItems->first()?->order;
+                $fullGross = $ord ? (float) $ord->items->sum(
+                    fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+                ) : 0.0;
+                $orderDiscount = $ord ? (float) ($ord->order_discount ?? 0) : 0.0;
+
+                foreach ($tripItems as $di) {
+                    $qty = (int) $di->quantity;
+                    if ($qty <= 0) {
+                        continue;
+                    }
+                    $pid = (int) $di->plant_id;
+                    $uPrice = (float) $di->unit_price;
+                    $uCost = (float) ($di->cost_price ?? $di->plant?->cost_price ?? 0);
+                    $lineGross = $uPrice * $qty;
+                    $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
+                    $lineNet = max(0.0, $lineGross - $lineDiscount);
+
+                    if (! isset($plantMap[$pid])) {
+                        $plantMap[$pid] = [
+                            'plant_id' => $pid,
+                            'plant_name' => $di->plant?->name ?? "Plant #{$pid}",
+                            'qty' => 0,
+                            'net_revenue' => 0.0,
+                            'total_cost' => 0.0,
+                            'own_fallback_cost' => (float) ($di->plant?->cost_price ?? $uCost),
+                        ];
+                    }
+                    $plantMap[$pid]['qty'] += $qty;
+                    $plantMap[$pid]['net_revenue'] += $lineNet;
+                    $plantMap[$pid]['total_cost'] += $uCost * $qty;
+                }
+            }
+        } else {
+            foreach ($delivery->orders as $order) {
+                $fullGross = (float) $order->items->sum(
+                    fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+                );
+                $orderDiscount = (float) ($order->order_discount ?? 0);
+
+                foreach ($order->items as $item) {
+                    $qty = $delivery->status !== 'completed' && $order->status !== 'delivered'
+                        ? max(0, (int) $item->quantity - (int) $item->delivered_quantity)
+                        : (int) $item->quantity;
+                    if ($qty <= 0) {
+                        continue;
+                    }
+                    $pid = (int) $item->plant_id;
+                    $uPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+                    $uCost = (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0);
+                    $lineGross = $uPrice * $qty;
+                    $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
+                    $lineNet = max(0.0, $lineGross - $lineDiscount);
+
+                    if (! isset($plantMap[$pid])) {
+                        $plantMap[$pid] = [
+                            'plant_id' => $pid,
+                            'plant_name' => $item->plant?->name ?? "Plant #{$pid}",
+                            'qty' => 0,
+                            'net_revenue' => 0.0,
+                            'total_cost' => 0.0,
+                            'own_fallback_cost' => (float) ($item->plant?->cost_price ?? $uCost),
+                        ];
+                    }
+                    $plantMap[$pid]['qty'] += $qty;
+                    $plantMap[$pid]['net_revenue'] += $lineNet;
+                    $plantMap[$pid]['total_cost'] += $uCost * $qty;
+                }
+            }
+        }
+
+        $sourcingByPlant = [];
+        foreach ($delivery->sourcingItems as $src) {
+            $sourcingByPlant[(int) $src->plant_id][] = $src;
+        }
+
+        $rows = [];
+        $sourceMap = [];
+
+        foreach ($plantMap as $pid => $pData) {
+            $totalQty = (int) $pData['qty'];
+            if ($totalQty <= 0) {
+                continue;
+            }
+            $totalNetRev = round((float) $pData['net_revenue'], 2);
+            $totalPlantCost = round((float) $pData['total_cost'], 2);
+
+            $supplierBuckets = [];
+            $remainingCap = $totalQty;
+            $allocatedSourcedQty = 0;
+            $allocatedSourcedCost = 0.0;
+
+            foreach ($sourcingByPlant[$pid] ?? [] as $src) {
+                if ($remainingCap <= 0) {
+                    break;
+                }
+                $srcQty = (int) $src->quantity;
+                if ($srcQty <= 0) {
+                    continue;
+                }
+                $takeQty = min($srcQty, $remainingCap);
+                $ratio = $takeQty / $srcQty;
+                $srcCost = round((float) $src->line_total * $ratio, 2);
+
+                $sid = (int) $src->supplier_id;
+                $sKey = 'supplier_'.$sid;
+                if (! isset($supplierBuckets[$sKey])) {
+                    $supplierBuckets[$sKey] = [
+                        'source_key' => $sKey,
+                        'supplier_id' => $sid,
+                        'source_name' => $src->supplier?->name ?? "Supplier #{$sid}",
+                        'is_own' => false,
+                        'qty' => 0,
+                        'total_cost' => 0.0,
+                    ];
+                }
+                $supplierBuckets[$sKey]['qty'] += $takeQty;
+                $supplierBuckets[$sKey]['total_cost'] += $srcCost;
+
+                $remainingCap -= $takeQty;
+                $allocatedSourcedQty += $takeQty;
+                $allocatedSourcedCost += $srcCost;
+            }
+
+            $slices = [];
+            $ownQty = max(0, $totalQty - $allocatedSourcedQty);
+            if ($ownQty > 0) {
+                if ($delivery->status === 'completed') {
+                    $ownCostTotal = max(0.0, round($totalPlantCost - $allocatedSourcedCost, 2));
+                    $ownUnitCost = round($ownCostTotal / $ownQty, 2);
+                } else {
+                    $ownUnitCost = round((float) $pData['own_fallback_cost'], 2);
+                    $ownCostTotal = round($ownQty * $ownUnitCost, 2);
+                }
+                $slices[] = [
+                    'source_key' => 'own',
+                    'supplier_id' => null,
+                    'source_name' => 'Own Nursery',
+                    'is_own' => true,
+                    'qty' => $ownQty,
+                    'unit_cost' => $ownUnitCost,
+                    'total_cost' => $ownCostTotal,
+                ];
+            }
+
+            foreach ($supplierBuckets as $bucket) {
+                $bQty = (int) $bucket['qty'];
+                $bCost = round((float) $bucket['total_cost'], 2);
+                $slices[] = [
+                    'source_key' => $bucket['source_key'],
+                    'supplier_id' => $bucket['supplier_id'],
+                    'source_name' => $bucket['source_name'],
+                    'is_own' => false,
+                    'qty' => $bQty,
+                    'unit_cost' => $bQty > 0 ? round($bCost / $bQty, 2) : 0.0,
+                    'total_cost' => $bCost,
+                ];
+            }
+
+            $allocatedRev = 0.0;
+            $sliceCount = count($slices);
+            foreach ($slices as $idx => $slice) {
+                $isLast = $idx === ($sliceCount - 1);
+                $rev = $isLast
+                    ? round($totalNetRev - $allocatedRev, 2)
+                    : round($totalNetRev * ($slice['qty'] / $totalQty), 2);
+                $allocatedRev += $rev;
+
+                $cost = round((float) $slice['total_cost'], 2);
+                $subProfit = round($rev - $cost, 2);
+                $avgUnitPrice = $slice['qty'] > 0 ? round($rev / $slice['qty'], 2) : 0.0;
+                $marginPct = $rev > 0 ? round(($subProfit / $rev) * 100, 1) : 0.0;
+
+                $row = [
+                    'plant_id' => $pid,
+                    'plant_name' => $pData['plant_name'],
+                    'source_key' => $slice['source_key'],
+                    'supplier_id' => $slice['supplier_id'],
+                    'source_name' => $slice['source_name'],
+                    'is_own' => $slice['is_own'],
+                    'qty' => $slice['qty'],
+                    'avg_unit_price' => $avgUnitPrice,
+                    'revenue' => $rev,
+                    'unit_cost' => $slice['unit_cost'],
+                    'total_cost' => $cost,
+                    'sub_profit' => $subProfit,
+                    'margin_pct' => $marginPct,
+                ];
+                $rows[] = $row;
+
+                $sKey = $slice['source_key'];
+                if (! isset($sourceMap[$sKey])) {
+                    $sourceMap[$sKey] = [
+                        'source_key' => $sKey,
+                        'supplier_id' => $slice['supplier_id'],
+                        'source_name' => $slice['source_name'],
+                        'is_own' => $slice['is_own'],
+                        'qty' => 0,
+                        'revenue' => 0.0,
+                        'cost' => 0.0,
+                        'sub_profit' => 0.0,
+                    ];
+                }
+                $sourceMap[$sKey]['qty'] += $slice['qty'];
+                $sourceMap[$sKey]['revenue'] += $rev;
+                $sourceMap[$sKey]['cost'] += $cost;
+                $sourceMap[$sKey]['sub_profit'] += $subProfit;
+            }
+        }
+
+        usort($rows, function (array $a, array $b): int {
+            $pCmp = strnatcasecmp($a['plant_name'], $b['plant_name']);
+            if ($pCmp !== 0) {
+                return $pCmp;
+            }
+            $ownCmp = ($b['is_own'] ? 1 : 0) <=> ($a['is_own'] ? 1 : 0);
+            if ($ownCmp !== 0) {
+                return $ownCmp;
+            }
+
+            return strnatcasecmp($a['source_name'], $b['source_name']);
+        });
+
+        $grandRevenue = round((float) array_sum(array_column($rows, 'revenue')), 2);
+        $sourceSubtotals = array_map(function (array $src) use ($grandRevenue): array {
+            $rev = round($src['revenue'], 2);
+            $cost = round($src['cost'], 2);
+            $subProfit = round($rev - $cost, 2);
+
+            return [
+                'source_key' => $src['source_key'],
+                'supplier_id' => $src['supplier_id'],
+                'source_name' => $src['source_name'],
+                'is_own' => $src['is_own'],
+                'qty' => (int) $src['qty'],
+                'revenue' => $rev,
+                'cost' => $cost,
+                'sub_profit' => $subProfit,
+                'margin_pct' => $rev > 0 ? round(($subProfit / $rev) * 100, 1) : 0.0,
+                'revenue_share_pct' => $grandRevenue > 0 ? round(($rev / $grandRevenue) * 100, 1) : 0.0,
+            ];
+        }, array_values($sourceMap));
+
+        usort($sourceSubtotals, function (array $a, array $b): int {
+            $ownCmp = ($b['is_own'] ? 1 : 0) <=> ($a['is_own'] ? 1 : 0);
+            if ($ownCmp !== 0) {
+                return $ownCmp;
+            }
+
+            return $b['revenue'] <=> $a['revenue'];
+        });
+
+        return [
+            'rows' => $rows,
+            'source_subtotals' => $sourceSubtotals,
+        ];
+    }
+
     private function syncSourcing(Delivery $delivery, array $sourcingRows): void
     {
-        $delivery->load('orders.items.plant');
+        $delivery->load(['orders.items.plant', 'deliveryOrderItems']);
 
         $neededByPlant = [];
-        foreach ($delivery->orders as $order) {
-            foreach ($order->items as $item) {
-                $pid = (int) $item->plant_id;
-                $neededByPlant[$pid] = ($neededByPlant[$pid] ?? 0) + (int) $item->quantity;
+        if ($delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty()) {
+            foreach ($delivery->deliveryOrderItems as $di) {
+                $pid = (int) $di->plant_id;
+                $neededByPlant[$pid] = ($neededByPlant[$pid] ?? 0) + (int) $di->quantity;
+            }
+        } else {
+            foreach ($delivery->orders as $order) {
+                foreach ($order->items as $item) {
+                    $pid = (int) $item->plant_id;
+                    $qty = $order->status === 'delivered'
+                        ? (int) $item->quantity
+                        : max(0, (int) $item->quantity - (int) $item->delivered_quantity);
+                    $neededByPlant[$pid] = ($neededByPlant[$pid] ?? 0) + $qty;
+                }
             }
         }
 
         $delivery->sourcingItems()->delete();
 
+        $sourcedByPlant = [];
         foreach ($sourcingRows as $row) {
             $plantId = (int) ($row['plant_id'] ?? 0);
             $supplierId = (int) ($row['supplier_id'] ?? 0);
@@ -430,10 +787,11 @@ class DeliveryService
                 continue;
             }
 
+            $sourcedByPlant[$plantId] = ($sourcedByPlant[$plantId] ?? 0) + $qty;
             $maxNeeded = $neededByPlant[$plantId] ?? 0;
-            if ($maxNeeded <= 0 || $qty > $maxNeeded) {
+            if ($maxNeeded <= 0 || $sourcedByPlant[$plantId] > $maxNeeded) {
                 throw ValidationException::withMessages([
-                    'sourcing' => 'Sourced quantity cannot exceed the total plant quantity needed for this delivery.',
+                    'sourcing' => 'Total sourced quantity across suppliers cannot exceed the plant quantity needed for this delivery.',
                 ]);
             }
 
@@ -460,7 +818,10 @@ class DeliveryService
         foreach ($delivery->orders as $order) {
             foreach ($order->items as $item) {
                 $pid = (int) $item->plant_id;
-                $neededByPlant[$pid] = ($neededByPlant[$pid] ?? 0) + (int) $item->quantity;
+                $qty = $order->status === 'delivered'
+                    ? (int) $item->quantity
+                    : max(0, (int) $item->quantity - (int) $item->delivered_quantity);
+                $neededByPlant[$pid] = ($neededByPlant[$pid] ?? 0) + $qty;
                 if ($item->plant) {
                     $plantsById[$pid] = $item->plant;
                 }
@@ -495,33 +856,34 @@ class DeliveryService
                     $item->update(['cost_price' => $blendedCostByPlant[$pid]]);
                 }
             }
-
-            if ($delivery->status === 'completed' && $order->personnel_id !== null) {
-                $order->refresh()->load('items.plant');
-                $gross = (float) $order->items->sum(
-                    fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-                );
-                $totalCost = (float) $order->items->sum(
-                    fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
-                );
-                $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
-                $order->update([
-                    'commission_amount' => $this->orderService->computeCommissionAmount(
-                        'delivered',
-                        $order->personnel_id,
-                        $netTotal,
-                        $totalCost,
-                        (float) ($order->commission_rate ?? 0.10),
-                        null,
-                    ),
-                ]);
-            }
         }
     }
 
-    private function finalizeDeliveryFifoAndSourcing(Delivery $delivery): void
+    /**
+     * @param  array<int|string, mixed>|null  $deliveredItems
+     * @return array<int, int>
+     */
+    private function normalizeDeliveredItemsMap(?array $deliveredItems): array
     {
-        $delivery->load(['orders.items.plant', 'sourcingItems']);
+        if (! is_array($deliveredItems)) {
+            return [];
+        }
+
+        $map = [];
+        foreach ($deliveredItems as $key => $val) {
+            if (is_array($val) && array_key_exists('order_item_id', $val)) {
+                $map[(int) $val['order_item_id']] = max(0, (int) ($val['quantity'] ?? 0));
+            } else {
+                $map[(int) $key] = max(0, (int) $val);
+            }
+        }
+
+        return $map;
+    }
+
+    private function finalizeAndCompleteDelivery(Delivery $delivery, array $deliveredMap = []): void
+    {
+        $delivery->refresh()->load(['orders.items.plant', 'orders.personnel', 'sourcingItems']);
 
         $sourcedQtyByPlant = [];
         $sourcedCostByPlant = [];
@@ -531,31 +893,74 @@ class DeliveryService
             $sourcedCostByPlant[$pid] = ($sourcedCostByPlant[$pid] ?? 0.0) + (float) $src->line_total;
         }
 
-        $totalNeededByPlant = [];
-        $undeductedNeededByPlant = [];
-        $undeductedItemsByPlant = [];
+        $activeOrders = [];
+        $qtyThisTripByItem = [];
+        $isHistoricalOrder = [];
+        $totalThisTripByPlant = [];
+        $unfulfilledQtyByPlant = [];
+        $unfulfilledItemsByPlant = [];
+        $historicalItemsByPlant = [];
 
         foreach ($delivery->orders as $order) {
+            $wasAlreadyDelivered = $order->status === 'delivered' && (bool) $order->stock_deducted;
+            $orderTripTotalQty = 0;
+
             foreach ($order->items as $item) {
-                $pid = (int) $item->plant_id;
-                $totalNeededByPlant[$pid] = ($totalNeededByPlant[$pid] ?? 0) + (int) $item->quantity;
-                if (! $order->stock_deducted) {
-                    $undeductedNeededByPlant[$pid] = ($undeductedNeededByPlant[$pid] ?? 0) + (int) $item->quantity;
-                    $undeductedItemsByPlant[$pid][] = $item;
+                $orderedQty = (int) $item->quantity;
+                $alreadyDelivered = $wasAlreadyDelivered ? $orderedQty : min($orderedQty, (int) $item->delivered_quantity);
+                $remaining = max(0, $orderedQty - $alreadyDelivered);
+
+                if ($wasAlreadyDelivered && $remaining === 0 && $orderedQty > 0 && ! array_key_exists($item->id, $deliveredMap)) {
+                    $qtyThisTrip = $orderedQty;
+                    $isHistorical = true;
+                } else {
+                    $qtyThisTrip = array_key_exists($item->id, $deliveredMap)
+                        ? max(0, min($remaining, (int) $deliveredMap[$item->id]))
+                        : $remaining;
+                    $isHistorical = false;
+                }
+
+                $qtyThisTripByItem[$item->id] = $qtyThisTrip;
+                $orderTripTotalQty += $qtyThisTrip;
+
+                if ($qtyThisTrip > 0) {
+                    $pid = (int) $item->plant_id;
+                    $totalThisTripByPlant[$pid] = ($totalThisTripByPlant[$pid] ?? 0) + $qtyThisTrip;
+                    if (! $isHistorical) {
+                        $unfulfilledQtyByPlant[$pid] = ($unfulfilledQtyByPlant[$pid] ?? 0) + $qtyThisTrip;
+                        $unfulfilledItemsByPlant[$pid][] = $item;
+                    } else {
+                        $historicalItemsByPlant[$pid][] = $item;
+                    }
                 }
             }
+
+            if ($orderTripTotalQty === 0) {
+                // Entire order left behind — return it to planner without touching stock or status
+                $order->update(['delivery_id' => null]);
+                continue;
+            }
+
+            $activeOrders[] = $order;
+            $isHistoricalOrder[$order->id] = $wasAlreadyDelivered;
         }
 
-        foreach ($totalNeededByPlant as $pid => $totalNeeded) {
+        if ($activeOrders === []) {
+            return;
+        }
+
+        // Consume FIFO & allocate blended external supplier costs strictly for units delivered on this trip
+        $tripItemCostById = [];
+        foreach ($totalThisTripByPlant as $pid => $totalThisTrip) {
             $plant = Plant::find($pid);
             $fallbackCost = (float) ($plant?->cost_price ?? 0.0);
-            $totalUndeducted = $undeductedNeededByPlant[$pid] ?? 0;
+            $totalUnfulfilled = $unfulfilledQtyByPlant[$pid] ?? 0;
 
-            $sourcedQty = min($totalNeeded, (int) ($sourcedQtyByPlant[$pid] ?? 0));
+            $sourcedQty = min($totalThisTrip, (int) ($sourcedQtyByPlant[$pid] ?? 0));
             $sourcedCostTotal = (float) ($sourcedCostByPlant[$pid] ?? 0.0);
 
-            if ($totalUndeducted > 0) {
-                $ownQtyNeeded = max(0, $totalUndeducted - min($totalUndeducted, $sourcedQty));
+            if ($totalUnfulfilled > 0) {
+                $ownQtyNeeded = max(0, $totalUnfulfilled - min($totalUnfulfilled, $sourcedQty));
                 $fifo = ($plant && $ownQtyNeeded > 0)
                     ? $this->stockLots->consumeFifo($plant, $ownQtyNeeded)
                     : ['deducted_qty' => 0, 'total_cost' => 0.0, 'allocations' => []];
@@ -563,15 +968,16 @@ class DeliveryService
                 $unfulfilledOwn = max(0, $ownQtyNeeded - $fifo['deducted_qty']);
                 $ownCostTotal = $fifo['total_cost'] + ($unfulfilledOwn * $fallbackCost);
 
-                $alreadyDeductedOwnQty = max(0, $totalNeeded - $totalUndeducted);
+                $alreadyDeductedOwnQty = max(0, $totalThisTrip - $totalUnfulfilled);
                 $combinedCostTotal = $ownCostTotal + ($alreadyDeductedOwnQty * $fallbackCost) + $sourcedCostTotal;
-                $blendedCost = $totalNeeded > 0 ? round($combinedCostTotal / $totalNeeded, 2) : $fallbackCost;
+                $blendedCost = $totalThisTrip > 0 ? round($combinedCostTotal / $totalThisTrip, 2) : $fallbackCost;
 
-                // Distribute consumed FIFO lot allocations sequentially across undeducted order items
                 $allocQueue = $fifo['allocations'];
                 $allocIdx = 0;
-                foreach ($undeductedItemsByPlant[$pid] ?? [] as $orderItem) {
-                    $needForItem = (int) $orderItem->quantity;
+
+                foreach ($unfulfilledItemsByPlant[$pid] ?? [] as $orderItem) {
+                    $qtyForTrip = (int) ($qtyThisTripByItem[$orderItem->id] ?? 0);
+                    $needForItem = $qtyForTrip;
                     $assignedQty = 0;
 
                     while ($needForItem > 0 && $allocIdx < count($allocQueue)) {
@@ -594,117 +1000,220 @@ class DeliveryService
                         }
                     }
 
+                    $prevDelivered = (int) $orderItem->delivered_quantity;
+                    $prevCostTotal = $prevDelivered * (float) ($orderItem->cost_price ?? $fallbackCost);
+                    $newTotalDelivered = $prevDelivered + $qtyForTrip;
+                    $cumulativeCost = $newTotalDelivered > 0
+                        ? round(($prevCostTotal + ($qtyForTrip * $blendedCost)) / $newTotalDelivered, 2)
+                        : $blendedCost;
+
                     $orderItem->update([
-                        'stock_deducted_qty' => $assignedQty,
-                        'cost_price' => $blendedCost,
+                        'delivered_quantity' => $newTotalDelivered,
+                        'stock_deducted_qty' => (int) ($orderItem->stock_deducted_qty ?? 0) + $assignedQty,
+                        'cost_price' => $cumulativeCost,
                     ]);
+
+                    $tripItemCostById[$orderItem->id] = $blendedCost;
                 }
             } else {
-                $ownQty = max(0, $totalNeeded - $sourcedQty);
-                $blendedCost = $totalNeeded > 0
-                    ? round((($ownQty * $fallbackCost) + $sourcedCostTotal) / $totalNeeded, 2)
+                $ownQty = max(0, $totalThisTrip - $sourcedQty);
+                $blendedCost = $totalThisTrip > 0
+                    ? round((($ownQty * $fallbackCost) + $sourcedCostTotal) / $totalThisTrip, 2)
                     : $fallbackCost;
-
-                foreach ($delivery->orders as $order) {
-                    foreach ($order->items as $orderItem) {
-                        if ((int) $orderItem->plant_id === $pid) {
-                            $orderItem->update(['cost_price' => $blendedCost]);
-                        }
-                    }
-                }
             }
-        }
-    }
 
-    private function deductOwnStockForDelivery(Delivery $delivery): void
-    {
-        $delivery->load(['orders.items.plant', 'sourcingItems']);
-
-        $sourcedQtyByPlant = [];
-        foreach ($delivery->sourcingItems as $src) {
-            $pid = (int) $src->plant_id;
-            $sourcedQtyByPlant[$pid] = ($sourcedQtyByPlant[$pid] ?? 0) + (int) $src->quantity;
-        }
-
-        $undeductedItemsByPlant = [];
-        $undeductedNeededByPlant = [];
-
-        foreach ($delivery->orders as $order) {
-            if ($order->stock_deducted) {
-                continue;
-            }
-            foreach ($order->items as $item) {
-                $pid = (int) $item->plant_id;
-                $undeductedNeededByPlant[$pid] = ($undeductedNeededByPlant[$pid] ?? 0) + (int) $item->quantity;
-                $undeductedItemsByPlant[$pid][] = $item;
+            foreach ($historicalItemsByPlant[$pid] ?? [] as $orderItem) {
+                $orderItem->update([
+                    'delivered_quantity' => (int) $orderItem->quantity,
+                    'cost_price' => $blendedCost,
+                ]);
+                $tripItemCostById[$orderItem->id] = $blendedCost;
             }
         }
 
-        foreach ($undeductedNeededByPlant as $pid => $totalUndeducted) {
-            $plant = Plant::find($pid);
-            $sourcedQty = min($totalUndeducted, (int) ($sourcedQtyByPlant[$pid] ?? 0));
-            $ownQtyNeeded = max(0, $totalUndeducted - $sourcedQty);
-            $available = max(0, (int) ($plant?->stock_quantity ?? 0));
-            $actualDeducted = min($available, $ownQtyNeeded);
+        // Record exact per-trip line items + compute proportional trip delivery cost share for Sales Handler pay
+        $tripDeliveryCost = max(0.0, (float) $delivery->driver_fee + (float) $delivery->other_expenses);
+        $hasSourcing = $delivery->sourcingItems->isNotEmpty();
 
-            if ($plant && $actualDeducted > 0) {
-                $plant->update(['stock_quantity' => max(0, $available - $actualDeducted)]);
-            }
+        $orderMetrics = [];
+        $tripGrossProfit = 0.0;
 
-            $remainingToAssign = $actualDeducted;
-            foreach ($undeductedItemsByPlant[$pid] ?? [] as $item) {
-                $take = min($remainingToAssign, (int) $item->quantity);
-                $item->update(['stock_deducted_qty' => $take]);
-                $remainingToAssign -= $take;
-            }
-        }
-    }
+        foreach ($activeOrders as $order) {
+            $order->refresh()->load('items.plant', 'personnel');
 
-    private function completeOrderForDelivery(Order $order, Delivery $delivery, bool $personnelChanged): void
-    {
-        $order->refresh()->load('items.plant');
-
-        $rawOrderedAt = trim((string) $order->ordered_at);
-        $orderedAt = ($rawOrderedAt === '' || strtoupper($rawOrderedAt) === 'N/A')
-            ? $delivery->delivery_date
-            : $order->ordered_at;
-
-        $effectivePersonnelId = $delivery->personnel_id ?? $order->personnel_id;
-
-        $gross = (float) $order->items->sum(
-            fn (OrderItem $item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity
-        );
-        $totalCost = (float) $order->items->sum(
-            fn (OrderItem $item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity
-        );
-        $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
-        $commissionRate = (float) ($order->commission_rate ?? 0.10);
-
-        $alreadyDelivered = $order->status === 'delivered';
-        $hasExistingCommission = (float) ($order->commission_amount ?? 0) > 0;
-        $hasSourcing = $delivery->sourcingItems()->exists();
-
-        if ($alreadyDelivered && ! $personnelChanged && ! $hasSourcing && $hasExistingCommission) {
-            $commissionAmount = (float) $order->commission_amount;
-        } else {
-            $commissionAmount = $this->orderService->computeCommissionAmount(
-                'delivered',
-                $effectivePersonnelId,
-                $netTotal,
-                $totalCost,
-                $commissionRate,
-                null,
+            $fullGross = (float) $order->items->sum(
+                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
             );
+            $tripGross = 0.0;
+            $tripCost = 0.0;
+
+            foreach ($order->items as $item) {
+                $qTrip = (int) ($qtyThisTripByItem[$item->id] ?? 0);
+                if ($qTrip <= 0) {
+                    continue;
+                }
+                $uPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+                $uCost = (float) ($tripItemCostById[$item->id] ?? $item->cost_price ?? $item->plant?->cost_price ?? 0);
+                $tripGross += $uPrice * $qTrip;
+                $tripCost += $uCost * $qTrip;
+
+                DeliveryOrderItem::create([
+                    'delivery_id' => $delivery->id,
+                    'order_id' => $order->id,
+                    'order_item_id' => $item->id,
+                    'plant_id' => $item->plant_id,
+                    'quantity' => $qTrip,
+                    'unit_price' => $uPrice,
+                    'cost_price' => $uCost,
+                ]);
+            }
+
+            $orderDiscount = (float) ($order->order_discount ?? 0);
+            $tripDiscount = $fullGross > 0 ? $orderDiscount * ($tripGross / $fullGross) : 0.0;
+            $tripNet = max(0.0, $tripGross - $tripDiscount);
+            $tripGp = max(0.0, $tripNet - $tripCost);
+
+            $orderMetrics[$order->id] = [
+                'net_total' => $tripNet,
+                'total_cost' => $tripCost,
+                'gross_profit' => $tripGp,
+            ];
+            $tripGrossProfit += $tripGp;
         }
 
-        $order->update([
-            'delivery_id' => $delivery->id,
-            'personnel_id' => $effectivePersonnelId,
-            'ordered_at' => $orderedAt,
-            'status' => 'delivered',
-            'stock_deducted' => true,
-            'commission_amount' => $commissionAmount,
-        ]);
+        foreach ($activeOrders as $order) {
+            $m = $orderMetrics[$order->id];
+            $rawOrderedAt = trim((string) $order->ordered_at);
+            $orderedAt = ($rawOrderedAt === '' || strtoupper($rawOrderedAt) === 'N/A')
+                ? $delivery->delivery_date
+                : $order->ordered_at;
+
+            $deliveryShare = ($tripGrossProfit > 0.0 && $tripDeliveryCost > 0.0 && $m['gross_profit'] > 0.0)
+                ? $tripDeliveryCost * ($m['gross_profit'] / $tripGrossProfit)
+                : 0.0;
+
+            $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
+                ? 0.0
+                : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
+
+            $wasHistorical = $isHistoricalOrder[$order->id] ?? false;
+            $hasExistingCommission = (float) ($order->commission_amount ?? 0) > 0;
+
+            if ($wasHistorical && ! $hasSourcing && $tripDeliveryCost <= 0.0 && $hasExistingCommission) {
+                $commissionAmount = (float) $order->commission_amount;
+            } else {
+                $tripCommission = $this->orderService->computeCommissionAmount(
+                    'delivered',
+                    $order->personnel_id,
+                    $m['net_total'],
+                    $m['total_cost'],
+                    $commissionRate,
+                    null,
+                    $deliveryShare,
+                );
+                $commissionAmount = $wasHistorical
+                    ? $tripCommission
+                    : round((float) ($order->commission_amount ?? 0) + $tripCommission, 2);
+            }
+
+            $allFulfilled = $order->items->every(
+                fn (OrderItem $i) => (int) $i->delivered_quantity >= (int) $i->quantity
+            );
+
+            $order->update([
+                'delivery_id' => $allFulfilled ? $delivery->id : null,
+                'ordered_at' => $orderedAt,
+                'status' => $allFulfilled ? 'delivered' : 'partially_delivered',
+                'stock_deducted' => true,
+                'commission_amount' => $commissionAmount,
+            ]);
+        }
+    }
+
+    /**
+     * Summarize a completed trip's portion of an order from DeliveryOrderItem records.
+     *
+     * @param  \Illuminate\Support\Collection<int, DeliveryOrderItem>  $tripItems
+     * @return array<string, mixed>
+     */
+    private function summarizeDeliveryOrder(Order $order, $tripItems, Delivery $delivery): array
+    {
+        $fullGross = (float) $order->items->sum(
+            fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+        );
+        $tripGross = 0.0;
+        $tripCost = 0.0;
+        $tripQty = 0;
+
+        $mappedItems = $tripItems->map(function (DeliveryOrderItem $di) use (&$tripGross, &$tripCost, &$tripQty): array {
+            $qty = (int) $di->quantity;
+            $uPrice = (float) $di->unit_price;
+            $uCost = (float) ($di->cost_price ?? $di->plant?->cost_price ?? 0);
+            $tripGross += $uPrice * $qty;
+            $tripCost += $uCost * $qty;
+            $tripQty += $qty;
+
+            return [
+                'id' => $di->order_item_id,
+                'plant_id' => $di->plant_id,
+                'plant_name' => $di->plant?->name ?? 'Unknown Plant',
+                'quantity' => $qty,
+                'ordered_quantity' => (int) ($di->orderItem?->quantity ?? $qty),
+                'delivered_quantity' => (int) ($di->orderItem?->delivered_quantity ?? $qty),
+                'remaining_quantity' => $qty,
+                'stock_quantity' => (int) ($di->plant?->stock_quantity ?? 0),
+                'unit_price' => $uPrice,
+                'cost_price' => $uCost,
+                'own_cost_price' => (float) ($di->plant?->cost_price ?? 0),
+                'item_discount' => round((float) ($di->orderItem?->item_discount ?? 0), 2),
+                'line_total' => round($uPrice * $qty, 2),
+            ];
+        })->values()->all();
+
+        $discount = (float) ($order->order_discount ?? 0);
+        $tripDiscount = $fullGross > 0 ? $discount * ($tripGross / $fullGross) : 0.0;
+        $tripNet = max(0.0, $tripGross - $tripDiscount);
+
+        $fullOrderSummary = $this->summarizeOrder($order, false);
+        $fullQty = (int) $order->items->sum('quantity');
+        $commission = $tripQty >= $fullQty && $order->delivery_id === $delivery->id
+            ? (float) ($order->commission_amount ?? 0)
+            : round((float) ($order->commission_amount ?? 0) * ($fullGross > 0 ? ($tripGross / $fullGross) : 0.0), 2);
+
+        $location = $this->resolveLocation($order->customer?->address);
+
+        return [
+            'id' => $order->id,
+            'customer_id' => $order->customer_id,
+            'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+            'customer_fb_name' => $order->customer?->fb_name,
+            'customer_contact' => $order->customer?->contact_no,
+            'customer_address' => $order->customer?->address,
+            'customer_landmark' => $order->customer?->landmark,
+            'area' => $location['area'],
+            'municipality' => $location['municipality'],
+            'is_na_address' => $location['is_na'],
+            'personnel_id' => $order->personnel_id,
+            'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+            'personnel_role' => $order->personnel?->role,
+            'personnel_default_rate' => $order->personnel ? (float) $order->personnel->default_commission_rate : null,
+            'ordered_at' => $order->ordered_at,
+            'status' => $order->status,
+            'price_type' => $order->price_type,
+            'order_discount' => round($tripDiscount, 2),
+            'commission_rate' => (float) ($order->commission_rate ?? 0.10),
+            'commission_amount' => round($commission, 2),
+            'gross_total' => round($tripGross, 2),
+            'net_total' => round($tripNet, 2),
+            'total_cost' => round($tripCost, 2),
+            'net_profit' => round($tripNet - $tripCost - $commission, 2),
+            'total_qty' => $fullQty,
+            'delivered_qty' => (int) $order->items->sum('delivered_quantity'),
+            'remaining_qty' => max(0, $fullQty - (int) $order->items->sum('delivered_quantity')),
+            'trip_qty' => $tripQty,
+            'items' => $mappedItems,
+            'full_order' => $fullOrderSummary,
+        ];
     }
 
     /**
@@ -712,30 +1221,53 @@ class DeliveryService
      *
      * @return array<string, mixed>
      */
-    private function summarizeOrder(Order $order): array
+    private function summarizeOrder(Order $order, bool $useRemainingForTotals = false): array
     {
-        $gross = (float) $order->items->sum(
+        $fullGross = (float) $order->items->sum(
             fn (OrderItem $item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity
         );
-        $cost = (float) $order->items->sum(
-            fn (OrderItem $item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity
-        );
-        $discount = (float) ($order->order_discount ?? 0);
+        $gross = (float) $order->items->sum(function (OrderItem $item) use ($useRemainingForTotals, $order): float {
+            $qty = $useRemainingForTotals && $order->status !== 'delivered'
+                ? max(0, (int) $item->quantity - (int) $item->delivered_quantity)
+                : (int) $item->quantity;
+
+            return (float) ($item->unit_price ?? $item->plant?->price ?? 0) * $qty;
+        });
+        $cost = (float) $order->items->sum(function (OrderItem $item) use ($useRemainingForTotals, $order): float {
+            $qty = $useRemainingForTotals && $order->status !== 'delivered'
+                ? max(0, (int) $item->quantity - (int) $item->delivered_quantity)
+                : (int) $item->quantity;
+
+            return (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * $qty;
+        });
+        $fullDiscount = (float) ($order->order_discount ?? 0);
+        $discount = $useRemainingForTotals && $order->status !== 'delivered' && $fullGross > 0
+            ? $fullDiscount * ($gross / $fullGross)
+            : $fullDiscount;
         $commission = (float) ($order->commission_amount ?? 0);
         $netTotal = max(0.0, $gross - $discount);
         $location = $this->resolveLocation($order->customer?->address);
+
+        $totalQty = (int) $order->items->sum('quantity');
+        $deliveredQty = $order->status === 'delivered'
+            ? $totalQty
+            : ($order->status === 'partially_delivered' ? (int) $order->items->sum('delivered_quantity') : 0);
 
         return [
             'id' => $order->id,
             'customer_id' => $order->customer_id,
             'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+            'customer_fb_name' => $order->customer?->fb_name,
             'customer_contact' => $order->customer?->contact_no,
             'customer_address' => $order->customer?->address,
+            'customer_landmark' => $order->customer?->landmark,
             'area' => $location['area'],
             'municipality' => $location['municipality'],
             'is_na_address' => $location['is_na'],
             'personnel_id' => $order->personnel_id,
             'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+            'personnel_role' => $order->personnel?->role,
+            'personnel_default_rate' => $order->personnel ? (float) $order->personnel->default_commission_rate : null,
             'ordered_at' => $order->ordered_at,
             'status' => $order->status,
             'price_type' => $order->price_type,
@@ -746,18 +1278,32 @@ class DeliveryService
             'net_total' => round($netTotal, 2),
             'total_cost' => round($cost, 2),
             'net_profit' => round($netTotal - $cost - $commission, 2),
-            'items' => $order->items->map(fn (OrderItem $item): array => [
-                'id' => $item->id,
-                'plant_id' => $item->plant_id,
-                'plant_name' => $item->plant?->name ?? 'Unknown Plant',
-                'quantity' => (int) $item->quantity,
-                'stock_quantity' => (int) ($item->plant?->stock_quantity ?? 0),
-                'unit_price' => (float) ($item->unit_price ?? $item->plant?->price ?? 0),
-                'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
-                'own_cost_price' => (float) ($item->plant?->cost_price ?? 0),
-                'item_discount' => round((float) ($item->item_discount ?? 0), 2),
-                'line_total' => round((float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity, 2),
-            ])->values()->all(),
+            'total_qty' => $totalQty,
+            'delivered_qty' => $deliveredQty,
+            'remaining_qty' => max(0, $totalQty - $deliveredQty),
+            'items' => $order->items->map(function (OrderItem $item) use ($order): array {
+                $qty = (int) $item->quantity;
+                $deliv = $order->status === 'delivered'
+                    ? $qty
+                    : ($order->status === 'partially_delivered' ? min($qty, (int) $item->delivered_quantity) : 0);
+                $rem = max(0, $qty - $deliv);
+                $uPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+
+                return [
+                    'id' => $item->id,
+                    'plant_id' => $item->plant_id,
+                    'plant_name' => $item->plant?->name ?? 'Unknown Plant',
+                    'quantity' => $qty,
+                    'delivered_quantity' => $deliv,
+                    'remaining_quantity' => $rem,
+                    'stock_quantity' => (int) ($item->plant?->stock_quantity ?? 0),
+                    'unit_price' => $uPrice,
+                    'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
+                    'own_cost_price' => (float) ($item->plant?->cost_price ?? 0),
+                    'item_discount' => round((float) ($item->item_discount ?? 0), 2),
+                    'line_total' => round($uPrice * $qty, 2),
+                ];
+            })->values()->all(),
         ];
     }
 }

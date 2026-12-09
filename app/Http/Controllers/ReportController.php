@@ -8,6 +8,7 @@ use App\Models\ExportHistory;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Restock;
+use App\Services\DeliveryService;
 use App\Services\ReportService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -52,7 +53,7 @@ class ReportController extends Controller
     public function generate(Request $request, ReportService $reports): RedirectResponse
     {
         $validated = $request->validate([
-            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report', 'Restock Report', 'Delivery Trips Report'])],
+            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report', 'Restock Report', 'Delivery Trips Report', 'Delivery Revenue Sheet'])],
             'date_from' => ['nullable', 'string', 'max:30'],
             'date_to' => ['nullable', 'string', 'max:30'],
             'status' => ['nullable', 'string', 'max:40'],
@@ -74,6 +75,7 @@ class ReportController extends Controller
             'Sales Trend Report' => $this->buildTrendCsv($reports, $trendPeriod, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status),
             'Restock Report' => $this->buildRestockCsv($validated['date_from'] ?? '', $validated['date_to'] ?? '', $restockMode),
             'Delivery Trips Report' => $this->buildDeliveryTripsCsv($validated['date_from'] ?? '', $validated['date_to'] ?? ''),
+            'Delivery Revenue Sheet' => $this->buildDeliveryRevenueSheetCsv(app(DeliveryService::class), $validated['date_from'] ?? '', $validated['date_to'] ?? ''),
             default => $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status),
         };
 
@@ -299,9 +301,9 @@ class ReportController extends Controller
 
         $handle = fopen('php://temp', 'r+');
         fputcsv($handle, [
-            'Trip ID', 'Delivery Date', 'Area', 'Status', 'Personnel',
+            'Trip ID', 'Delivery Date', 'Area', 'Status', 'Driver',
             'Orders', 'Total Plants', 'Own Stock Plants', 'Supplier Sourced Plants',
-            'Net Revenue (PHP)', 'Net Profit (PHP)', 'Commissions (PHP)', 'Sourcing Spend (PHP)', 'Notes',
+            'Net Revenue (PHP)', 'Driver Fee (PHP)', 'Other Expenses (PHP)', 'Commissions (PHP)', 'Net Profit (PHP)', 'Sourcing Spend (PHP)', 'Notes',
         ]);
 
         foreach ($deliveries as $delivery) {
@@ -326,6 +328,8 @@ class ReportController extends Controller
             $sourcedPlants = min($tripPlants, (int) $delivery->sourcingItems->sum('quantity'));
             $ownPlants = max(0, $tripPlants - $sourcedPlants);
             $sourcingSpend = (float) $delivery->sourcingItems->sum('line_total');
+            $driverFee = round((float) ($delivery->driver_fee ?? 0), 2);
+            $otherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
 
             fputcsv($handle, [
                 $delivery->id,
@@ -338,11 +342,63 @@ class ReportController extends Controller
                 $ownPlants,
                 $sourcedPlants,
                 round($tripRev, 2),
-                round($tripRev - $tripCost - $tripComm, 2),
+                $driverFee,
+                $otherExpenses,
                 round($tripComm, 2),
+                round($tripRev - $tripCost - $driverFee - $otherExpenses - $tripComm, 2),
                 round($sourcingSpend, 2),
                 $delivery->notes ?? '',
             ]);
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return $csv;
+    }
+
+    private function buildDeliveryRevenueSheetCsv(DeliveryService $deliveryService, string $dateFrom, string $dateTo): string
+    {
+        $deliveries = Delivery::query()
+            ->with([
+                'sourcingItems.supplier:id,name',
+                'orders.items.plant:id,name,price,cost_price',
+                'deliveryOrderItems.order.items.plant:id,name,price,cost_price',
+                'deliveryOrderItems.plant:id,name,price,cost_price',
+            ])
+            ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
+            ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
+            ->orderByDesc('delivery_date')
+            ->orderByDesc('id')
+            ->get();
+
+        $handle = fopen('php://temp', 'r+');
+        fputcsv($handle, [
+            'Trip ID', 'Delivery Date', 'Area', 'Status',
+            'Plant', 'Source', 'Qty', 'Avg Unit Price (PHP)',
+            'Revenue (PHP)', 'Unit Cost (PHP)', 'Total Cost (PHP)', 'Sub-Profit (PHP)', 'Margin (%)',
+        ]);
+
+        foreach ($deliveries as $delivery) {
+            $sheet = $deliveryService->buildTripRevenueSheet($delivery);
+            foreach ($sheet['rows'] as $row) {
+                fputcsv($handle, [
+                    $delivery->id,
+                    $delivery->delivery_date,
+                    $delivery->area,
+                    ucfirst((string) $delivery->status),
+                    $row['plant_name'],
+                    $row['source_name'],
+                    $row['qty'],
+                    $row['avg_unit_price'],
+                    $row['revenue'],
+                    $row['unit_cost'],
+                    $row['total_cost'],
+                    $row['sub_profit'],
+                    $row['margin_pct'],
+                ]);
+            }
         }
 
         rewind($handle);

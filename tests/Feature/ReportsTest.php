@@ -284,7 +284,13 @@ class ReportsTest extends TestCase
 
         // 2. Deliveries: 1 completed (Albay, 2 orders, 5 plants with 2 externally sourced), 1 scheduled (Camarines Sur)
         $cust1 = Customer::create(['first_name' => 'Ana', 'last_name' => 'Cruz', 'lead_status' => 'converted']);
-        $d1 = Delivery::create(['delivery_date' => '2026-12-08', 'area' => 'Albay', 'status' => 'completed']);
+        $d1 = Delivery::create([
+            'delivery_date' => '2026-12-08',
+            'area' => 'Albay',
+            'driver_fee' => 100,
+            'other_expenses' => 50,
+            'status' => 'completed',
+        ]);
         $o1 = Order::create([
             'customer_id' => $cust1->id, 'delivery_id' => $d1->id, 'ordered_at' => '2026-12-08',
             'status' => 'delivered', 'price_type' => 'retail', 'commission_amount' => 40,
@@ -328,6 +334,9 @@ class ReportsTest extends TestCase
                 ->where('deliveryAnalytics.summary.avg_orders_per_trip', 1.5)
                 ->where('deliveryAnalytics.summary.own_stock_plants', 8)
                 ->where('deliveryAnalytics.summary.sourced_plants', 2)
+                ->where('deliveryAnalytics.summary.total_driver_fees', 100)
+                ->where('deliveryAnalytics.summary.total_other_expenses', 50)
+                ->where('deliveryAnalytics.summary.total_delivery_costs', 150)
                 ->where('deliveryAnalytics.byArea.0.area', 'Albay')
             );
 
@@ -356,7 +365,8 @@ class ReportsTest extends TestCase
             ->assertSessionHas('success');
         $deliveryExport = ExportHistory::orderByDesc('id')->firstOrFail();
         $deliveryCsv = $this->actingAs($user)->get("/reports/exports/{$deliveryExport->id}/download")->getContent();
-        $this->assertStringContainsString('"Trip ID","Delivery Date",Area,Status', $deliveryCsv);
+        $this->assertStringContainsString('"Trip ID","Delivery Date",Area,Status,Driver', $deliveryCsv);
+        $this->assertStringContainsString('"Driver Fee (PHP)","Other Expenses (PHP)"', $deliveryCsv);
         $this->assertStringContainsString('Albay', $deliveryCsv);
         $this->assertStringContainsString('Camarines Sur', $deliveryCsv);
     }

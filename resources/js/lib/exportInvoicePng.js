@@ -69,7 +69,8 @@ export function exportInvoicePng(order, mode = 'customer') {
         return { item, nameLines, hasDisc, rowH };
     });
 
-    const headerHeight = 82;
+    const isPartial = !isAdmin && order.status === 'partially_delivered';
+    const headerHeight = isPartial ? 104 : 82;
     const metaHeight = isAdmin
         ? Math.max(105, 52 + addrLines.length * 20)
         : Math.max(210, 148 + addrLines.length * 20);
@@ -118,6 +119,18 @@ export function exportInvoicePng(order, mode = 'customer') {
         ctx.fillRect(padX, y + 16, contentWidth - titleW - 18, 2);
         y += 50;
     } else {
+        if (isPartial) {
+            const badgeText = 'PARTIALLY DELIVERED';
+            ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
+            const badgeW = ctx.measureText(badgeText).width + 20;
+            ctx.fillStyle = '#fef3c7';
+            ctx.fillRect(width - padX - badgeW, y, badgeW, 22);
+            ctx.fillStyle = '#b45309';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, width - padX - badgeW / 2, y + 11);
+            y += 28;
+        }
         ctx.textAlign = 'right';
         ctx.textBaseline = 'alphabetic';
         ctx.font = '900 30px Arial, Helvetica, sans-serif';
