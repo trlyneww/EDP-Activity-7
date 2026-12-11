@@ -272,7 +272,7 @@ class BackupService
 
         foreach (['users', 'plants', 'customers', 'orders'] as $requiredTable) {
             if (! in_array($requiredTable, $tables, true)) {
-                throw new RuntimeException('Uploaded file is not a valid RootStock v2 database backup.');
+                throw new RuntimeException("Uploaded file is not a valid Leni's Nursery database (missing required tables).");
             }
         }
 

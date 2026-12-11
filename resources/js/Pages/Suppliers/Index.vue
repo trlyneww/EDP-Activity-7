@@ -134,10 +134,7 @@ const formatCurrency = (value) =>
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Suppliers</h1>
-                    <p class="text-xs text-base-content/70">Partner nurseries, plant pricelists, restock &amp; delivery sourcing spend</p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Suppliers</h1>
 
                 <Button size="sm" @click="openCreate">
                     <Plus class="w-4 h-4" />

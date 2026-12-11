@@ -61,10 +61,7 @@ const savePassword = async () => {
     <AppLayout>
         <template #header>
             <div class="flex items-center justify-between w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Profile</h1>
-                    <p class="text-xs text-base-content/70">Manage your contact details and password</p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Profile</h1>
                 <Badge variant="success">{{ user.username }} · {{ user.status }}</Badge>
             </div>
         </template>

@@ -299,26 +299,15 @@ const visibleExports = computed(() =>
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">
-                        {{
-                            currentTab === 'restocks'
-                                ? 'Restocks & Suppliers Reports'
-                                : currentTab === 'deliveries'
-                                  ? 'Delivery Trips Reports'
-                                  : 'Sales & Profit Reports'
-                        }}
-                    </h1>
-                    <p class="text-xs text-base-content/70">
-                        {{
-                            currentTab === 'restocks'
-                                ? 'Restock spend trends, supplier comparisons & top restocked plants'
-                                : currentTab === 'deliveries'
-                                  ? 'Delivery trip performance, Bicol area coverage & supplier sourcing share'
-                                  : 'Sales performance, margins, customer funnel, and recent exports'
-                        }}
-                    </p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">
+                    {{
+                        currentTab === 'restocks'
+                            ? 'Restocks & Suppliers Reports'
+                            : currentTab === 'deliveries'
+                              ? 'Delivery Trips Reports'
+                              : 'Sales & Profit Reports'
+                    }}
+                </h1>
 
                 <div v-if="currentTab === 'sales'" class="flex flex-wrap items-center gap-2">
                     <Button

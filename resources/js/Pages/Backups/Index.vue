@@ -166,10 +166,7 @@ const sortedSnapshots = computed(() => {
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Backups</h1>
-                    <p class="text-xs text-base-content/70">Dual-location verified snapshots for all sales &amp; inventory data</p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Backups</h1>
 
                 <Button size="sm" :disabled="creating" @click="createBackup">
                     <DatabaseBackup class="w-4 h-4" />

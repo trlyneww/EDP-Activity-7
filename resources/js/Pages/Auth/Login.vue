@@ -21,14 +21,14 @@ const submit = () => {
     <Head title="Sign In" />
 
     <AuthLayout>
-        <div class="text-center mb-6">
-            <h2 class="font-display text-2xl uppercase text-primary">Hello there!</h2>
-            <p class="mt-1.5 text-xs text-base-content/70">
-                Sign in with your RootStock username or email address.
+        <div class="text-center mb-3 sm:mb-5">
+            <h2 class="font-display text-xl sm:text-2xl uppercase text-primary">Hello there!</h2>
+            <p class="mt-1 text-xs text-base-content/70">
+                Sign in with your Leni's Nursery username or email address.
             </p>
         </div>
 
-        <form class="space-y-4" @submit.prevent="submit">
+        <form class="space-y-3 sm:space-y-4" @submit.prevent="submit">
             <fieldset class="fieldset">
                 <legend class="fieldset-legend text-xs font-semibold text-base-content">
                     Username or Email
@@ -37,7 +37,6 @@ const submit = () => {
                     id="login"
                     v-model="form.login"
                     type="text"
-                    placeholder="admin or justin123@gmail.com"
                     autocomplete="username"
                     required
                 />
@@ -54,7 +53,6 @@ const submit = () => {
                     id="password"
                     v-model="form.password"
                     type="password"
-                    placeholder="••••••••"
                     autocomplete="current-password"
                     required
                 />
@@ -72,7 +70,7 @@ const submit = () => {
                 <span>Keep me signed in</span>
             </label>
 
-            <Button type="submit" class="w-full mt-2" :disabled="form.processing">
+            <Button type="submit" class="w-full mt-1 sm:mt-2" :disabled="form.processing">
                 {{ form.processing ? 'Signing in...' : 'Log In' }}
             </Button>
         </form>

@@ -32,8 +32,8 @@ const toggleTheme = () => {
 </script>
 
 <template>
-    <div class="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-primary text-primary-content relative">
-        <div class="absolute top-4 right-4 z-20">
+    <div class="min-h-dvh flex flex-col lg:grid lg:grid-cols-12 bg-base-200 text-base-content relative">
+        <div class="absolute top-3 right-3 sm:top-4 sm:right-4 z-20">
             <label class="swap swap-rotate btn btn-ghost btn-circle btn-sm text-primary-content lg:text-base-content">
                 <input
                     type="checkbox"
@@ -47,24 +47,21 @@ const toggleTheme = () => {
             </label>
         </div>
 
-        <section class="lg:col-span-6 flex flex-col items-center justify-center px-8 py-12 text-center bg-primary text-primary-content">
+        <section class="lg:col-span-6 flex flex-col items-center justify-center px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-12 text-center bg-primary text-primary-content shrink-0">
             <img
                 src="/images/logo.png"
-                alt="RootStock logo"
-                class="w-40 h-40 sm:w-56 sm:h-56 lg:w-72 lg:h-72 object-contain drop-shadow-md"
+                alt="Leni's Nursery logo"
+                class="w-16 h-16 sm:w-20 sm:h-20 lg:w-64 lg:h-64 object-contain drop-shadow-md"
             />
-            <h1 class="mt-6 font-display text-3xl sm:text-5xl tracking-wide text-primary-content">
-                ROOTSTOCK
+            <h1 class="mt-2 lg:mt-6 font-display text-lg sm:text-2xl lg:text-5xl tracking-wide text-primary-content leading-tight">
+                LENI'S NURSERY
             </h1>
-            <p class="mt-3 text-base sm:text-xl font-bold text-primary-content/90">
+            <p class="mt-0.5 lg:mt-3 text-xs sm:text-sm lg:text-xl font-bold text-primary-content/90">
                 Plant Inventory Management System
-            </p>
-            <p class="mt-2 text-xs uppercase tracking-widest text-primary-content/70">
-                Nursery Sales, Orders &amp; Inventory · v2
             </p>
         </section>
 
-        <section class="lg:col-span-6 flex items-center justify-center px-6 py-10 bg-base-200 text-base-content">
+        <section class="lg:col-span-6 flex-1 flex items-start sm:items-center justify-center px-4 py-4 sm:px-6 sm:py-8 lg:py-10 bg-base-200 text-base-content">
             <div class="w-full max-w-md space-y-4">
                 <div v-if="flash.success" role="alert" class="alert alert-success text-xs">
                     <span>{{ flash.success }}</span>
@@ -74,7 +71,7 @@ const toggleTheme = () => {
                 </div>
 
                 <div class="card card-border bg-base-100 border-primary/25 shadow-lg">
-                    <div class="card-body p-7 sm:p-8">
+                    <div class="card-body p-5 sm:p-7 lg:p-8">
                         <slot />
                     </div>
                 </div>

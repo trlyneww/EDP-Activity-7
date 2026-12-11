@@ -170,10 +170,7 @@ const formatCurrency = (value) =>
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Customers</h1>
-                    <p class="text-xs text-base-content/70">{{ leadCounts.all }} total customer profiles</p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Customers</h1>
 
                 <div class="flex flex-wrap items-center gap-2">
                     <Link href="/orders/quick-entry" class="btn btn-xs sm:btn-sm btn-outline btn-primary gap-1.5">

@@ -65,12 +65,7 @@ const selectStatus = (status) => {
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Dashboard</h1>
-                    <p class="text-xs text-base-content/70">
-                        {{ analytics.is_realized_view ? 'Realized sales from delivered orders only' : 'Inspecting pending pipeline status (not yet realized sales)' }}
-                    </p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Dashboard</h1>
 
                 <div class="join flex-wrap max-w-full">
                     <button

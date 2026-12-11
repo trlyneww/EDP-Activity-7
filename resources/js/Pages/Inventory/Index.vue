@@ -302,18 +302,9 @@ const formatCurrency = (value) =>
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">
-                        {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
-                    </h1>
-                    <p class="text-xs text-base-content/70">
-                        {{
-                            currentTab === 'restocks'
-                                ? 'Batch restock plants with supplier pricing, past dates & restock ledger'
-                                : 'Multi-tier pricing, cost tracking & active FIFO stock batches'
-                        }}
-                    </p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">
+                    {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
+                </h1>
 
                 <div class="flex flex-wrap items-center gap-2">
                     <Button size="sm" variant="outline" @click="showClassModal = true">

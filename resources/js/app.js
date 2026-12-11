@@ -2,7 +2,7 @@ import { createApp, h } from 'vue';
 import { createInertiaApp } from '@inertiajs/vue3';
 import { ZiggyVue } from '../../vendor/tightenco/ziggy';
 
-const appName = import.meta.env.VITE_APP_NAME || 'RootStock';
+const appName = import.meta.env.VITE_APP_NAME || "Leni's Nursery";
 
 createInertiaApp({
     title: (title) => (title ? `${title} - ${appName}` : appName),

@@ -266,10 +266,7 @@ const formatRatePct = (rate) => `${Number(((Number(rate || 0)) * 100).toFixed(1)
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">Personnel</h1>
-                    <p class="text-xs text-base-content/70">Nursery sales staff, assigned orders, and earned commissions</p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">Personnel</h1>
 
                 <Button size="sm" @click="openCreate">
                     <Plus class="w-4 h-4" />

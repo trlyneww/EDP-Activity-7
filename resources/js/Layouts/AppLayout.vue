@@ -246,7 +246,7 @@ const { confirmAction } = useConfirm();
 const logout = async () => {
     const ok = await confirmAction({
         title: 'Sign Out?',
-        message: 'Are you sure you want to sign out of RootStock?',
+        message: "Are you sure you want to sign out of Leni's Nursery?",
         confirmText: 'Proceed',
         cancelText: 'No',
         variant: 'warning',
@@ -271,14 +271,14 @@ const logout = async () => {
 
                 <div class="flex-1 min-w-0">
                     <slot name="header">
-                        <h1 class="font-display text-lg uppercase text-primary">RootStock</h1>
+                        <h1 class="font-display text-lg uppercase text-primary">Leni's Nursery</h1>
                     </slot>
                 </div>
 
                 <div class="flex-none flex items-center gap-2 ml-1 sm:ml-2">
                     <label
                         class="swap swap-rotate btn btn-ghost btn-circle btn-sm"
-                        :title="isDark ? 'Switch to RootStock Cream' : 'Switch to RootStock Dark'"
+                        :title="isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
                     >
                         <input
                             type="checkbox"
@@ -338,8 +338,8 @@ const logout = async () => {
                 <div class="px-5 py-5 border-b border-primary-content/15 flex items-center gap-3">
                     <img
                         src="/images/logo.png"
-                        alt="RootStock"
-                        class="h-11 w-11 rounded-xl object-cover bg-primary-content/10 border border-primary-content/25 p-0.5"
+                        alt="Leni's Nursery"
+                        class="h-11 w-11 rounded-full object-contain shrink-0"
                     />
                     <div class="min-w-0">
                         <div class="font-display text-base tracking-wide text-primary-content leading-tight">

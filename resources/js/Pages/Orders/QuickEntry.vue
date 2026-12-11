@@ -515,16 +515,11 @@ onMounted(() => {
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-2 sm:gap-4 w-full">
-                <div class="min-w-0">
-                    <h1 class="font-display text-base sm:text-lg uppercase text-primary flex items-center gap-2 truncate">
-                        <Zap class="w-4 h-4 shrink-0" />
-                        <span>Quick Entry</span>
-                        <span class="hidden sm:inline">(Messenger Batch)</span>
-                    </h1>
-                    <p class="text-xs text-base-content/70 hidden sm:block">
-                        Paste Messenger chats, auto-match or add customers, and queue orders continuously with Save &amp; Next
-                    </p>
-                </div>
+                <h1 class="font-display text-base sm:text-lg uppercase text-primary flex items-center gap-2 truncate min-w-0">
+                    <Zap class="w-4 h-4 shrink-0" />
+                    <span>Quick Entry</span>
+                    <span class="hidden sm:inline">(Messenger Batch)</span>
+                </h1>
 
                 <div class="flex items-center gap-1.5 sm:gap-2">
                     <Link href="/orders" class="btn btn-xs sm:btn-sm btn-outline btn-primary">All Orders</Link>

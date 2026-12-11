@@ -203,18 +203,9 @@ const formatCurrency = (value) =>
     <AppLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <div>
-                    <h1 class="font-display text-lg uppercase text-primary">
-                        {{ currentTab === 'deliveries' ? 'Delivery Schedules' : 'Orders' }}
-                    </h1>
-                    <p class="text-xs text-base-content/70">
-                        {{
-                            currentTab === 'deliveries'
-                                ? 'Group area orders into truck trips & manage pre-delivery supplier sourcing'
-                                : `${orders.total} sales orders with live margin & commission tracking`
-                        }}
-                    </p>
-                </div>
+                <h1 class="font-display text-lg uppercase text-primary">
+                    {{ currentTab === 'deliveries' ? 'Delivery Schedules' : 'Orders' }}
+                </h1>
 
                 <div class="flex flex-wrap items-center gap-2">
                     <Link href="/orders/quick-entry" class="btn btn-xs sm:btn-sm btn-outline btn-primary gap-1.5">
