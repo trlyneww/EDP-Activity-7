@@ -8,11 +8,13 @@ import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     PERSONNEL_STATUS_LABELS,
     PERSONNEL_STATUS_BUBBLE_CLASS,
+    PERSONNEL_STATUS_DOT_CLASS,
     PERSONNEL_ROLE_LABELS,
     PERSONNEL_ROLE_BADGE_VARIANT,
 } from '@/lib/statusStyles';
@@ -472,23 +474,15 @@ const personnelStats = computed(() => [
                     </div>
 
                     <div class="flex items-center justify-between gap-2 pt-2 border-t border-base-200">
-                        <select
-                            :value="p.status"
-                            :class="[
-                                'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
-                                PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
-                            ]"
-                            @change="changePersonnelStatus(p, $event.target.value, $event)"
-                        >
-                            <option
-                                v-for="(label, key) in PERSONNEL_STATUS_LABELS"
-                                :key="key"
-                                :value="key"
-                                class="bg-base-100 text-base-content font-medium"
-                            >
-                                {{ label }}
-                            </option>
-                        </select>
+                        <StatusSelect
+                            :model-value="p.status"
+                            :options="PERSONNEL_STATUS_LABELS"
+                            :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                            :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                            min-width-class="min-w-28"
+                            :aria-label="`Change status for ${p.full_name}`"
+                            @select="changePersonnelStatus(p, $event)"
+                        />
 
                         <div class="flex items-center gap-1">
                             <Button size="xs" variant="ghost" title="Edit" @click="openEdit(p)">
@@ -543,23 +537,15 @@ const personnelStats = computed(() => [
                                 <div v-if="p.email" class="text-base-content/55">{{ p.email }}</div>
                             </td>
                             <td class="whitespace-nowrap">
-                                <select
-                                    :value="p.status"
-                                    :class="[
-                                        'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
-                                        PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
-                                    ]"
-                                    @change="changePersonnelStatus(p, $event.target.value, $event)"
-                                >
-                                    <option
-                                        v-for="(label, key) in PERSONNEL_STATUS_LABELS"
-                                        :key="key"
-                                        :value="key"
-                                        class="bg-base-100 text-base-content font-medium"
-                                    >
-                                        {{ label }}
-                                    </option>
-                                </select>
+                                <StatusSelect
+                                    :model-value="p.status"
+                                    :options="PERSONNEL_STATUS_LABELS"
+                                    :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                                    min-width-class="min-w-28"
+                                    :aria-label="`Change status for ${p.full_name}`"
+                                    @select="changePersonnelStatus(p, $event)"
+                                />
                             </td>
                             <td class="text-right text-xs">
                                 <div>{{ p.orders_count }} order(s)</div>
@@ -636,10 +622,15 @@ const personnelStats = computed(() => [
                     </fieldset>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Status</legend>
-                        <select v-model="form.status" class="select w-full bg-base-100 border-primary/30">
-                            <option value="active">Active</option>
-                            <option value="inactive">Inactive</option>
-                        </select>
+                        <StatusSelect
+                            v-model="form.status"
+                            :options="PERSONNEL_STATUS_LABELS"
+                            :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                            :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                            variant="field"
+                            size="md"
+                            aria-label="Personnel status"
+                        />
                     </fieldset>
                     <div class="modal-action">
                         <Button variant="outline" @click="showModal = false">Cancel</Button>

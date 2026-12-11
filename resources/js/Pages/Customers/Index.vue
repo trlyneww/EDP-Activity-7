@@ -7,10 +7,12 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     LEAD_STATUS_LABELS,
     LEAD_STATUS_BUBBLE_CLASS,
+    LEAD_STATUS_DOT_CLASS,
     ORDER_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
 } from '@/lib/statusStyles';
@@ -263,23 +265,15 @@ const formatCurrency = (value) =>
                     </div>
 
                     <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
-                        <select
-                            :value="c.lead_status"
-                            :class="[
-                                'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-28 shadow-2xs',
-                                LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
-                            ]"
-                            @change="changeLeadStatus(c, $event.target.value, $event)"
-                        >
-                            <option
-                                v-for="(label, key) in leadLabels"
-                                :key="key"
-                                :value="key"
-                                class="bg-base-100 text-base-content font-medium"
-                            >
-                                {{ label }}
-                            </option>
-                        </select>
+                        <StatusSelect
+                            :model-value="c.lead_status"
+                            :options="leadLabels"
+                            :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
+                            :dot-classes="LEAD_STATUS_DOT_CLASS"
+                            min-width-class="min-w-28"
+                            :aria-label="`Change lead status for ${c.full_name}`"
+                            @select="changeLeadStatus(c, $event)"
+                        />
 
                         <div class="flex items-center gap-0.5 shrink-0">
                             <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Order History" @click="openHistory(c.id)">
@@ -321,23 +315,15 @@ const formatCurrency = (value) =>
                                 <div v-if="c.landmark" class="text-[11px] text-base-content/60 truncate">Landmark: {{ c.landmark }}</div>
                             </td>
                             <td class="whitespace-nowrap">
-                                <select
-                                    :value="c.lead_status"
-                                    :class="[
-                                        'select select-xs rounded-full font-semibold border px-3 w-auto min-w-32 shadow-2xs',
-                                        LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
-                                    ]"
-                                    @change="changeLeadStatus(c, $event.target.value, $event)"
-                                >
-                                    <option
-                                        v-for="(label, key) in leadLabels"
-                                        :key="key"
-                                        :value="key"
-                                        class="bg-base-100 text-base-content font-medium"
-                                    >
-                                        {{ label }}
-                                    </option>
-                                </select>
+                                <StatusSelect
+                                    :model-value="c.lead_status"
+                                    :options="leadLabels"
+                                    :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="LEAD_STATUS_DOT_CLASS"
+                                    min-width-class="min-w-32"
+                                    :aria-label="`Change lead status for ${c.full_name}`"
+                                    @select="changeLeadStatus(c, $event)"
+                                />
                             </td>
                             <td class="text-right whitespace-nowrap">
                                 <div class="font-semibold text-base-content">{{ formatCurrency(c.total_spent) }}</div>
@@ -411,9 +397,15 @@ const formatCurrency = (value) =>
                     </fieldset>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Lead Status</legend>
-                        <select v-model="form.lead_status" class="select w-full bg-base-100 border-primary/30">
-                            <option v-for="(label, key) in leadLabels" :key="key" :value="key">{{ label }}</option>
-                        </select>
+                        <StatusSelect
+                            v-model="form.lead_status"
+                            :options="leadLabels"
+                            :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
+                            :dot-classes="LEAD_STATUS_DOT_CLASS"
+                            variant="field"
+                            size="md"
+                            aria-label="Customer lead status"
+                        />
                     </fieldset>
                     <div class="modal-action">
                         <Button variant="outline" @click="showModal = false">Cancel</Button>

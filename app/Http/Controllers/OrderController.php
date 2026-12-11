@@ -42,8 +42,8 @@ class OrderController extends Controller
             ->with([
                 'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'personnel:id,first_name,last_name',
-                'delivery:id,delivery_date,area,status',
-                'items.plant:id,name,price,pickup_price,discounted_price,cost_price',
+                'delivery:id,delivery_date,area,status,personnel_id,driver_fee,other_expenses,notes',
+                'items.plant:id,name,price,pickup_price,discounted_price,cost_price,stock_quantity',
                 'items.lotAllocations.supplier:id,name',
             ])
             ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('orders.status', $status))
@@ -100,7 +100,7 @@ class OrderController extends Controller
             default => $query->orderBy('orders.id', $dir),
         };
 
-        $orders = $query->paginate(25)->withQueryString()->through(function (Order $order): array {
+        $orders = $query->paginate(25)->withQueryString()->through(function (Order $order) use ($deliveryService): array {
             $gross = $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
             $cost = $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
             $discount = (float) ($order->order_discount ?? 0);
@@ -135,8 +135,14 @@ class OrderController extends Controller
                     'delivery_date' => $order->delivery->delivery_date,
                     'area' => $order->delivery->area,
                     'status' => $order->delivery->status,
+                    'personnel_id' => $order->delivery->personnel_id,
+                    'driver_fee' => round((float) ($order->delivery->driver_fee ?? 0), 2),
+                    'other_expenses' => round((float) ($order->delivery->other_expenses ?? 0), 2),
+                    'notes' => $order->delivery->notes,
                 ] : null,
+                'resolved_area' => $deliveryService->resolveLocation($order->customer?->address)['area'],
                 'ordered_at' => $order->ordered_at,
+                'delivered_at' => $order->delivered_at,
                 'status' => $order->status,
                 'price_type' => $order->price_type,
                 'order_discount' => round($discount, 2),
@@ -169,6 +175,7 @@ class OrderController extends Controller
                         'item_discount' => round($itemDisc, 2),
                         'base_unit_price' => round($finalUnit + $itemDisc, 2),
                         'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
+                        'stock_quantity' => (int) ($item->plant?->stock_quantity ?? 0),
                         'line_total' => round($finalUnit * $qty, 2),
                         'lot_allocations' => $item->lotAllocations->map(fn ($alloc) => [
                             'id' => $alloc->id,
@@ -258,13 +265,36 @@ class OrderController extends Controller
         return back()->with('success', "Order #{$order->id} updated.");
     }
 
-    public function updateStatus(Request $request, Order $order, OrderService $orderService): RedirectResponse
-    {
+    public function updateStatus(
+        Request $request,
+        Order $order,
+        OrderService $orderService,
+        DeliveryService $deliveryService,
+    ): RedirectResponse {
         $validated = $request->validate([
             'status' => ['required', Rule::in(self::STATUSES)],
+            'record_delivery' => ['nullable', 'boolean'],
+            'delivery_date' => ['nullable', 'date'],
+            'area' => ['nullable', 'string', 'max:120'],
+            'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'driver_fee' => ['nullable', 'numeric', 'min:0'],
+            'other_expenses' => ['nullable', 'numeric', 'min:0'],
+            'notes' => ['nullable', 'string', 'max:500'],
+            'sourcing' => ['nullable', 'array'],
+            'sourcing.*.plant_id' => ['required', 'integer', 'exists:plants,id'],
+            'sourcing.*.supplier_id' => ['required', 'integer', 'exists:suppliers,id'],
+            'sourcing.*.quantity' => ['required', 'integer', 'min:1'],
+            'sourcing.*.unit_cost' => ['required', 'numeric', 'min:0'],
+            'sourcing.*.notes' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $orderService->updateStatus($order, $validated['status']);
+        if ($validated['status'] === 'delivered' && ! empty($validated['record_delivery'])) {
+            $trip = $deliveryService->completeSingleOrderDelivery($order, $validated);
+
+            return back()->with('success', "Order #{$order->id} marked Delivered (Trip #{$trip->id} · {$trip->delivery_date}).");
+        }
+
+        $orderService->updateStatus($order, $validated['status'], $validated['delivery_date'] ?? null);
 
         return back()->with('success', "Order #{$order->id} status updated.");
     }

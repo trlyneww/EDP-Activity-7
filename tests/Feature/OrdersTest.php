@@ -6,9 +6,11 @@ use App\Models\Classification;
 use App\Models\Customer;
 use App\Models\Delivery;
 use App\Models\DeliveryOrderItem;
+use App\Models\Expense;
 use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
+use App\Models\Supplier;
 use App\Models\TelegramRoute;
 use App\Models\TelegramSetting;
 use App\Models\User;
@@ -791,5 +793,194 @@ class OrdersTest extends TestCase
         $this->assertSame(10, $plant->fresh()->stock_quantity);
         $this->assertCount(0, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
         $this->assertSame('cancelled', $trip->fresh()->status);
+    }
+
+    public function test_single_order_delivery_records_date_trip_expenses_sourcing_and_handles_scheduled_trips_and_pickup(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Pomelo',
+            'price' => 300,
+            'cost_price' => 100,
+            'stock_quantity' => 5,
+        ]);
+        $supplier = Supplier::create(['name' => 'Bicol Nursery Supply', 'status' => 'active']);
+        $c1 = Customer::create([
+            'first_name' => 'Carla',
+            'last_name' => 'Vera',
+            'address' => 'Sorsogon, Gubat',
+            'lead_status' => 'converted',
+        ]);
+        $c2 = Customer::create([
+            'first_name' => 'Dante',
+            'last_name' => 'Solis',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $c3 = Customer::create([
+            'first_name' => 'Faye',
+            'last_name' => 'Ramos',
+            'address' => 'Albay, Daraga',
+            'lead_status' => 'converted',
+        ]);
+        $handler = Personnel::create([
+            'first_name' => 'Mina',
+            'last_name' => 'Cruz',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Toby',
+            'last_name' => 'Lim',
+            'role' => 'driver',
+            'default_trip_fee' => 800,
+            'status' => 'active',
+        ]);
+
+        // 1. Standalone Waiting Delivery order (need 4: 2 own stock + 2 sourced @ 130) -> Delivery Trip mode
+        $order1 = Order::create([
+            'customer_id' => $c1->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $order1->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 300, 'cost_price' => 100]);
+
+        $this->actingAs($user)
+            ->patch("/orders/{$order1->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'delivery_date' => '2026-12-12',
+                'area' => 'Gubat, Sorsogon',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 400,
+                'other_expenses' => 100,
+                'notes' => 'Delivered at market',
+                'sourcing' => [
+                    ['plant_id' => $plant->id, 'supplier_id' => $supplier->id, 'quantity' => 2, 'unit_cost' => 130],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $order1->refresh();
+        $trip1 = Delivery::findOrFail($order1->delivery_id);
+        $this->assertSame('delivered', $order1->status);
+        $this->assertSame('2026-12-12', $order1->delivered_at);
+        $this->assertSame('completed', $trip1->status);
+        $this->assertSame('2026-12-12', $trip1->delivery_date);
+        $this->assertSame('Gubat, Sorsogon', $trip1->area);
+        $this->assertEquals(400.0, (float) $trip1->driver_fee);
+        $this->assertEquals(100.0, (float) $trip1->other_expenses);
+        // Only 2 own-stock plants deducted (5 -> 3); sourced 2 @ 130
+        $this->assertSame(3, $plant->fresh()->stock_quantity);
+        // Cost: 2*100 + 2*130 = 460. Net: 1200. Trip cost: 500 -> profit before comm = 1200 - 460 - 500 = 240 -> comm = 24.0
+        $this->assertEquals(24.0, (float) $order1->commission_amount);
+        $this->assertSame(1, Expense::where('delivery_id', $trip1->id)->count());
+
+        // Appears in Delivery Schedules & Personnel driver stats
+        $this->actingAs($user)
+            ->get('/orders?tab=deliveries')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('deliveries', 1)
+                ->where('deliveries.0.id', $trip1->id)
+                ->where('deliveries.0.area', 'Gubat, Sorsogon')
+                ->where('deliveries.0.driver_fee', 400)
+                ->where('deliveries.0.other_expenses', 100)
+            );
+
+        // 2. Order on a multi-order scheduled trip -> completing single order detaches only itself while keeping remaining order scheduled
+        $order2 = Order::create([
+            'customer_id' => $c2->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order2->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 300, 'cost_price' => 100]);
+
+        $order3 = Order::create([
+            'customer_id' => $c3->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order3->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 300, 'cost_price' => 100]);
+
+        $this->actingAs($user)->post('/deliveries', [
+            'delivery_date' => '2026-12-14',
+            'area' => 'Albay',
+            'status' => 'scheduled',
+            'order_ids' => [$order2->id, $order3->id],
+        ]);
+        $scheduledTrip = Delivery::where('status', 'scheduled')->firstOrFail();
+
+        $this->actingAs($user)
+            ->patch("/orders/{$order2->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'delivery_date' => '2026-12-13',
+                'area' => 'Albay',
+                'driver_fee' => 150,
+            ])
+            ->assertSessionHas('success');
+
+        $order2->refresh();
+        $order3->refresh();
+        $this->assertSame('delivered', $order2->status);
+        $this->assertSame('2026-12-13', $order2->delivered_at);
+        $this->assertNotSame($scheduledTrip->id, $order2->delivery_id);
+        $this->assertSame('scheduled', $scheduledTrip->fresh()->status);
+        $this->assertSame($scheduledTrip->id, $order3->delivery_id);
+
+        // Now order3 is sole order on $scheduledTrip -> completing order3 completes $scheduledTrip directly
+        $this->actingAs($user)
+            ->patch("/orders/{$order3->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'delivery_date' => '2026-12-14',
+                'area' => 'Albay',
+                'driver_fee' => 200,
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame($scheduledTrip->id, $order3->fresh()->delivery_id);
+        $this->assertSame('completed', $scheduledTrip->fresh()->status);
+
+        // 3. Nursery Pick-up mode (record_delivery: false) records delivered_at without creating a Delivery trip
+        $pickupOrder = Order::create([
+            'customer_id' => $c2->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'will_pickup',
+            'price_type' => 'pickup',
+        ]);
+        $pickupOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 250, 'cost_price' => 100]);
+
+        $tripCountBeforePickup = Delivery::count();
+
+        $this->actingAs($user)
+            ->patch("/orders/{$pickupOrder->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => false,
+                'delivery_date' => '2026-12-15',
+            ])
+            ->assertSessionHas('success');
+
+        $pickupOrder->refresh();
+        $this->assertSame('delivered', $pickupOrder->status);
+        $this->assertSame('2026-12-15', $pickupOrder->delivered_at);
+        $this->assertNull($pickupOrder->delivery_id);
+        $this->assertSame($tripCountBeforePickup, Delivery::count());
+        $this->assertSame(0, $plant->fresh()->stock_quantity);
     }
 }

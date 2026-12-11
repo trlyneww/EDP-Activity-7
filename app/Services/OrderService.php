@@ -94,10 +94,16 @@ class OrderService
                 $data['commission_amount'] ?? null
             );
 
+            $orderedAt = $data['ordered_at'] ?: now()->toDateString();
+            $deliveredAt = $status === 'delivered'
+                ? ($data['delivered_at'] ?? (trim((string) $orderedAt) !== '' && strtoupper((string) $orderedAt) !== 'N/A' ? $orderedAt : now()->toDateString()))
+                : null;
+
             $order = Order::create([
                 'customer_id' => (int) $data['customer_id'],
                 'personnel_id' => $personnelId,
-                'ordered_at' => $data['ordered_at'] ?: now()->toDateString(),
+                'ordered_at' => $orderedAt,
+                'delivered_at' => $deliveredAt,
                 'status' => $status,
                 'stock_deducted' => $shouldDeductStock,
                 'order_discount' => $discount,
@@ -300,10 +306,11 @@ class OrderService
             );
 
             $affectedDeliveryIds = [];
+            $orderedAtValue = $data['ordered_at'] ?? $order->ordered_at;
             $orderUpdates = [
                 'customer_id' => (int) ($data['customer_id'] ?? $order->customer_id),
                 'personnel_id' => $personnelId,
-                'ordered_at' => $data['ordered_at'] ?? $order->ordered_at,
+                'ordered_at' => $orderedAtValue,
                 'status' => $status,
                 'stock_deducted' => $stockDeducted,
                 'order_discount' => $discount,
@@ -311,6 +318,14 @@ class OrderService
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
             ];
+            if ($status === 'delivered') {
+                $fallbackOrdered = trim((string) $orderedAtValue) !== '' && strtoupper((string) $orderedAtValue) !== 'N/A'
+                    ? $orderedAtValue
+                    : now()->toDateString();
+                $orderUpdates['delivered_at'] = $data['delivered_at'] ?? ($order->delivered_at ?: $fallbackOrdered);
+            } elseif (! in_array($status, ['delivered', 'partially_delivered'], true)) {
+                $orderUpdates['delivered_at'] = null;
+            }
             if (! in_array($status, ['delivered', 'partially_delivered'], true)) {
                 $affectedDeliveryIds = $this->collectAffectedDeliveryIds($order);
                 $order->deliveryOrderItems()->delete();
@@ -329,9 +344,9 @@ class OrderService
         });
     }
 
-    public function updateStatus(Order $order, string $status): Order
+    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null): Order
     {
-        return DB::transaction(function () use ($order, $status): Order {
+        return DB::transaction(function () use ($order, $status, $deliveredAt): Order {
             $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'delivery');
 
             $stockDeducted = (bool) $order->stock_deducted;
@@ -410,6 +425,16 @@ class OrderService
                 'stock_deducted' => $stockDeducted,
                 'commission_amount' => $commissionAmount,
             ];
+            if ($status === 'delivered') {
+                $effectiveDeliveredAt = trim((string) ($deliveredAt ?? '')) ?: ($order->delivered_at ?: now()->toDateString());
+                $statusUpdates['delivered_at'] = $effectiveDeliveredAt;
+                $rawOrderedAt = trim((string) $order->ordered_at);
+                if ($rawOrderedAt === '' || strtoupper($rawOrderedAt) === 'N/A') {
+                    $statusUpdates['ordered_at'] = $effectiveDeliveredAt;
+                }
+            } elseif ($status !== 'partially_delivered') {
+                $statusUpdates['delivered_at'] = null;
+            }
             if (! in_array($status, ['delivered', 'partially_delivered'], true) && $this->shouldUnlinkDelivery($order, $status)) {
                 $statusUpdates['delivery_id'] = null;
             }
@@ -517,6 +542,12 @@ class OrderService
                 'commission_amount' => $commissionAmount,
             ];
 
+            if ($nextStatus === 'delivered') {
+                $updates['delivered_at'] = $order->delivered_at ?: now()->toDateString();
+            } elseif ($totalDelivered === 0) {
+                $updates['delivered_at'] = null;
+            }
+
             if ($nextStatus === 'partially_delivered' && $order->delivery_id) {
                 $delivery = Delivery::find($order->delivery_id);
                 if (! $delivery || $delivery->status === 'completed') {
@@ -584,6 +615,7 @@ class OrderService
 
             $order->update([
                 'status' => 'delivered',
+                'delivered_at' => $order->delivered_at ?: now()->toDateString(),
                 'stock_deducted' => true,
                 'commission_amount' => $commissionAmount,
             ]);

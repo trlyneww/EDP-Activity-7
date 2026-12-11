@@ -52,6 +52,12 @@ export const LEAD_STATUS_BUBBLE_CLASS = {
     new: 'bg-sky-500/20 text-sky-900 border-sky-600/45 dark:bg-sky-400/20 dark:text-sky-200 dark:border-sky-400/45',
 };
 
+export const LEAD_STATUS_DOT_CLASS = {
+    converted: 'bg-emerald-500',
+    no_reply: 'bg-amber-400',
+    new: 'bg-sky-500',
+};
+
 export const PERSONNEL_STATUS_LABELS = {
     active: 'Active',
     inactive: 'Inactive',
@@ -60,6 +66,11 @@ export const PERSONNEL_STATUS_LABELS = {
 export const PERSONNEL_STATUS_BUBBLE_CLASS = {
     active: 'bg-emerald-500/20 text-emerald-900 border-emerald-600/45 dark:bg-emerald-400/20 dark:text-emerald-200 dark:border-emerald-400/45',
     inactive: 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
+};
+
+export const PERSONNEL_STATUS_DOT_CLASS = {
+    active: 'bg-emerald-500',
+    inactive: 'bg-slate-400',
 };
 
 export const PERSONNEL_ROLE_LABELS = {

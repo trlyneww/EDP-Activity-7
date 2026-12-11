@@ -5,11 +5,16 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
 import {
+    LEAD_STATUS_BUBBLE_CLASS,
+    LEAD_STATUS_DOT_CLASS,
     LEAD_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
+    ORDER_STATUS_BUBBLE_CLASS,
+    ORDER_STATUS_DOT_CLASS,
     ORDER_STATUS_LABELS,
     PRICE_TYPE_LABELS,
 } from '@/lib/statusStyles';
@@ -581,7 +586,7 @@ onMounted(() => {
 
         <template #actions>
             <div class="flex flex-wrap items-center gap-2">
-                <Link href="/orders" class="btn btn-sm btn-outline btn-primary">All Orders</Link>
+                <Link href="/orders" class="btn btn-sm btn-outline btn-primary">Orders List</Link>
                 <Link href="/customers" class="btn btn-sm btn-ghost hidden sm:inline-flex">Customers</Link>
             </div>
         </template>
@@ -801,15 +806,16 @@ onMounted(() => {
                                 <legend class="fieldset-legend text-xs font-semibold">
                                     {{ cartItems.length > 0 ? 'Lead Status (Auto: Converted)' : 'Lead Status (Customer Only)' }}
                                 </legend>
-                                <select
+                                <StatusSelect
                                     v-if="cartItems.length === 0 && !selectedCustomer"
                                     v-model="leadStatus"
-                                    class="select select-sm w-full bg-base-100 border-primary/30"
-                                >
-                                    <option value="new">New Lead</option>
-                                    <option value="no_reply">No Reply</option>
-                                    <option value="converted">Converted</option>
-                                </select>
+                                    :options="LEAD_STATUS_LABELS"
+                                    :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="LEAD_STATUS_DOT_CLASS"
+                                    variant="field"
+                                    size="sm"
+                                    aria-label="Lead status"
+                                />
                                 <div v-else class="input input-sm w-full bg-base-200 border-base-300 flex items-center text-xs font-semibold text-base-content/80">
                                     {{ cartItems.length > 0 ? 'Converted (with order)' : (LEAD_STATUS_LABELS[selectedCustomer?.lead_status] ?? 'Existing') }}
                                 </div>
@@ -890,9 +896,15 @@ onMounted(() => {
 
                             <fieldset class="fieldset">
                                 <legend class="fieldset-legend text-[11px] font-semibold">Order Status</legend>
-                                <select v-model="orderStatus" class="select select-xs w-full bg-base-100 border-primary/30">
-                                    <option v-for="(label, key) in ORDER_STATUS_LABELS" :key="key" :value="key">{{ label }}</option>
-                                </select>
+                                <StatusSelect
+                                    v-model="orderStatus"
+                                    :options="ORDER_STATUS_LABELS"
+                                    :bubble-classes="ORDER_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="ORDER_STATUS_DOT_CLASS"
+                                    variant="field"
+                                    size="xs"
+                                    aria-label="Order status"
+                                />
                             </fieldset>
 
                             <fieldset class="fieldset">

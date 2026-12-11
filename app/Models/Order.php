@@ -13,6 +13,7 @@ class Order extends Model
         'personnel_id',
         'delivery_id',
         'ordered_at',
+        'delivered_at',
         'status',
         'stock_deducted',
         'order_discount',

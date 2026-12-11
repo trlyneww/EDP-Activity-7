@@ -553,6 +553,81 @@ class DeliveryService
         });
     }
 
+    /**
+     * Record and complete a dedicated single-order delivery trip directly from the Orders List.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function completeSingleOrderDelivery(Order $order, array $data): Delivery
+    {
+        return DB::transaction(function () use ($order, $data): Delivery {
+            $order->load('customer', 'items.plant', 'delivery');
+
+            if ($order->items->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'order' => 'Add at least one plant item before marking this order delivered.',
+                ]);
+            }
+
+            if ($order->status === 'cancelled') {
+                $order->update(['status' => 'waiting_delivery']);
+            }
+
+            $deliveryDate = trim((string) ($data['delivery_date'] ?? '')) ?: now()->toDateString();
+            $area = trim((string) ($data['area'] ?? '')) ?: $this->resolveLocation($order->customer?->address)['area'];
+            $personnelId = ! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null;
+            $driverFee = isset($data['driver_fee']) && $data['driver_fee'] !== ''
+                ? round(max(0.0, (float) $data['driver_fee']), 2)
+                : 0.0;
+            $otherExpenses = isset($data['other_expenses']) && $data['other_expenses'] !== ''
+                ? round(max(0.0, (float) $data['other_expenses']), 2)
+                : 0.0;
+            $notes = isset($data['notes']) && trim((string) $data['notes']) !== ''
+                ? trim((string) $data['notes'])
+                : null;
+            $sourcingRows = ! empty($data['sourcing']) && is_array($data['sourcing'])
+                ? $data['sourcing']
+                : null;
+
+            if ($order->delivery_id !== null && $order->delivery?->status === 'scheduled') {
+                $linkedCount = Order::query()
+                    ->where('delivery_id', $order->delivery_id)
+                    ->count();
+
+                if ($linkedCount === 1) {
+                    $order->delivery->update([
+                        'area' => $area,
+                        'notes' => $notes ?? $order->delivery->notes,
+                    ]);
+
+                    return $this->completeDelivery(
+                        $order->delivery,
+                        $personnelId,
+                        $deliveryDate,
+                        $sourcingRows,
+                        $driverFee,
+                        $otherExpenses,
+                    );
+                }
+
+                // Detach only this order so remaining orders stay on the scheduled trip.
+                $order->update(['delivery_id' => null]);
+            }
+
+            return $this->createDelivery([
+                'delivery_date' => $deliveryDate,
+                'area' => $area,
+                'personnel_id' => $personnelId,
+                'driver_fee' => $driverFee,
+                'other_expenses' => $otherExpenses,
+                'status' => 'completed',
+                'notes' => $notes,
+                'order_ids' => [$order->id],
+                'sourcing' => $sourcingRows ?? [],
+            ]);
+        });
+    }
+
     public function deleteDelivery(Delivery $delivery): void
     {
         DB::transaction(function () use ($delivery): void {
@@ -1266,6 +1341,7 @@ class DeliveryService
             $order->update([
                 'delivery_id' => $allFulfilled ? $delivery->id : null,
                 'ordered_at' => $orderedAt,
+                'delivered_at' => $allFulfilled ? $delivery->delivery_date : $order->delivered_at,
                 'status' => $allFulfilled ? 'delivered' : 'partially_delivered',
                 'stock_deducted' => true,
                 'commission_amount' => $commissionAmount,

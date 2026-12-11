@@ -7,9 +7,14 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
-import { PERSONNEL_STATUS_BUBBLE_CLASS } from '@/lib/statusStyles';
+import {
+    PERSONNEL_STATUS_BUBBLE_CLASS,
+    PERSONNEL_STATUS_DOT_CLASS,
+    PERSONNEL_STATUS_LABELS,
+} from '@/lib/statusStyles';
 import { Plus, Search, Store, Edit3, Trash2, BookOpen, Phone, MapPin, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -249,17 +254,15 @@ const supplierStats = computed(() => [
                         </div>
 
                         <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
-                            <select
-                                :value="supplier.status"
-                                :class="[
-                                    'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-24 shadow-2xs',
-                                    PERSONNEL_STATUS_BUBBLE_CLASS[supplier.status] ?? '',
-                                ]"
-                                @change="changeStatus(supplier, $event.target.value, $event)"
-                            >
-                                <option value="active" class="bg-base-100 text-base-content font-medium">Active</option>
-                                <option value="inactive" class="bg-base-100 text-base-content font-medium">Inactive</option>
-                            </select>
+                            <StatusSelect
+                                :model-value="supplier.status"
+                                :options="PERSONNEL_STATUS_LABELS"
+                                :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                                :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                                min-width-class="min-w-24"
+                                :aria-label="`Change status for ${supplier.name}`"
+                                @select="changeStatus(supplier, $event)"
+                            />
 
                             <div class="flex items-center gap-0.5 shrink-0">
                                 <Link :href="`/suppliers/${supplier.id}?open=pricelist`" class="btn btn-xs btn-outline btn-primary h-8 min-h-8 px-2 gap-1">
@@ -331,17 +334,15 @@ const supplierStats = computed(() => [
                                 </div>
                             </td>
                             <td class="whitespace-nowrap">
-                                <select
-                                    :value="supplier.status"
-                                    :class="[
-                                        'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
-                                        PERSONNEL_STATUS_BUBBLE_CLASS[supplier.status] ?? '',
-                                    ]"
-                                    @change="changeStatus(supplier, $event.target.value, $event)"
-                                >
-                                    <option value="active" class="bg-base-100 text-base-content font-medium">Active</option>
-                                    <option value="inactive" class="bg-base-100 text-base-content font-medium">Inactive</option>
-                                </select>
+                                <StatusSelect
+                                    :model-value="supplier.status"
+                                    :options="PERSONNEL_STATUS_LABELS"
+                                    :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                                    min-width-class="min-w-28"
+                                    :aria-label="`Change status for ${supplier.name}`"
+                                    @select="changeStatus(supplier, $event)"
+                                />
                             </td>
                             <td class="text-right whitespace-nowrap space-x-1">
                                 <Link :href="`/suppliers/${supplier.id}?open=pricelist`" class="btn btn-xs btn-outline btn-primary gap-1">
@@ -387,10 +388,15 @@ const supplierStats = computed(() => [
                         </fieldset>
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Status</legend>
-                            <select v-model="form.status" class="select w-full bg-base-100 border-primary/30">
-                                <option value="active">Active</option>
-                                <option value="inactive">Inactive</option>
-                            </select>
+                            <StatusSelect
+                                v-model="form.status"
+                                :options="PERSONNEL_STATUS_LABELS"
+                                :bubble-classes="PERSONNEL_STATUS_BUBBLE_CLASS"
+                                :dot-classes="PERSONNEL_STATUS_DOT_CLASS"
+                                variant="field"
+                                size="md"
+                                aria-label="Supplier status"
+                            />
                         </fieldset>
                     </div>
 

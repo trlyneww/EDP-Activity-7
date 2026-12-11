@@ -21,6 +21,8 @@ import {
     Sun,
     Moon,
     ChevronDown,
+    ChevronLeft,
+    ChevronRight,
     Truck,
     Package,
     PackagePlus,
@@ -35,6 +37,8 @@ const flash = computed(() => page.props.flash || {});
 const currentUrl = computed(() => page.url);
 
 const isDark = ref(false);
+const isMobileDrawerOpen = ref(false);
+const isDesktopSidebarOpen = ref(true);
 
 onMounted(() => {
     try {
@@ -43,10 +47,39 @@ onMounted(() => {
         if (saved === 'rootstock' || saved === 'rootstock-dark') {
             document.documentElement.setAttribute('data-theme', saved);
         }
+        const savedSidebar = localStorage.getItem('lenis-sidebar-open');
+        if (savedSidebar === 'false') {
+            isDesktopSidebarOpen.value = false;
+        }
     } catch {
         isDark.value = false;
     }
 });
+
+const openSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        isDesktopSidebarOpen.value = true;
+        try {
+            localStorage.setItem('lenis-sidebar-open', 'true');
+        } catch {
+            // Ignore storage errors
+        }
+        return;
+    }
+    isMobileDrawerOpen.value = true;
+};
+
+const closeSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        isDesktopSidebarOpen.value = false;
+        try {
+            localStorage.setItem('lenis-sidebar-open', 'false');
+        } catch {
+            // Ignore storage errors
+        }
+    }
+    isMobileDrawerOpen.value = false;
+};
 
 const toggleTheme = () => {
     isDark.value = !isDark.value;
@@ -83,7 +116,7 @@ const navItems = [
         icon: ShoppingBag,
         children: [
             {
-                label: 'All Orders',
+                label: 'Orders List',
                 href: '/orders',
                 match: (url) => {
                     const { pathname, tab } = parsePathAndTab(url);
@@ -233,10 +266,7 @@ const toggleMenu = (key) => {
 };
 
 const closeMobileDrawer = () => {
-    const el = document.getElementById('rootstock-drawer');
-    if (el && 'checked' in el) {
-        el.checked = false;
-    }
+    isMobileDrawerOpen.value = false;
 };
 
 const { confirmAction } = useConfirm();
@@ -256,15 +286,20 @@ const logout = async () => {
 </script>
 
 <template>
-    <div class="drawer lg:drawer-open min-h-screen bg-base-200 text-base-content">
-        <input id="rootstock-drawer" type="checkbox" class="drawer-toggle" />
+    <div :class="['drawer min-h-screen bg-base-200 text-base-content', isDesktopSidebarOpen ? 'lg:drawer-open' : '']">
+        <input id="rootstock-drawer" v-model="isMobileDrawerOpen" type="checkbox" class="drawer-toggle" />
 
         <div class="drawer-content flex flex-col min-w-0">
             <header class="navbar bg-base-100 border-b border-primary/15 px-3 sm:px-4 lg:px-8 py-0 h-14 min-h-0 lg:h-16 sticky top-0 z-30 gap-2 sm:gap-3 print:hidden">
-                <div class="flex-none lg:hidden">
-                    <label for="rootstock-drawer" aria-label="open sidebar" class="btn btn-ghost btn-square btn-sm sm:btn-md drawer-button">
+                <div :class="['flex-none', isDesktopSidebarOpen ? 'lg:hidden' : '']">
+                    <button
+                        type="button"
+                        aria-label="Open sidebar"
+                        class="btn btn-ghost btn-square btn-sm sm:btn-md"
+                        @click="openSidebar"
+                    >
                         <Menu class="w-5 h-5" />
-                    </label>
+                    </button>
                 </div>
 
                 <div class="flex-1 min-w-0">
@@ -310,10 +345,11 @@ const logout = async () => {
             </main>
         </div>
 
-        <div class="drawer-side z-40 print:hidden no-scrollbar">
+        <div class="drawer-side z-40 print:hidden no-scrollbar lg:!overflow-visible">
             <label for="rootstock-drawer" aria-label="close sidebar" class="drawer-overlay"></label>
 
-            <aside class="w-68 h-dvh max-h-dvh overflow-hidden bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-r dark:border-primary/20 flex flex-col shadow-xl">
+            <div class="relative h-dvh w-68">
+                <aside class="w-full h-full max-h-dvh overflow-hidden bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-r dark:border-primary/20 flex flex-col shadow-xl">
                 <div class="shrink-0 px-5 py-4 border-b border-primary-content/15 dark:border-primary/20 flex items-center gap-3">
                     <img
                         src="/images/logo.png"
@@ -408,8 +444,33 @@ const logout = async () => {
                         <span>Sign out</span>
                     </button>
                 </div>
-            </aside>
+                </aside>
+
+                <button
+                    type="button"
+                    aria-label="Close sidebar"
+                    title="Close sidebar"
+                    :class="[
+                        'absolute right-0 top-1/2 translate-x-1/2 -translate-y-1/2 z-50 w-8 h-8 rounded-full items-center justify-center bg-base-100 text-primary hover:bg-primary hover:text-primary-content border border-primary/30 dark:border-primary/40 shadow-md transition-colors cursor-pointer',
+                        isMobileDrawerOpen ? 'flex' : 'hidden lg:flex',
+                    ]"
+                    @click="closeSidebar"
+                >
+                    <ChevronLeft class="w-4 h-4" />
+                </button>
+            </div>
         </div>
+
+        <button
+            v-if="!isDesktopSidebarOpen"
+            type="button"
+            aria-label="Open sidebar"
+            title="Open sidebar"
+            class="hidden lg:flex fixed left-2 top-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-full items-center justify-center bg-base-100 text-primary hover:bg-primary hover:text-primary-content border border-primary/30 dark:border-primary/40 shadow-md transition-colors cursor-pointer print:hidden"
+            @click="openSidebar"
+        >
+            <ChevronRight class="w-4 h-4" />
+        </button>
 
         <ConfirmModal />
     </div>

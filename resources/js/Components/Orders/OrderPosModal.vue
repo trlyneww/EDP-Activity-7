@@ -3,8 +3,9 @@ import { computed, ref, watch } from 'vue';
 import { useForm } from '@inertiajs/vue3';
 import Button from '@/Components/ui/Button.vue';
 import Input from '@/Components/ui/Input.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
-import { ORDER_STATUS_LABELS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
+import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, ORDER_STATUS_DOT_CLASS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
 import { Check, ChevronDown, Minus, Plus, Search, ShoppingBag, Trash2, User, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -500,9 +501,15 @@ const openMobileCustomerPicker = () => {
                                 <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
                                     Status
                                 </label>
-                                <select v-model="form.status" class="select select-sm w-full bg-white dark:bg-base-100 border-primary/30">
-                                    <option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option>
-                                </select>
+                                <StatusSelect
+                                    v-model="form.status"
+                                    :options="statusLabels"
+                                    :bubble-classes="ORDER_STATUS_BUBBLE_CLASS"
+                                    :dot-classes="ORDER_STATUS_DOT_CLASS"
+                                    variant="field"
+                                    size="sm"
+                                    aria-label="Order status"
+                                />
                             </div>
 
                             <!-- Pricing Tier -->

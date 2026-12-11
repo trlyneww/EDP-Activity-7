@@ -10,7 +10,9 @@ import { useConfirm } from '@/composables/useConfirm';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
 import OrderPosModal from '@/Components/Orders/OrderPosModal.vue';
 import DeliverySchedulePanel from '@/Components/Orders/DeliverySchedulePanel.vue';
-import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
+import CompleteSingleOrderModal from '@/Components/Orders/CompleteSingleOrderModal.vue';
+import StatusSelect from '@/Components/ui/StatusSelect.vue';
+import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, ORDER_STATUS_DOT_CLASS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
 import { Plus, Search, Trash2, Edit3, Receipt, Zap, Phone, MapPin, ChevronDown, ClipboardCheck, CheckCircle2, Minus, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -59,6 +61,7 @@ const { confirmAction } = useConfirm();
 const showOrderModal = ref(false);
 const editingOrder = ref(null);
 const receiptOrder = ref(null);
+const deliveringOrder = ref(null);
 const expandedOrderId = ref(null);
 const fulfillmentOrder = ref(null);
 const fulfillmentDraft = ref({});
@@ -129,6 +132,10 @@ const openEdit = (order) => {
 
 const changeOrderStatus = async (order, nextStatus, event) => {
     if (nextStatus === order.status) return;
+    if (nextStatus === 'delivered') {
+        deliveringOrder.value = order;
+        return;
+    }
     const fromLabel = statusLabels[order.status] ?? order.status;
     const toLabel = statusLabels[nextStatus] ?? nextStatus;
     const wasDelivered = order.status === 'delivered' || order.status === 'partially_delivered';
@@ -356,24 +363,16 @@ const formatCurrency = (value) =>
 
                     <div class="flex items-center justify-between gap-1.5 pt-1.5 border-t border-base-200">
                         <div class="flex items-center gap-1 min-w-0">
-                            <select
-                                :value="order.status"
-                                :class="[
-                                    'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-28 max-w-36 shadow-2xs',
-                                    ORDER_STATUS_BUBBLE_CLASS[order.status] ?? 'bg-slate-600 text-white border-slate-700',
-                                ]"
-                                @change="changeOrderStatus(order, $event.target.value, $event)"
-                            >
-                                <option
-                                    v-for="(label, key) in statusLabels"
-                                    :key="key"
-                                    :value="key"
-                                    :disabled="key === 'partially_delivered' && order.status !== 'partially_delivered'"
-                                    class="bg-base-100 text-base-content font-medium"
-                                >
-                                    {{ label }}
-                                </option>
-                            </select>
+                            <StatusSelect
+                                :model-value="order.status"
+                                :options="statusLabels"
+                                :bubble-classes="ORDER_STATUS_BUBBLE_CLASS"
+                                :dot-classes="ORDER_STATUS_DOT_CLASS"
+                                :disabled-keys="order.status === 'partially_delivered' ? [] : ['partially_delivered']"
+                                min-width-class="min-w-28 max-w-40"
+                                :aria-label="`Change status for Order #${order.id}`"
+                                @select="changeOrderStatus(order, $event)"
+                            />
                             <span
                                 v-if="order.status === 'partially_delivered'"
                                 class="text-[10px] font-bold text-warning shrink-0"
@@ -427,6 +426,9 @@ const formatCurrency = (value) =>
                     <div v-if="expandedOrderId === order.id" class="pt-2 border-t border-base-200 space-y-1.5">
                         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content/75 pb-1">
                             <span class="font-semibold text-primary">#{{ order.id }} · {{ order.ordered_at }}</span>
+                            <span v-if="order.status === 'delivered' && order.delivered_at" class="text-success font-medium">
+                                Delivered: {{ order.delivered_at }}
+                            </span>
                             <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
                             <span v-if="order.customer_fb_name" class="text-primary font-medium">FB: {{ order.customer_fb_name }}</span>
                             <a
@@ -475,7 +477,6 @@ const formatCurrency = (value) =>
                             <SortableHeader label="Order" column="id" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Customer" column="customer" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Address" column="address" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
-                            <SortableHeader label="Items" column="items_qty" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Tier & Staff" column="price_type" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Status" column="status" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Net / Profit" column="net_total" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
@@ -488,12 +489,19 @@ const formatCurrency = (value) =>
                                 <td class="whitespace-nowrap">
                                     <button
                                         type="button"
+                                        title="Click to view line items"
                                         class="link link-primary font-semibold"
                                         @click="expandedOrderId = expandedOrderId === order.id ? null : order.id"
                                     >
                                         #{{ order.id }}
                                     </button>
                                     <div class="text-xs text-base-content/65">{{ order.ordered_at }}</div>
+                                    <div
+                                        v-if="order.status === 'delivered' && order.delivered_at"
+                                        class="text-[11px] text-success font-medium"
+                                    >
+                                        Delivered: {{ order.delivered_at }}
+                                    </div>
                                 </td>
                                 <td>
                                     <div class="font-semibold text-base-content">{{ order.customer_name }}</div>
@@ -515,24 +523,6 @@ const formatCurrency = (value) =>
                                     </template>
                                     <span v-else class="text-xs text-base-content/45">—</span>
                                 </td>
-                                <td class="text-xs text-base-content/80">
-                                    <button
-                                        type="button"
-                                        class="text-left hover:underline cursor-pointer"
-                                        @click="expandedOrderId = expandedOrderId === order.id ? null : order.id"
-                                    >
-                                        <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
-                                            <span class="text-base-content/65 italic">No plants yet (Pick-up)</span>
-                                        </template>
-                                        <template v-else>
-                                            {{ order.items.length }} line(s) ·
-                                            {{ order.items.reduce((acc, i) => acc + i.quantity, 0) }} plant(s)
-                                        </template>
-                                    </button>
-                                    <div v-if="order.status === 'partially_delivered'" class="mt-0.5 text-[11px] font-semibold text-warning">
-                                        {{ order.delivered_qty }}/{{ order.total_qty }} delivered ({{ order.remaining_qty }} left)
-                                    </div>
-                                </td>
                                 <td class="text-xs">
                                     <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
                                     <div v-if="order.personnel_name" class="mt-1 text-base-content/75">
@@ -549,31 +539,29 @@ const formatCurrency = (value) =>
                                     </div>
                                 </td>
                                 <td class="whitespace-nowrap">
-                                    <select
-                                        :value="order.status"
-                                        :class="[
-                                            'select select-xs rounded-full font-semibold border px-3 w-auto min-w-36 shadow-2xs',
-                                            ORDER_STATUS_BUBBLE_CLASS[order.status] ?? 'bg-slate-600 text-white border-slate-700',
-                                        ]"
-                                        @change="changeOrderStatus(order, $event.target.value, $event)"
-                                    >
-                                        <option
-                                            v-for="(label, key) in statusLabels"
-                                            :key="key"
-                                            :value="key"
-                                            :disabled="key === 'partially_delivered' && order.status !== 'partially_delivered'"
-                                            class="bg-base-100 text-base-content font-medium"
-                                        >
-                                            {{ label }}
-                                        </option>
-                                    </select>
+                                    <StatusSelect
+                                        :model-value="order.status"
+                                        :options="statusLabels"
+                                        :bubble-classes="ORDER_STATUS_BUBBLE_CLASS"
+                                        :dot-classes="ORDER_STATUS_DOT_CLASS"
+                                        :disabled-keys="order.status === 'partially_delivered' ? [] : ['partially_delivered']"
+                                        min-width-class="min-w-36"
+                                        :aria-label="`Change status for Order #${order.id}`"
+                                        @select="changeOrderStatus(order, $event)"
+                                    />
                                 </td>
                                 <td class="text-right whitespace-nowrap">
-                                    <div class="font-semibold text-base-content">{{ formatCurrency(order.net_total) }}</div>
-                                    <div v-if="order.status === 'partially_delivered'" class="text-[11px] text-warning font-medium">
-                                        Delivered: {{ formatCurrency(order.delivered_net_total) }}
-                                    </div>
-                                    <div v-else class="text-xs text-primary">Profit {{ formatCurrency(order.net_profit) }}</div>
+                                    <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
+                                        <div class="font-semibold text-xs text-base-content/75">No plants yet</div>
+                                        <div class="text-xs text-primary font-medium">Pick-up TBD</div>
+                                    </template>
+                                    <template v-else>
+                                        <div class="font-semibold text-base-content">{{ formatCurrency(order.net_total) }}</div>
+                                        <div v-if="order.status === 'partially_delivered'" class="text-[11px] text-warning font-medium">
+                                            {{ order.delivered_qty }}/{{ order.total_qty }} delivered · {{ formatCurrency(order.delivered_net_total) }}
+                                        </div>
+                                        <div v-else class="text-xs text-primary">Profit {{ formatCurrency(order.net_profit) }}</div>
+                                    </template>
                                 </td>
                                 <td class="text-right whitespace-nowrap space-x-1">
                                     <Button
@@ -606,9 +594,12 @@ const formatCurrency = (value) =>
                                 </td>
                             </tr>
                             <tr v-if="expandedOrderId === order.id" class="bg-base-200/80">
-                                <td colspan="8" class="p-4">
+                                <td colspan="7" class="p-4">
                                     <div class="text-xs font-semibold text-base-content/80 mb-2">Line Items</div>
-                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    <div v-if="order.items.length === 0" class="text-xs text-base-content/60 italic">
+                                        No plants selected yet.
+                                    </div>
+                                    <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                                         <div
                                             v-for="item in order.items"
                                             :key="item.id"
@@ -670,6 +661,15 @@ const formatCurrency = (value) =>
         />
 
         <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />
+
+        <CompleteSingleOrderModal
+            :order="deliveringOrder"
+            :areas="deliveryAreas"
+            :personnel="personnel"
+            :suppliers="suppliers"
+            @close="deliveringOrder = null"
+            @edit-order="(ord) => { deliveringOrder = null; openEdit(ord); }"
+        />
 
         <!-- Record Partial Delivery Modal -->
         <div v-if="fulfillmentOrder" class="modal modal-open modal-bottom sm:modal-middle">
