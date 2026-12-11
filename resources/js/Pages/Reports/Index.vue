@@ -7,6 +7,8 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
 import SalesTrendChart from '@/Components/Reports/SalesTrendChart.vue';
@@ -54,10 +56,17 @@ const status = ref(props.filters.status || 'delivered');
 const restockMode = ref(props.filters.restock_mode || 'all');
 const currentTab = ref(['sales', 'restocks', 'deliveries'].includes(props.activeTab) ? props.activeTab : 'sales');
 const generatingType = ref(null);
+const showExportMenu = ref(false);
+
+const runExportAndClose = (reportType) => {
+    showExportMenu.value = false;
+    generateReport(reportType);
+};
 
 watch(
     () => props.activeTab,
     (next) => {
+        showExportMenu.value = false;
         if (['sales', 'restocks', 'deliveries'].includes(next)) {
             currentTab.value = next;
         }
@@ -204,6 +213,47 @@ const trendTotals = computed(() => {
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
 
+const salesReportStats = computed(() => [
+    {
+        label: 'Net Revenue',
+        mobileLabel: 'Revenue',
+        value: formatCurrency(props.summary.net_revenue),
+        mobileValue: formatCompactCurrency(props.summary.net_revenue),
+        desc: `Gross ${formatCurrency(props.summary.gross_revenue)} · Disc ${formatCurrency(props.summary.discounts)}`,
+        icon: TrendingUp,
+        iconClass: 'text-primary',
+        title: formatCurrency(props.summary.net_revenue),
+    },
+    {
+        label: 'Net Profit',
+        mobileLabel: 'Profit',
+        value: formatCurrency(props.summary.net_profit),
+        mobileValue: formatCompactCurrency(props.summary.net_profit),
+        valueClass: 'text-primary',
+        desc: `Cost ${formatCurrency(props.summary.cost)} · Comm ${formatCurrency(props.summary.commissions)}`,
+        icon: Award,
+        iconClass: 'text-accent',
+        title: formatCurrency(props.summary.net_profit),
+    },
+    {
+        label: 'Orders & AOV',
+        mobileLabel: 'Orders',
+        value: props.summary.order_count,
+        desc: `${props.summary.units_sold} plants · Avg ${formatCurrency(props.summary.avg_order_value)}/order`,
+        icon: ShoppingBag,
+        iconClass: 'text-secondary',
+    },
+    {
+        label: 'Net Margin',
+        mobileLabel: 'Margin',
+        value: `${props.summary.profit_margin_pct}%`,
+        valueClass: 'text-primary',
+        desc: 'After plant cost & commissions',
+        icon: Percent,
+        iconClass: 'text-primary',
+    },
+]);
+
 const formatBytes = (bytes) => {
     if (!bytes) return '—';
     const kb = bytes / 1024;
@@ -298,113 +348,166 @@ const visibleExports = computed(() =>
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">
-                    {{
-                        currentTab === 'restocks'
-                            ? 'Restocks & Suppliers Reports'
-                            : currentTab === 'deliveries'
-                              ? 'Delivery Trips Reports'
-                              : 'Sales & Profit Reports'
-                    }}
-                </h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">
+                {{
+                    currentTab === 'restocks'
+                        ? 'Restocks & Suppliers Reports'
+                        : currentTab === 'deliveries'
+                          ? 'Delivery Trips Reports'
+                          : 'Sales & Profit Reports'
+                }}
+            </h1>
+        </template>
 
-                <div v-if="currentTab === 'sales'" class="flex flex-wrap items-center gap-2">
+        <template #actions>
+            <div class="flex items-center justify-between gap-2 w-full">
+                <div class="join">
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'sales' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="currentTab = 'sales'; applyFilters()"
+                    >
+                        Sales
+                    </button>
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'restocks' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="currentTab = 'restocks'; applyFilters()"
+                    >
+                        Restocks
+                    </button>
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'deliveries' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="currentTab = 'deliveries'; applyFilters()"
+                    >
+                        Deliveries
+                    </button>
+                </div>
+
+                <div class="relative shrink-0">
+                    <div
+                        v-if="showExportMenu"
+                        class="fixed inset-0 z-20"
+                        @click="showExportMenu = false"
+                    />
+
                     <Button
-                        v-for="rt in reportTypes"
-                        :key="rt"
+                        v-if="currentTab === 'restocks'"
                         size="sm"
                         variant="outline"
-                        :disabled="generatingType === rt"
-                        @click="generateReport(rt)"
+                        :disabled="generatingType === 'Restock Report'"
+                        @click="generateReport('Restock Report')"
                     >
                         <FileSpreadsheet class="w-3.5 h-3.5" />
-                        {{ generatingType === rt ? 'Generating...' : `Export ${rt.replace(' Report', '')}` }}
+                        <span>{{ generatingType === 'Restock Report' ? 'Generating...' : 'Export CSV' }}</span>
                     </Button>
+
+                    <template v-else>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            class="relative z-30"
+                            @click="showExportMenu = !showExportMenu"
+                        >
+                            <FileSpreadsheet class="w-3.5 h-3.5" />
+                            <span>Export CSV</span>
+                            <ChevronDown :class="['w-3.5 h-3.5 transition-transform', showExportMenu ? 'rotate-180' : '']" />
+                        </Button>
+
+                        <div
+                            v-if="showExportMenu"
+                            class="absolute right-0 mt-1.5 w-56 rounded-box border border-primary/25 bg-base-100 shadow-xl p-1.5 z-30 space-y-1"
+                        >
+                            <template v-if="currentTab === 'sales'">
+                                <button
+                                    v-for="rt in reportTypes"
+                                    :key="rt"
+                                    type="button"
+                                    :disabled="generatingType === rt"
+                                    class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs font-medium text-base-content hover:bg-primary/10 disabled:opacity-50 cursor-pointer"
+                                    @click="runExportAndClose(rt)"
+                                >
+                                    <FileSpreadsheet class="w-3.5 h-3.5 text-primary shrink-0" />
+                                    <span class="truncate">
+                                        {{ generatingType === rt ? 'Generating...' : rt.replace(' Report', '') }}
+                                    </span>
+                                </button>
+                            </template>
+
+                            <template v-else>
+                                <button
+                                    type="button"
+                                    :disabled="generatingType === 'Delivery Revenue Sheet'"
+                                    class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs font-medium text-base-content hover:bg-primary/10 disabled:opacity-50 cursor-pointer"
+                                    @click="runExportAndClose('Delivery Revenue Sheet')"
+                                >
+                                    <FileSpreadsheet class="w-3.5 h-3.5 text-primary shrink-0" />
+                                    <span class="truncate">
+                                        {{ generatingType === 'Delivery Revenue Sheet' ? 'Generating...' : 'Delivery Revenue Sheet' }}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    :disabled="generatingType === 'Delivery Trips Report'"
+                                    class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs font-medium text-base-content hover:bg-primary/10 disabled:opacity-50 cursor-pointer"
+                                    @click="runExportAndClose('Delivery Trips Report')"
+                                >
+                                    <FileSpreadsheet class="w-3.5 h-3.5 text-primary shrink-0" />
+                                    <span class="truncate">
+                                        {{ generatingType === 'Delivery Trips Report' ? 'Generating...' : 'Delivery Trips Report' }}
+                                    </span>
+                                </button>
+                            </template>
+                        </div>
+                    </template>
                 </div>
             </div>
         </template>
 
-        <Card>
-            <form class="grid grid-cols-1 sm:flex sm:flex-wrap items-end gap-3" @submit.prevent="applyFilters()">
-                <fieldset class="fieldset w-full sm:w-auto">
-                    <legend class="fieldset-legend text-xs font-semibold">From Date</legend>
-                    <Input v-model="dateFrom" type="date" class="w-full sm:w-auto" />
-                </fieldset>
-                <fieldset class="fieldset w-full sm:w-auto">
-                    <legend class="fieldset-legend text-xs font-semibold">To Date</legend>
-                    <Input v-model="dateTo" type="date" class="w-full sm:w-auto" />
-                </fieldset>
-                <fieldset v-if="currentTab === 'sales'" class="fieldset w-full sm:w-auto">
-                    <legend class="fieldset-legend text-xs font-semibold">Order Status</legend>
-                    <select v-model="status" class="select bg-base-100 border-primary/30 w-full sm:w-auto">
-                        <option value="delivered">Delivered (Realized Sales)</option>
-                        <option value="partially_delivered">Partially Delivered (Remaining)</option>
-                        <option value="will_order">Will Order (Pipeline)</option>
-                        <option value="waiting_delivery">Waiting Delivery (Pipeline)</option>
-                        <option value="will_pickup">Will Pickup (Pipeline)</option>
-                    </select>
-                </fieldset>
-                <div class="flex items-center gap-2">
-                    <Button type="submit" variant="secondary">Apply</Button>
-                    <Button
-                        v-if="dateFrom || dateTo || status !== 'delivered' || restockMode !== 'all'"
-                        type="button"
-                        variant="ghost"
-                        @click="resetFilters"
-                    >
-                        Reset
-                    </Button>
+        <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 sm:p-3.5 shadow-2xs">
+            <form class="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-end gap-2" @submit.prevent="applyFilters()">
+                <div class="grid grid-cols-2 gap-2 sm:flex sm:items-end sm:gap-2">
+                    <label class="block min-w-0">
+                        <span class="block text-[11px] font-semibold text-base-content/70 mb-0.5">From</span>
+                        <Input v-model="dateFrom" type="date" class="input-sm w-full sm:w-36" />
+                    </label>
+                    <label class="block min-w-0">
+                        <span class="block text-[11px] font-semibold text-base-content/70 mb-0.5">To</span>
+                        <Input v-model="dateTo" type="date" class="input-sm w-full sm:w-36" />
+                    </label>
+                </div>
+
+                <div class="flex items-end gap-2 sm:contents">
+                    <label v-if="currentTab === 'sales'" class="block flex-1 min-w-0 sm:flex-none">
+                        <span class="block text-[11px] font-semibold text-base-content/70 mb-0.5">Order Status</span>
+                        <select v-model="status" class="select select-sm bg-base-100 border-primary/30 w-full sm:w-auto">
+                            <option value="delivered">Delivered (Realized Sales)</option>
+                            <option value="partially_delivered">Partially Delivered (Remaining)</option>
+                            <option value="will_order">Will Order (Pipeline)</option>
+                            <option value="waiting_delivery">Waiting Delivery (Pipeline)</option>
+                            <option value="will_pickup">Will Pickup (Pipeline)</option>
+                        </select>
+                    </label>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <Button type="submit" size="sm" variant="secondary">Apply</Button>
+                        <Button
+                            v-if="dateFrom || dateTo || status !== 'delivered' || restockMode !== 'all'"
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            @click="resetFilters"
+                        >
+                            Reset
+                        </Button>
+                    </div>
                 </div>
             </form>
-        </Card>
+        </div>
 
         <template v-if="currentTab === 'sales'">
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-figure text-primary">
-                    <TrendingUp class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Net Revenue</div>
-                <div class="stat-value text-2xl">{{ formatCurrency(summary.net_revenue) }}</div>
-                <div class="stat-desc text-base-content/65">
-                    Gross {{ formatCurrency(summary.gross_revenue) }} · Disc {{ formatCurrency(summary.discounts) }}
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-accent">
-                    <Award class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Net Profit</div>
-                <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.net_profit) }}</div>
-                <div class="stat-desc text-base-content/65">
-                    Cost {{ formatCurrency(summary.cost) }} · Comm {{ formatCurrency(summary.commissions) }}
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-secondary">
-                    <ShoppingBag class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Orders &amp; AOV</div>
-                <div class="stat-value text-2xl">{{ summary.order_count }}</div>
-                <div class="stat-desc text-base-content/65">
-                    {{ summary.units_sold }} plants · Avg {{ formatCurrency(summary.avg_order_value) }}/order
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-primary">
-                    <Percent class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Net Margin</div>
-                <div class="stat-value text-2xl text-primary">{{ summary.profit_margin_pct }}%</div>
-                <div class="stat-desc text-base-content/65">
-                    After plant cost &amp; commissions
-                </div>
-            </div>
-        </div>
+        <CompactStatStrip :items="salesReportStats" />
 
         <Card>
             <template #header>

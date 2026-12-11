@@ -346,7 +346,7 @@ class DeliveryService
 
             $driverFee = array_key_exists('driver_fee', $data) && $data['driver_fee'] !== null && $data['driver_fee'] !== ''
                 ? round(max(0.0, (float) $data['driver_fee']), 2)
-                : ($driver
+                : ($status === 'completed' && $driver
                     ? ((float) $driver->default_trip_fee > 0
                         ? (float) $driver->default_trip_fee
                         : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))

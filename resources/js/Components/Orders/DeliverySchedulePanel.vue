@@ -43,9 +43,10 @@ const selectedArea = ref(props.areas[0] ?? 'Albay');
 const deliveryDate = ref(new Date().toISOString().slice(0, 10));
 const deliveryMode = ref('scheduled');
 const selectedPersonnelId = ref('');
-const driverFee = ref(0);
-const otherExpenses = ref(0);
+const driverFee = ref('');
+const otherExpenses = ref('');
 const notes = ref('');
+const showMobileTripDetails = ref(false);
 
 const includeNaOrders = ref(false);
 const includeDeliveredOrders = ref(false);
@@ -58,8 +59,8 @@ const expandedTripId = ref(null);
 
 const completeModalTrip = ref(null);
 const completePersonnelId = ref('');
-const completeDriverFee = ref(0);
-const completeOtherExpenses = ref(0);
+const completeDriverFee = ref('');
+const completeOtherExpenses = ref('');
 const completeDate = ref('');
 const completingId = ref(null);
 const completeSourcingDraft = ref({});
@@ -78,17 +79,14 @@ const resolvePersonTripFee = (personId) => {
     return person.role === 'driver' ? 1000 : 0;
 };
 
-watch(selectedPersonnelId, (val) => {
-    driverFee.value = resolvePersonTripFee(val);
-});
+const completeDriverDefaultFee = computed(() => resolvePersonTripFee(completePersonnelId.value));
 
-watch(completePersonnelId, (val, oldVal) => {
-    if (val === oldVal) return;
-    if (!val) {
-        completeDriverFee.value = 0;
-    } else if (Number(completeDriverFee.value || 0) <= 0 || oldVal) {
-        completeDriverFee.value = resolvePersonTripFee(val);
-    }
+const mobileTripDetailsSummary = computed(() => {
+    const modeLabel = deliveryMode.value === 'completed' ? 'Backfill' : 'Upcoming';
+    const driverObj = props.personnel.find((p) => Number(p.id) === Number(selectedPersonnelId.value));
+    const driverLabel = driverObj ? driverObj.name : 'No driver';
+    const feeLabel = Number(driverFee.value || 0) > 0 ? `Fee ${formatCurrency(driverFee.value)}` : 'Fee TBD';
+    return `${deliveryDate.value} · ${modeLabel} · ${driverLabel} · ${feeLabel}`;
 });
 
 const plannerSourcing = ref({});
@@ -533,8 +531,8 @@ const submitDelivery = async () => {
             delivery_date: deliveryDate.value,
             area: selectedArea.value,
             personnel_id: selectedPersonnelId.value || null,
-            driver_fee: Number(driverFee.value || 0),
-            other_expenses: Number(otherExpenses.value || 0),
+            driver_fee: driverFee.value === '' || driverFee.value === null ? null : Math.max(0, Number(driverFee.value)),
+            other_expenses: otherExpenses.value === '' || otherExpenses.value === null ? 0 : Math.max(0, Number(otherExpenses.value)),
             status: deliveryMode.value,
             notes: notes.value || null,
             order_ids: selectedOrderIds.value,
@@ -545,6 +543,8 @@ const submitDelivery = async () => {
             onSuccess: () => {
                 selectedOrderIds.value = [];
                 plannerSourcing.value = {};
+                driverFee.value = '';
+                otherExpenses.value = '';
                 notes.value = '';
             },
             onFinish: () => {
@@ -620,10 +620,8 @@ const saveTripSourcing = async (trip) => {
 const openCompleteModal = (trip) => {
     completeModalTrip.value = trip;
     completePersonnelId.value = trip.personnel_id ?? '';
-    completeDriverFee.value = Number(trip.driver_fee || 0) > 0
-        ? Number(trip.driver_fee)
-        : resolvePersonTripFee(trip.personnel_id);
-    completeOtherExpenses.value = Number(trip.other_expenses || 0);
+    completeDriverFee.value = Number(trip.driver_fee || 0) > 0 ? Number(trip.driver_fee) : '';
+    completeOtherExpenses.value = Number(trip.other_expenses || 0) > 0 ? Number(trip.other_expenses) : '';
     completeDate.value = trip.delivery_date ?? new Date().toISOString().slice(0, 10);
     completeSourcingDraft.value = createDraftFromTrip(trip);
     showAdjustDelivered.value = false;
@@ -718,8 +716,8 @@ const submitCompleteTrip = async () => {
         `/deliveries/${trip.id}/complete`,
         {
             personnel_id: completePersonnelId.value || null,
-            driver_fee: Number(completeDriverFee.value || 0),
-            other_expenses: Number(completeOtherExpenses.value || 0),
+            driver_fee: completeDriverFee.value === '' || completeDriverFee.value === null ? 0 : Math.max(0, Number(completeDriverFee.value)),
+            other_expenses: completeOtherExpenses.value === '' || completeOtherExpenses.value === null ? 0 : Math.max(0, Number(completeOtherExpenses.value)),
             delivery_date: completeDate.value || null,
             delivered_items: deliveredItemsPayload,
             sourcing: sourcingPayload,
@@ -759,14 +757,14 @@ const formatCurrency = (value) =>
         <!-- Planner Card -->
         <Card>
             <template #header>
-                <div class="flex flex-wrap items-center justify-between gap-4">
-                    <div class="flex items-center gap-3">
-                        <div class="p-2 rounded-xl bg-primary/15 text-primary shrink-0">
-                            <Truck class="w-5 h-5" />
+                <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+                    <div class="flex items-center gap-2 sm:gap-3">
+                        <div class="p-1.5 sm:p-2 rounded-xl bg-primary/15 text-primary shrink-0">
+                            <Truck class="w-4 h-4 sm:w-5 sm:h-5" />
                         </div>
                         <div>
-                            <h2 class="text-base font-bold text-base-content">Delivery Trip Planner &amp; Backfill</h2>
-                            <p class="text-xs sm:text-sm text-base-content/75">
+                            <h2 class="text-sm sm:text-base font-bold text-base-content">Delivery Trip Planner &amp; Backfill</h2>
+                            <p class="hidden sm:block text-xs sm:text-sm text-base-content/75">
                                 Pick an area to group Waiting Delivery orders &amp; nearby Will Order follow-ups onto one truck
                             </p>
                         </div>
@@ -780,7 +778,7 @@ const formatCurrency = (value) =>
                             </span>
                             <select
                                 :value="selectedArea"
-                                class="select select-md bg-white dark:bg-base-100 border-primary/40 text-sm font-bold text-slate-900 dark:text-base-content shadow-xs w-full sm:w-auto sm:min-w-68"
+                                class="select select-sm sm:select-md bg-white dark:bg-base-100 border-primary/40 text-sm font-bold text-slate-900 dark:text-base-content shadow-xs w-full sm:w-auto sm:min-w-68"
                                 aria-label="Delivery Area"
                                 @change="switchArea($event.target.value)"
                             >
@@ -800,9 +798,24 @@ const formatCurrency = (value) =>
                 </div>
             </template>
 
-            <div class="space-y-5">
+            <div class="space-y-3 lg:space-y-5">
+                <!-- Mobile Collapsible Trip Details & Filters Bar -->
+                <button
+                    type="button"
+                    class="lg:hidden w-full flex items-center justify-between gap-2 px-3 py-2 rounded-box border border-primary/25 bg-base-200/60 text-left text-xs transition-colors"
+                    @click="showMobileTripDetails = !showMobileTripDetails"
+                >
+                    <span class="min-w-0 truncate text-base-content/85 font-medium">
+                        {{ mobileTripDetailsSummary }}
+                    </span>
+                    <span class="inline-flex items-center gap-1 font-semibold text-primary shrink-0">
+                        {{ showMobileTripDetails ? 'Hide' : 'Trip Details' }}
+                        <ChevronDown :class="['w-3.5 h-3.5 transition-transform', showMobileTripDetails ? 'rotate-180' : '']" />
+                    </span>
+                </button>
+
                 <!-- Schedule Controls -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-4">
+                <div :class="showMobileTripDetails ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-3 lg:p-4' : 'hidden lg:grid lg:grid-cols-4 gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-4'">
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Delivery Date</legend>
                         <Input v-model="deliveryDate" type="date" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
@@ -839,12 +852,12 @@ const formatCurrency = (value) =>
 
                     <div class="grid grid-cols-2 gap-2">
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Driver Fee (₱)</legend>
-                            <Input v-model.number="driverFee" type="number" step="50" min="0" placeholder="1000" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
+                            <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Driver Fee (₱ · optional)</legend>
+                            <Input v-model="driverFee" type="number" step="50" min="0" placeholder="TBD (set on delivery)" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
                         </fieldset>
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Other Exp (₱)</legend>
-                            <Input v-model.number="otherExpenses" type="number" step="50" min="0" placeholder="0" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
+                            <Input v-model="otherExpenses" type="number" step="50" min="0" placeholder="0" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
                         </fieldset>
                     </div>
 
@@ -855,7 +868,7 @@ const formatCurrency = (value) =>
                 </div>
 
                 <!-- Helper Filter Checkboxes -->
-                <div class="flex flex-wrap items-center gap-5 text-xs sm:text-sm font-medium text-base-content/85 px-1">
+                <div :class="showMobileTripDetails ? 'flex flex-wrap items-center gap-3 sm:gap-5 text-xs sm:text-sm font-medium text-base-content/85 px-1' : 'hidden lg:flex flex-wrap items-center gap-5 text-xs sm:text-sm font-medium text-base-content/85 px-1'">
                     <label class="inline-flex items-center gap-2 cursor-pointer">
                         <input v-model="includeNaOrders" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
                         <span>Also show N/A address orders</span>
@@ -1007,10 +1020,10 @@ const formatCurrency = (value) =>
 
                     <!-- Right: Sticky Live Truck Packing List & Save Action -->
                     <div class="lg:col-span-5 lg:sticky lg:top-24 rounded-box border border-primary/30 bg-white dark:bg-base-100 shadow-md overflow-hidden">
-                        <div class="px-5 py-4 bg-primary text-primary-content">
+                        <div class="px-5 py-4 bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-b dark:border-primary/25">
                             <div class="flex items-center justify-between">
                                 <span class="text-sm font-bold uppercase tracking-wider">Truck Load Sheet</span>
-                                <span class="badge badge-sm bg-primary-content text-primary font-bold border-none">
+                                <span class="badge badge-sm bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-bold border-none">
                                     {{ selectedOrders.length }} order(s)
                                 </span>
                             </div>
@@ -1030,7 +1043,7 @@ const formatCurrency = (value) =>
                             </div>
                             <div
                                 v-if="loadSummary.deliveryCosts > 0 || loadSummary.estCommission > 0"
-                                class="mt-2 pt-2 border-t border-primary-content/20 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90"
+                                class="mt-2 pt-2 border-t border-primary-content/20 dark:border-primary/25 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90"
                             >
                                 <span v-if="loadSummary.deliveryCosts > 0">
                                     Driver + Trip Exp: <strong>-{{ formatCurrency(loadSummary.deliveryCosts) }}</strong>
@@ -1246,6 +1259,9 @@ const formatCurrency = (value) =>
                                     </span>
                                     <span v-if="trip.driver_fee > 0" class="font-medium text-warning">
                                         · Driver {{ formatCurrency(trip.driver_fee) }}
+                                    </span>
+                                    <span v-else-if="trip.status !== 'completed'" class="text-base-content/60 italic">
+                                        · Driver fee TBD
                                     </span>
                                     <span v-if="trip.other_expenses > 0" class="font-medium">
                                         · Exp {{ formatCurrency(trip.other_expenses) }}
@@ -1627,12 +1643,22 @@ const formatCurrency = (value) =>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Driver Contract Fee (₱)</legend>
-                            <Input v-model.number="completeDriverFee" type="number" step="50" min="0" class="input-sm" />
+                            <legend class="fieldset-legend text-xs font-semibold flex items-center justify-between w-full">
+                                <span>Driver Contract Fee (₱)</span>
+                                <button
+                                    v-if="completeDriverDefaultFee > 0 && (completeDriverFee === '' || Number(completeDriverFee) === 0)"
+                                    type="button"
+                                    class="link link-primary text-[11px] font-semibold"
+                                    @click="completeDriverFee = completeDriverDefaultFee"
+                                >
+                                    Use {{ formatCurrency(completeDriverDefaultFee) }}
+                                </button>
+                            </legend>
+                            <Input v-model="completeDriverFee" type="number" step="50" min="0" placeholder="Enter actual fee" class="input-sm" />
                         </fieldset>
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Other Trip Expenses (₱)</legend>
-                            <Input v-model.number="completeOtherExpenses" type="number" step="50" min="0" class="input-sm" />
+                            <Input v-model="completeOtherExpenses" type="number" step="50" min="0" placeholder="0" class="input-sm" />
                         </fieldset>
                     </div>
 

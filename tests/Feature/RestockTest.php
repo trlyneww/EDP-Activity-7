@@ -290,4 +290,87 @@ class RestockTest extends TestCase
                 ->has('restocks', 0)
             );
     }
+
+    public function test_restock_records_creating_user_and_recent_check_flags_within_three_days_without_false_alarms(): void
+    {
+        $staffA = User::create([
+            'username' => 'maria',
+            'name' => 'Maria Staff',
+            'email' => 'maria@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $staffB = User::create([
+            'username' => 'jose',
+            'name' => 'Jose Staff',
+            'email' => 'jose@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+
+        $fruit = Classification::create(['name' => 'Fruit Trees']);
+        $calamansi = Plant::create(['classification_id' => $fruit->id, 'name' => 'Calamansi', 'price' => 100, 'cost_price' => 40, 'stock_quantity' => 5]);
+        $basil = Plant::create(['classification_id' => $fruit->id, 'name' => 'Basil', 'price' => 80, 'cost_price' => 30, 'stock_quantity' => 5]);
+        $mango = Plant::create(['classification_id' => $fruit->id, 'name' => 'Mango', 'price' => 250, 'cost_price' => 90, 'stock_quantity' => 5]);
+
+        $today = now()->toDateString();
+        $fourDaysAgo = now()->subDays(4)->toDateString();
+
+        // Staff A logs a stock-applied restock for Calamansi today
+        $this->actingAs($staffA)
+            ->post('/inventory/restocks/bulk', [
+                'restocked_at' => $today,
+                'source' => 'Rhose Lat',
+                'stock_applied' => true,
+                'items' => [
+                    ['plant_id' => $calamansi->id, 'quantity' => 12, 'unit_cost' => 40],
+                ],
+            ])
+            ->assertRedirect('/inventory?tab=restocks');
+
+        // Staff A logs an older restock for Basil 4 days ago (outside 3-day window)
+        $this->actingAs($staffA)
+            ->post('/inventory/restocks/bulk', [
+                'restocked_at' => $fourDaysAgo,
+                'source' => 'Older Batch',
+                'stock_applied' => true,
+                'items' => [
+                    ['plant_id' => $basil->id, 'quantity' => 8, 'unit_cost' => 30],
+                ],
+            ])
+            ->assertRedirect('/inventory?tab=restocks');
+
+        // Staff A logs a history-only entry for Mango today (should not trigger stock-restock alerts)
+        $this->actingAs($staffA)
+            ->post("/inventory/{$mango->id}/restock", [
+                'quantity' => 6,
+                'restocked_at' => $today,
+                'stock_applied' => false,
+            ])
+            ->assertRedirect();
+
+        $todayBatch = Restock::where('source', 'Rhose Lat')->firstOrFail();
+        $this->assertSame($staffA->id, $todayBatch->user_id);
+
+        // Staff B checks Calamansi -> flagged with Staff A's name, 'today', and overlapping plant
+        $this->actingAs($staffB)
+            ->getJson("/inventory/restocks/recent-check?plant_ids={$calamansi->id}&restocked_at={$today}")
+            ->assertOk()
+            ->assertJsonPath('window_days', 3)
+            ->assertJsonCount(1, 'matching_restocks')
+            ->assertJsonPath('matching_restocks.0.id', $todayBatch->id)
+            ->assertJsonPath('matching_restocks.0.when_label', 'today')
+            ->assertJsonPath('matching_restocks.0.recorded_by', 'Maria Staff')
+            ->assertJsonPath('matching_restocks.0.matching_items.0.plant_id', $calamansi->id)
+            ->assertJsonPath('matching_restocks.0.matching_items.0.quantity', 12)
+            ->assertJsonCount(1, 'recent_restocks');
+
+        // Staff B checks Basil -> no matching overlap within 3 days (4 days ago is excluded, Mango history-only is excluded)
+        $this->actingAs($staffB)
+            ->getJson("/inventory/restocks/recent-check?plant_ids={$basil->id}&restocked_at={$today}")
+            ->assertOk()
+            ->assertJsonCount(0, 'matching_restocks')
+            ->assertJsonCount(1, 'recent_restocks')
+            ->assertJsonPath('recent_restocks.0.id', $todayBatch->id);
+    }
 }

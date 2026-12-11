@@ -5,7 +5,7 @@ import Button from '@/Components/ui/Button.vue';
 import Input from '@/Components/ui/Input.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { ORDER_STATUS_LABELS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
-import { Check, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-vue-next';
+import { Check, ChevronDown, Minus, Plus, Search, ShoppingBag, Trash2, User, X } from 'lucide-vue-next';
 
 const props = defineProps({
     open: { type: Boolean, default: false },
@@ -27,6 +27,7 @@ const showCustomerDropdown = ref(false);
 const dateNa = ref(false);
 const selectedPlantId = ref(null);
 const mobileTab = ref('catalog');
+const showMobileDetails = ref(false);
 
 const totalCartUnits = computed(() =>
     form.items.reduce((acc, item) => acc + Number(item.quantity || 0), 0),
@@ -68,6 +69,7 @@ const formatCustomerLabel = (c) => (c.contact_no ? `${c.name} (${c.contact_no})`
 
 const resetForOpen = () => {
     mobileTab.value = 'catalog';
+    showMobileDetails.value = false;
     form.clearErrors();
     productSearch.value = '';
     activeCategory.value = '';
@@ -333,6 +335,16 @@ const submitOrder = async () => {
 
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
+
+const selectedCustomerSummary = computed(() => {
+    const c = customersById.value.get(Number(form.customer_id));
+    return c?.name || customerSearch.value.trim() || '';
+});
+
+const openMobileCustomerPicker = () => {
+    mobileTab.value = 'catalog';
+    showMobileDetails.value = true;
+};
 </script>
 
 <template>
@@ -341,7 +353,7 @@ const formatCurrency = (value) =>
             class="modal-box w-full h-[100dvh] max-h-[100dvh] rounded-none sm:rounded-box sm:max-w-6xl sm:w-[96vw] lg:h-[88vh] sm:max-h-[92vh] p-0 bg-white dark:bg-base-100 text-base-content border border-primary/25 shadow-2xl flex flex-col overflow-hidden"
         >
             <!-- Top Title Bar -->
-            <div class="px-4 sm:px-5 py-3 border-b border-primary/15 bg-slate-50 dark:bg-base-200 flex items-center justify-between gap-3 shrink-0">
+            <div class="px-3 sm:px-5 py-2 sm:py-3 border-b border-primary/15 bg-slate-50 dark:bg-base-200 flex items-center justify-between gap-3 shrink-0">
                 <div class="flex items-center gap-2.5 min-w-0">
                     <div class="p-1.5 rounded-lg bg-primary/15 text-primary shrink-0">
                         <ShoppingBag class="w-4 h-4" />
@@ -361,14 +373,14 @@ const formatCurrency = (value) =>
             </div>
 
             <!-- Mobile View Switcher (Catalog vs. Cart) -->
-            <div role="tablist" class="tabs tabs-box tabs-sm lg:hidden mx-4 mt-2.5 shrink-0">
+            <div role="tablist" class="tabs tabs-box tabs-sm lg:hidden mx-3 mt-2 shrink-0">
                 <button
                     type="button"
                     role="tab"
                     :class="['tab flex-1 font-semibold', mobileTab === 'catalog' ? 'tab-active' : '']"
                     @click="mobileTab = 'catalog'"
                 >
-                    Details &amp; Plants
+                    Plants
                 </button>
                 <button
                     type="button"
@@ -390,8 +402,37 @@ const formatCurrency = (value) =>
                     ]"
                 >
                     <!-- Top Controls Strip -->
-                    <div class="p-4 border-b border-primary/15 bg-white dark:bg-base-100 space-y-3 shrink-0">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div class="p-2.5 sm:p-4 border-b border-primary/15 bg-white dark:bg-base-100 space-y-2 sm:space-y-3 shrink-0">
+                        <!-- Mobile Collapsible Customer & Order Details Bar -->
+                        <button
+                            type="button"
+                            :class="[
+                                'lg:hidden w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs transition-colors',
+                                form.customer_id
+                                    ? 'border-primary/25 bg-base-200/50 text-base-content'
+                                    : 'border-warning/50 bg-warning/10 text-base-content',
+                            ]"
+                            @click="showMobileDetails = !showMobileDetails"
+                        >
+                            <span class="flex items-center gap-1.5 min-w-0 truncate">
+                                <User class="w-3.5 h-3.5 text-primary shrink-0" />
+                                <span v-if="form.customer_id" class="font-semibold truncate">
+                                    {{ selectedCustomerSummary }}
+                                </span>
+                                <span v-else class="font-semibold text-warning truncate">
+                                    Select customer &amp; details
+                                </span>
+                                <span class="text-[11px] text-base-content/65 shrink-0">
+                                    · {{ statusLabels[form.status] ?? form.status }} · {{ form.price_type }}
+                                </span>
+                            </span>
+                            <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-primary shrink-0">
+                                {{ showMobileDetails ? 'Hide' : 'Edit' }}
+                                <ChevronDown :class="['w-3.5 h-3.5 transition-transform', showMobileDetails ? 'rotate-180' : '']" />
+                            </span>
+                        </button>
+
+                        <div :class="showMobileDetails ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2' : 'hidden lg:grid lg:grid-cols-4 gap-2.5'">
                             <!-- Searchable Customer Picker -->
                             <div class="relative sm:col-span-2">
                                 <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
@@ -466,8 +507,8 @@ const formatCurrency = (value) =>
 
                         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                             <!-- Search Product -->
-                            <div class="sm:col-span-7">
-                                <label class="block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+                            <div :class="showMobileDetails ? 'sm:col-span-7' : 'col-span-12 lg:col-span-7'">
+                                <label class="hidden lg:block text-[11px] font-semibold uppercase tracking-wider text-base-content/70 mb-1">
                                     Search Product ({{ filteredPlants.length }} / {{ plants.length }})
                                 </label>
                                 <label class="input input-sm bg-white dark:bg-base-100 border-primary/30 flex items-center gap-2 w-full">
@@ -475,14 +516,14 @@ const formatCurrency = (value) =>
                                     <input
                                         v-model="productSearch"
                                         type="search"
-                                        placeholder="Type plant name or category..."
+                                        :placeholder="`Search plants (${filteredPlants.length}/${plants.length})...`"
                                         class="grow"
                                     />
                                 </label>
                             </div>
 
                             <!-- Date + N/A toggle -->
-                            <div class="sm:col-span-5">
+                            <div :class="showMobileDetails ? 'block sm:col-span-5' : 'hidden lg:block lg:col-span-5'">
                                 <div class="flex items-center justify-between mb-1">
                                     <label class="text-[11px] font-semibold uppercase tracking-wider text-base-content/70">
                                         Order Date
@@ -534,69 +575,108 @@ const formatCurrency = (value) =>
                     </div>
 
                     <!-- Clickable Plant Catalog Grid -->
-                    <div class="flex-1 min-h-56 lg:min-h-0 overflow-y-auto p-3.5">
+                    <div class="flex-1 min-h-56 lg:min-h-0 overflow-y-auto p-2.5 sm:p-3.5">
                         <div v-if="filteredPlants.length === 0" class="py-12 text-center text-sm text-base-content/60">
                             No plants match "{{ productSearch }}".
                         </div>
-                        <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                        <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-1.5 sm:gap-3">
                             <button
                                 v-for="p in filteredPlants"
                                 :key="p.id"
                                 type="button"
                                 :class="[
-                                    'text-left rounded-box border p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-2.5 bg-white dark:bg-base-100 shadow-2xs hover:border-primary hover:shadow-md',
+                                    'text-left rounded-box border px-2.5 py-2 sm:p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-1 sm:gap-2.5 bg-white dark:bg-base-100 shadow-2xs hover:border-primary hover:shadow-md',
                                     cartByPlantId.has(p.id)
                                         ? 'border-primary ring-2 ring-primary/30 bg-emerald-50/60 dark:bg-primary/10'
                                         : 'border-slate-200 dark:border-primary/20',
                                 ]"
                                 @click="addPlantToCart(p)"
                             >
-                                <div class="flex items-start justify-between gap-2">
-                                    <div class="min-w-0">
-                                        <div class="text-sm font-bold text-base-content leading-snug line-clamp-2">
+                                <!-- Mobile Compact Horizontal Card -->
+                                <div class="flex sm:hidden items-center justify-between gap-2 w-full">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="text-xs font-bold text-base-content truncate leading-tight">
                                             {{ p.name }}
                                         </div>
-                                        <div class="text-xs text-base-content/65 truncate mt-0.5">
-                                            {{ p.classification }}
+                                        <div class="flex items-center gap-1.5 text-[11px] text-base-content/65 mt-0.5 truncate">
+                                            <span class="truncate">{{ p.classification }}</span>
+                                            <span>·</span>
+                                            <span
+                                                :class="[
+                                                    'font-semibold shrink-0',
+                                                    p.stock_quantity === 0
+                                                        ? 'text-error'
+                                                        : p.stock_quantity <= 5
+                                                          ? 'text-warning'
+                                                          : 'text-success',
+                                                ]"
+                                            >
+                                                {{ p.stock_quantity }} left
+                                            </span>
                                         </div>
                                     </div>
-                                    <span
-                                        v-if="cartByPlantId.has(p.id)"
-                                        class="badge badge-primary badge-sm font-bold shrink-0"
-                                    >
-                                        ×{{ cartByPlantId.get(p.id).quantity }}
-                                    </span>
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                        <span class="text-xs font-extrabold text-primary tabular-nums">
+                                            {{ formatCurrency(resolvePlantPrice(p.id, form.price_type)) }}
+                                        </span>
+                                        <span
+                                            v-if="cartByPlantId.has(p.id)"
+                                            class="badge badge-primary badge-xs font-bold"
+                                        >
+                                            ×{{ cartByPlantId.get(p.id).quantity }}
+                                        </span>
+                                    </div>
                                 </div>
-                                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-base-200">
-                                    <span class="text-base font-extrabold text-primary">
-                                        {{ formatCurrency(resolvePlantPrice(p.id, form.price_type)) }}
-                                    </span>
-                                    <span
-                                        :class="[
-                                            'text-xs font-semibold px-2 py-0.5 rounded-full',
-                                            p.stock_quantity === 0
-                                                ? 'bg-error/15 text-error'
-                                                : p.stock_quantity <= 5
-                                                  ? 'bg-amber-500/20 text-amber-900 dark:text-warning'
-                                                  : 'bg-emerald-500/15 text-emerald-800 dark:text-success',
-                                        ]"
-                                    >
-                                        {{ p.stock_quantity }} left
-                                    </span>
+
+                                <!-- Desktop Rich Card -->
+                                <div class="hidden sm:flex sm:flex-col sm:justify-between sm:gap-2.5 sm:w-full">
+                                    <div class="flex items-start justify-between gap-2">
+                                        <div class="min-w-0">
+                                            <div class="text-sm font-bold text-base-content leading-snug line-clamp-2">
+                                                {{ p.name }}
+                                            </div>
+                                            <div class="text-xs text-base-content/65 truncate mt-0.5">
+                                                {{ p.classification }}
+                                            </div>
+                                        </div>
+                                        <span
+                                            v-if="cartByPlantId.has(p.id)"
+                                            class="badge badge-primary badge-sm font-bold shrink-0"
+                                        >
+                                            ×{{ cartByPlantId.get(p.id).quantity }}
+                                        </span>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-base-200">
+                                        <span class="text-base font-extrabold text-primary">
+                                            {{ formatCurrency(resolvePlantPrice(p.id, form.price_type)) }}
+                                        </span>
+                                        <span
+                                            :class="[
+                                                'text-xs font-semibold px-2 py-0.5 rounded-full',
+                                                p.stock_quantity === 0
+                                                    ? 'bg-error/15 text-error'
+                                                    : p.stock_quantity <= 5
+                                                      ? 'bg-amber-500/20 text-amber-900 dark:text-warning'
+                                                      : 'bg-emerald-500/15 text-emerald-800 dark:text-success',
+                                            ]"
+                                        >
+                                            {{ p.stock_quantity }} left
+                                        </span>
+                                    </div>
                                 </div>
                             </button>
                         </div>
                     </div>
 
                     <!-- Mobile Sticky Review Cart Footer -->
-                    <div class="lg:hidden px-4 py-2.5 bg-primary text-primary-content flex items-center justify-between gap-3 shrink-0">
+                    <div class="lg:hidden px-4 py-2.5 bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-t dark:border-primary/25 flex items-center justify-between gap-3 shrink-0">
                         <div class="min-w-0 text-xs">
                             <div class="font-bold">{{ formatCurrency(livePreview.net) }}</div>
                             <div class="opacity-85">{{ totalCartUnits }} plant(s) · {{ form.items.length }} line(s)</div>
                         </div>
                         <button
                             type="button"
-                            class="btn btn-sm bg-primary-content text-primary border-none font-bold"
+                            class="btn btn-sm bg-primary-content text-primary dark:bg-primary dark:text-primary-content border-none font-bold"
                             @click="mobileTab = 'cart'"
                         >
                             Review Cart ({{ totalCartUnits }})
@@ -612,7 +692,7 @@ const formatCurrency = (value) =>
                     ]"
                 >
                     <!-- Grand Total Summary Banner -->
-                    <div class="px-4 py-3 bg-primary text-primary-content shrink-0">
+                    <div class="px-4 py-3 bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-b dark:border-primary/25 shrink-0">
                         <div class="flex items-baseline justify-between gap-2">
                             <span class="text-[11px] font-semibold uppercase tracking-wider opacity-85">Grand Total</span>
                             <span class="text-xl font-bold">{{ formatCurrency(livePreview.net) }}</span>
@@ -626,6 +706,16 @@ const formatCurrency = (value) =>
                             </span>
                         </div>
                     </div>
+
+                    <button
+                        v-if="!form.customer_id"
+                        type="button"
+                        class="lg:hidden px-3 py-2 bg-warning/15 border-b border-warning/30 text-xs font-semibold text-warning text-left flex items-center justify-between gap-2 shrink-0"
+                        @click="openMobileCustomerPicker"
+                    >
+                        <span>Customer not selected yet — Tap to choose customer</span>
+                        <User class="w-3.5 h-3.5 shrink-0" />
+                    </button>
 
                     <!-- Order Discount / Personnel / Commission Strip -->
                     <div class="grid grid-cols-3 gap-2 px-4 py-2.5 border-b border-primary/15 bg-slate-50 dark:bg-base-200/50 shrink-0">

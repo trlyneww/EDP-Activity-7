@@ -99,7 +99,7 @@ const barHeight = (value) => {
                         <div
                             v-if="hoveredIndex === idx"
                             :class="[
-                                'absolute top-0 z-20 whitespace-nowrap rounded-box bg-neutral text-neutral-content px-3 py-1.5 text-[11px] shadow-md pointer-events-none',
+                                'absolute top-0 z-20 whitespace-nowrap rounded-box bg-neutral text-neutral-content border border-primary/25 px-3 py-1.5 text-[11px] shadow-md pointer-events-none',
                                 normalized.length > 1 && idx === 0
                                     ? 'left-0'
                                     : normalized.length > 1 && idx === normalized.length - 1

@@ -169,25 +169,25 @@ const formatCurrency = (value) =>
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Customers</h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Customers</h1>
+        </template>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <Link href="/orders/quick-entry" class="btn btn-xs sm:btn-sm btn-outline btn-primary gap-1.5">
-                        <Zap class="w-4 h-4" />
-                        <span class="hidden sm:inline">Quick Entry</span>
-                        <span class="sm:hidden">Quick</span>
-                    </Link>
-                    <a href="/customers/export/csv" class="btn btn-xs sm:btn-sm btn-outline btn-primary">
-                        <Download class="w-4 h-4" />
-                        <span class="hidden sm:inline">Export CSV</span>
-                        <span class="sm:hidden">CSV</span>
-                    </a>
-                    <Button size="sm" @click="openCreate">
-                        <Plus class="w-4 h-4" />
-                        Add Customer
-                    </Button>
-                </div>
+        <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+                <Link href="/orders/quick-entry" class="btn btn-sm btn-outline btn-primary gap-1.5">
+                    <Zap class="w-4 h-4" />
+                    <span class="hidden sm:inline">Quick Entry</span>
+                    <span class="sm:hidden">Quick</span>
+                </Link>
+                <a href="/customers/export/csv" class="btn btn-sm btn-outline btn-primary">
+                    <Download class="w-4 h-4" />
+                    <span class="hidden sm:inline">Export CSV</span>
+                    <span class="sm:hidden">CSV</span>
+                </a>
+                <Button size="sm" @click="openCreate">
+                    <Plus class="w-4 h-4" />
+                    Add Customer
+                </Button>
             </div>
         </template>
 
@@ -224,50 +224,50 @@ const formatCurrency = (value) =>
 
         <Card>
             <!-- Mobile Card View -->
-            <div class="md:hidden space-y-3">
+            <div class="md:hidden space-y-2">
                 <div v-if="customers.data.length === 0" class="py-8 text-center text-sm text-base-content/65">
                     No customer profiles match this filter.
                 </div>
                 <div
                     v-for="c in customers.data"
                     :key="`mob-${c.id}`"
-                    class="rounded-box border border-primary/20 bg-base-100 p-3.5 space-y-2 shadow-2xs"
+                    class="rounded-box border border-primary/20 bg-base-100 p-2.5 space-y-2 shadow-2xs"
                 >
                     <div class="flex items-start justify-between gap-2">
-                        <div class="min-w-0">
-                            <div class="font-semibold text-base-content truncate">{{ c.full_name }}</div>
-                            <div v-if="c.fb_name" class="text-xs font-medium text-primary truncate">FB: {{ c.fb_name }}</div>
-                        </div>
-                        <div class="text-right shrink-0">
-                            <div class="font-semibold text-sm text-base-content">{{ formatCurrency(c.total_spent) }}</div>
-                            <div class="text-[11px] text-base-content/65">{{ c.orders_count }} order(s)</div>
-                        </div>
-                    </div>
-
-                    <div class="space-y-1 text-xs text-base-content/75">
-                        <a
-                            v-if="c.contact_no"
-                            :href="`tel:${c.contact_no}`"
-                            class="inline-flex items-center gap-1.5 text-primary font-medium hover:underline"
-                        >
-                            <Phone class="w-3.5 h-3.5 shrink-0" />
-                            {{ c.contact_no }}
-                        </a>
-                        <div v-if="c.address || c.landmark" class="flex items-start gap-1.5">
-                            <MapPin class="w-3.5 h-3.5 shrink-0 mt-0.5 text-base-content/50" />
-                            <div class="min-w-0">
-                                <div>{{ c.address || 'No address' }}</div>
-                                <div v-if="c.landmark" class="text-[11px] text-base-content/60">Landmark: {{ c.landmark }}</div>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-sm text-base-content truncate leading-tight">
+                                <span>{{ c.full_name }}</span>
+                                <span v-if="c.fb_name" class="text-[11px] font-medium text-primary ml-1.5">· {{ c.fb_name }}</span>
+                            </div>
+                            <div class="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-base-content/75">
+                                <span v-if="c.address" class="inline-flex items-center gap-1 min-w-0">
+                                    <MapPin class="w-3 h-3 text-primary shrink-0" />
+                                    <span class="truncate">{{ c.address }}</span>
+                                </span>
+                                <a
+                                    v-if="c.contact_no"
+                                    :href="`tel:${c.contact_no}`"
+                                    class="inline-flex items-center gap-1 text-primary font-medium hover:underline shrink-0"
+                                >
+                                    <Phone class="w-3 h-3 shrink-0" />
+                                    {{ c.contact_no }}
+                                </a>
                             </div>
                         </div>
+                        <div class="text-right shrink-0">
+                            <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
+                                {{ formatCurrency(c.total_spent) }}
+                            </div>
+                            <div class="text-[11px] text-base-content/65 tabular-nums">{{ c.orders_count }} order(s)</div>
+                        </div>
                     </div>
 
-                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-base-200">
+                    <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
                         <select
                             :value="c.lead_status"
                             :class="[
-                                'select select-xs rounded-full font-semibold border px-3 w-auto min-w-32 shadow-2xs',
-                                LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-28 shadow-2xs',
+                                LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
                             ]"
                             @change="changeLeadStatus(c, $event.target.value, $event)"
                         >
@@ -281,14 +281,14 @@ const formatCurrency = (value) =>
                             </option>
                         </select>
 
-                        <div class="flex items-center gap-1">
-                            <Button size="xs" variant="ghost" title="Order History" @click="openHistory(c.id)">
+                        <div class="flex items-center gap-0.5 shrink-0">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Order History" @click="openHistory(c.id)">
                                 <History class="w-4 h-4 text-primary" />
                             </Button>
-                            <Button size="xs" variant="ghost" title="Edit" @click="openEdit(c)">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Edit" @click="openEdit(c)">
                                 <Edit3 class="w-4 h-4" />
                             </Button>
-                            <Button size="xs" variant="ghost" title="Delete" @click="deleteCustomer(c)">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Delete" @click="deleteCustomer(c)">
                                 <Trash2 class="w-4 h-4 text-error" />
                             </Button>
                         </div>
@@ -325,7 +325,7 @@ const formatCurrency = (value) =>
                                     :value="c.lead_status"
                                     :class="[
                                         'select select-xs rounded-full font-semibold border px-3 w-auto min-w-32 shadow-2xs',
-                                        LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                        LEAD_STATUS_BUBBLE_CLASS[c.lead_status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
                                     ]"
                                     @change="changeLeadStatus(c, $event.target.value, $event)"
                                 >

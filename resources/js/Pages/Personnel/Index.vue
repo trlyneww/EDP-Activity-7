@@ -7,6 +7,8 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     PERSONNEL_STATUS_LABELS,
@@ -258,6 +260,42 @@ const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
 
 const formatRatePct = (rate) => `${Number(((Number(rate || 0)) * 100).toFixed(1))}%`;
+
+const personnelStats = computed(() => [
+    {
+        label: 'Active Staff',
+        mobileLabel: 'Active',
+        value: `${props.summary.active_personnel} / ${props.summary.total_personnel}`,
+        desc: `${props.summary.total_assigned_orders} orders · ${props.summary.total_completed_trips} trips`,
+    },
+    {
+        label: 'Sales Commissions',
+        mobileLabel: 'Comm.',
+        value: formatCurrency(props.summary.total_commissions),
+        mobileValue: formatCompactCurrency(props.summary.total_commissions),
+        valueClass: 'text-info',
+        desc: 'From sales handlers',
+        title: formatCurrency(props.summary.total_commissions),
+    },
+    {
+        label: 'Driver Trip Fees',
+        mobileLabel: 'Drivers',
+        value: formatCurrency(props.summary.total_driver_fees),
+        mobileValue: formatCompactCurrency(props.summary.total_driver_fees),
+        valueClass: 'text-warning',
+        desc: 'Per completed delivery',
+        title: formatCurrency(props.summary.total_driver_fees),
+    },
+    {
+        label: 'Total Staff Pay',
+        mobileLabel: 'Total Pay',
+        value: formatCurrency(props.summary.total_earnings),
+        mobileValue: formatCompactCurrency(props.summary.total_earnings),
+        valueClass: 'text-primary',
+        desc: 'Commissions + driver contracts',
+        title: formatCurrency(props.summary.total_earnings),
+    },
+]);
 </script>
 
 <template>
@@ -265,40 +303,17 @@ const formatRatePct = (rate) => `${Number(((Number(rate || 0)) * 100).toFixed(1)
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Personnel</h1>
-
-                <Button size="sm" @click="openCreate">
-                    <Plus class="w-4 h-4" />
-                    Add Personnel
-                </Button>
-            </div>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Personnel</h1>
         </template>
 
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Active Staff</div>
-                <div class="stat-value text-2xl">{{ summary.active_personnel }} / {{ summary.total_personnel }}</div>
-                <div class="stat-desc text-base-content/65">
-                    {{ summary.total_assigned_orders }} orders · {{ summary.total_completed_trips }} trips
-                </div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Sales Commissions</div>
-                <div class="stat-value text-2xl text-info">{{ formatCurrency(summary.total_commissions) }}</div>
-                <div class="stat-desc text-base-content/65">From sales handlers</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Driver Trip Fees</div>
-                <div class="stat-value text-2xl text-warning">{{ formatCurrency(summary.total_driver_fees) }}</div>
-                <div class="stat-desc text-base-content/65">Per completed delivery</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Total Staff Pay</div>
-                <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.total_earnings) }}</div>
-                <div class="stat-desc text-base-content/65">Commissions + driver contracts</div>
-            </div>
-        </div>
+        <template #actions>
+            <Button size="sm" @click="openCreate">
+                <Plus class="w-4 h-4" />
+                Add Personnel
+            </Button>
+        </template>
+
+        <CompactStatStrip :items="personnelStats" />
 
         <Card>
             <div class="flex flex-wrap items-end gap-3">
@@ -461,7 +476,7 @@ const formatRatePct = (rate) => `${Number(((Number(rate || 0)) * 100).toFixed(1)
                             :value="p.status"
                             :class="[
                                 'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
-                                PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
                             ]"
                             @change="changePersonnelStatus(p, $event.target.value, $event)"
                         >
@@ -532,7 +547,7 @@ const formatRatePct = (rate) => `${Number(((Number(rate || 0)) * 100).toFixed(1)
                                     :value="p.status"
                                     :class="[
                                         'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
-                                        PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45',
+                                        PERSONNEL_STATUS_BUBBLE_CLASS[p.status] ?? 'bg-slate-500/20 text-slate-900 border-slate-500/45 dark:bg-slate-400/20 dark:text-slate-200 dark:border-slate-400/45',
                                     ]"
                                     @change="changePersonnelStatus(p, $event.target.value, $event)"
                                 >

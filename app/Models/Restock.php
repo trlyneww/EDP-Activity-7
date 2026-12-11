@@ -11,6 +11,7 @@ class Restock extends Model
     protected $fillable = [
         'restocked_at',
         'supplier_id',
+        'user_id',
         'source',
         'notes',
         'stock_applied',
@@ -30,6 +31,11 @@ class Restock extends Model
     public function supplier(): BelongsTo
     {
         return $this->belongsTo(Supplier::class);
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
     }
 
     public function items(): HasMany

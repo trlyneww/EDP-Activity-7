@@ -4,7 +4,9 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import ActivityTrendChart from '@/Components/Reports/ActivityTrendChart.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { formatMonthLabel, formatShortDay } from '@/lib/trendSeries';
 import {
     ChevronDown,
@@ -153,90 +155,83 @@ const summary = computed(() => props.analytics?.summary ?? {});
 
 const formatCurrency = (val) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(val || 0));
+
+const restockStats = computed(() => [
+    {
+        label: 'Restock Spend',
+        mobileLabel: 'Spend',
+        value: formatCurrency(summary.value.total_restock_spend),
+        mobileValue: formatCompactCurrency(summary.value.total_restock_spend),
+        valueClass: 'text-primary',
+        desc: `Avg ${formatCurrency(summary.value.avg_batch_cost)} / batch`,
+        icon: Wallet,
+        iconClass: 'text-primary',
+        title: formatCurrency(summary.value.total_restock_spend),
+    },
+    {
+        label: 'Units Restocked',
+        mobileLabel: 'Units',
+        value: summary.value.total_units ?? 0,
+        desc: `${summary.value.batch_count ?? 0} batch(es)`,
+        icon: PackagePlus,
+        iconClass: 'text-secondary',
+    },
+    {
+        label: 'Batch Breakdown',
+        mobileLabel: 'Batches',
+        value: summary.value.stock_applied_batches ?? 0,
+        desc: `Stock Added · ${summary.value.history_only_batches ?? 0} History Only`,
+        icon: Layers,
+        iconClass: 'text-accent',
+    },
+    {
+        label: 'Combined Supplier Spend',
+        mobileLabel: 'Suppliers',
+        value: formatCurrency(summary.value.combined_supplier_spend),
+        mobileValue: formatCompactCurrency(summary.value.combined_supplier_spend),
+        desc: `Includes ${formatCurrency(summary.value.delivery_sourcing_spend)} trip sourcing`,
+        icon: Store,
+        iconClass: 'text-warning',
+        title: formatCurrency(summary.value.combined_supplier_spend),
+    },
+]);
 </script>
 
 <template>
-    <div class="space-y-6">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-                <span class="text-xs font-semibold uppercase tracking-wider text-base-content/70">Restock Records:</span>
-                <div class="join">
-                    <button
-                        type="button"
-                        :class="['btn btn-xs join-item', restockMode === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                        @click="emit('change-mode', 'all')"
-                    >
-                        All Restocks
-                    </button>
-                    <button
-                        type="button"
-                        :class="['btn btn-xs join-item', restockMode === 'stock_applied' ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                        @click="emit('change-mode', 'stock_applied')"
-                    >
-                        Stock Added Only
-                    </button>
-                    <button
-                        type="button"
-                        :class="['btn btn-xs join-item', restockMode === 'history_only' ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                        @click="emit('change-mode', 'history_only')"
-                    >
-                        History Only (Past)
-                    </button>
-                </div>
-            </div>
-
-            <Button
-                size="sm"
-                variant="outline"
-                :disabled="generatingType === 'Restock Report'"
-                @click="emit('export-restocks')"
-            >
-                <FileSpreadsheet class="w-4 h-4" />
-                {{ generatingType === 'Restock Report' ? 'Generating...' : 'Export Restock Report' }}
-            </Button>
-        </div>
-
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-figure text-primary">
-                    <Wallet class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Restock Spend</div>
-                <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.total_restock_spend) }}</div>
-                <div class="stat-desc text-base-content/65">Avg {{ formatCurrency(summary.avg_batch_cost) }} / batch</div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-secondary">
-                    <PackagePlus class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Units Restocked</div>
-                <div class="stat-value text-2xl">{{ summary.total_units ?? 0 }}</div>
-                <div class="stat-desc text-base-content/65">{{ summary.batch_count ?? 0 }} batch(es)</div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-accent">
-                    <Layers class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Batch Breakdown</div>
-                <div class="stat-value text-2xl">{{ summary.stock_applied_batches ?? 0 }}</div>
-                <div class="stat-desc text-base-content/65">
-                    Stock Added · {{ summary.history_only_batches ?? 0 }} History Only
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-warning">
-                    <Store class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Combined Supplier Spend</div>
-                <div class="stat-value text-2xl">{{ formatCurrency(summary.combined_supplier_spend) }}</div>
-                <div class="stat-desc text-base-content/65">
-                    Includes {{ formatCurrency(summary.delivery_sourcing_spend) }} trip sourcing
-                </div>
+    <div class="space-y-4 lg:space-y-6">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-primary/20 bg-base-100 p-1.5 shadow-2xs">
+            <span class="hidden sm:inline text-xs font-semibold uppercase tracking-wider text-base-content/70 pl-1.5">
+                Restock Records
+            </span>
+            <div class="join grid grid-cols-3 w-full sm:w-auto">
+                <button
+                    type="button"
+                    :class="['btn btn-xs sm:btn-sm join-item', restockMode === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                    @click="emit('change-mode', 'all')"
+                >
+                    <span class="sm:hidden">All</span>
+                    <span class="hidden sm:inline">All Restocks</span>
+                </button>
+                <button
+                    type="button"
+                    :class="['btn btn-xs sm:btn-sm join-item', restockMode === 'stock_applied' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                    @click="emit('change-mode', 'stock_applied')"
+                >
+                    <span class="sm:hidden">Stock Added</span>
+                    <span class="hidden sm:inline">Stock Added Only</span>
+                </button>
+                <button
+                    type="button"
+                    :class="['btn btn-xs sm:btn-sm join-item', restockMode === 'history_only' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                    @click="emit('change-mode', 'history_only')"
+                >
+                    <span class="sm:hidden">History</span>
+                    <span class="hidden sm:inline">History Only (Past)</span>
+                </button>
             </div>
         </div>
+
+        <CompactStatStrip :items="restockStats" />
 
         <Card>
             <template #header>

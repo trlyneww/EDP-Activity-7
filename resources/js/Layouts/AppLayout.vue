@@ -218,28 +218,12 @@ const toggleMenu = (key) => {
     openMenus.value[key] = !openMenus.value[key];
 };
 
-const openMobileDrawer = () => {
-    const el = document.getElementById('rootstock-drawer');
-    if (el && 'checked' in el) {
-        el.checked = true;
-    }
-};
-
 const closeMobileDrawer = () => {
     const el = document.getElementById('rootstock-drawer');
     if (el && 'checked' in el) {
         el.checked = false;
     }
 };
-
-const activeDockKey = computed(() => {
-    const { pathname, tab } = parsePathAndTab(currentUrl.value);
-    if (pathname === '/') return 'dashboard';
-    if (pathname === '/orders/quick-entry') return 'quick_entry';
-    if (pathname === '/orders' && tab === 'deliveries') return 'deliveries';
-    if (pathname.startsWith('/orders')) return 'orders';
-    return 'menu';
-});
 
 const { confirmAction } = useConfirm();
 
@@ -262,7 +246,7 @@ const logout = async () => {
         <input id="rootstock-drawer" type="checkbox" class="drawer-toggle" />
 
         <div class="drawer-content flex flex-col min-w-0">
-            <header class="navbar bg-base-100 border-b border-primary/15 px-3 sm:px-4 lg:px-8 py-2 min-h-14 lg:min-h-18 sticky top-0 z-30 gap-2 sm:gap-3 print:hidden">
+            <header class="navbar bg-base-100 border-b border-primary/15 px-3 sm:px-4 lg:px-8 py-0 h-14 min-h-0 lg:h-16 sticky top-0 z-30 gap-2 sm:gap-3 print:hidden">
                 <div class="flex-none lg:hidden">
                     <label for="rootstock-drawer" aria-label="open sidebar" class="btn btn-ghost btn-square btn-sm sm:btn-md drawer-button">
                         <Menu class="w-5 h-5" />
@@ -271,7 +255,7 @@ const logout = async () => {
 
                 <div class="flex-1 min-w-0">
                     <slot name="header">
-                        <h1 class="font-display text-lg uppercase text-primary">Leni's Nursery</h1>
+                        <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Leni's Nursery</h1>
                     </slot>
                 </div>
 
@@ -293,7 +277,7 @@ const logout = async () => {
                 </div>
             </header>
 
-            <main class="p-3 sm:p-4 lg:p-8 pb-24 lg:pb-8 space-y-5 lg:space-y-6 flex-1 min-w-0">
+            <main class="p-3 sm:p-4 lg:p-8 pb-6 lg:pb-8 space-y-4 lg:space-y-6 flex-1 min-w-0">
                 <div v-if="flash.success" role="alert" class="alert alert-success shadow-sm">
                     <CheckCircle2 class="w-4 h-4 shrink-0" />
                     <span class="text-sm font-medium">{{ flash.success }}</span>
@@ -304,48 +288,29 @@ const logout = async () => {
                     <span class="text-sm font-medium">{{ flash.error }}</span>
                 </div>
 
+                <div v-if="$slots.actions" class="flex flex-wrap items-center justify-between gap-2 print:hidden">
+                    <slot name="actions" />
+                </div>
+
                 <slot />
             </main>
-
-            <div class="dock dock-sm lg:hidden bg-base-100 border-t border-primary/15 text-base-content/75 z-30 shadow-lg print:hidden">
-                <Link href="/" :class="activeDockKey === 'dashboard' ? 'dock-active text-primary' : ''">
-                    <LayoutDashboard class="w-5 h-5" />
-                    <span class="dock-label text-[10px]">Dashboard</span>
-                </Link>
-                <Link href="/orders/quick-entry" :class="activeDockKey === 'quick_entry' ? 'dock-active text-primary' : ''">
-                    <Zap class="w-5 h-5" />
-                    <span class="dock-label text-[10px]">Quick</span>
-                </Link>
-                <Link href="/orders" :class="activeDockKey === 'orders' ? 'dock-active text-primary' : ''">
-                    <ShoppingBag class="w-5 h-5" />
-                    <span class="dock-label text-[10px]">Orders</span>
-                </Link>
-                <Link href="/orders?tab=deliveries" :class="activeDockKey === 'deliveries' ? 'dock-active text-primary' : ''">
-                    <Truck class="w-5 h-5" />
-                    <span class="dock-label text-[10px]">Deliveries</span>
-                </Link>
-                <button type="button" :class="activeDockKey === 'menu' ? 'dock-active text-primary' : ''" @click="openMobileDrawer">
-                    <Menu class="w-5 h-5" />
-                    <span class="dock-label text-[10px]">Menu</span>
-                </button>
-            </div>
         </div>
 
         <div class="drawer-side z-40 print:hidden">
             <label for="rootstock-drawer" aria-label="close sidebar" class="drawer-overlay"></label>
 
-            <aside class="w-68 min-h-full bg-primary text-primary-content flex flex-col shadow-xl">
-                <div class="px-5 py-5 border-b border-primary-content/15 flex items-center gap-3">
+            <aside class="w-68 min-h-full bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-r dark:border-primary/20 flex flex-col shadow-xl">
+                <div class="px-5 py-5 border-b border-primary-content/15 dark:border-primary/20 flex items-center gap-3">
                     <img
                         src="/images/logo.png"
                         alt="Leni's Nursery"
                         class="h-11 w-11 rounded-full object-contain shrink-0"
                     />
                     <div class="min-w-0">
-                        <div class="font-display text-base tracking-wide text-primary-content leading-tight">
+                        <div class="font-display text-base tracking-wide text-primary-content dark:text-neutral-content leading-tight">
                             Leni's Nursery
                         </div>
-                        <div class="text-[11px] font-medium text-primary-content/75">
+                        <div class="text-[11px] font-medium text-primary-content/75 dark:text-neutral-content/70">
                             Plant Nursery · v2
                         </div>
                     </div>
@@ -359,8 +324,8 @@ const logout = async () => {
                                 :class="[
                                     'flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm transition-colors w-full',
                                     item.match(currentUrl)
-                                        ? 'bg-primary-content/15 text-primary-content font-semibold'
-                                        : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content',
+                                        ? 'bg-primary-content/15 text-primary-content dark:bg-primary/20 dark:text-neutral-content font-semibold'
+                                        : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/85 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
                                 ]"
                                 @click="toggleMenu(item.key)"
                             >
@@ -376,15 +341,15 @@ const logout = async () => {
                                 />
                             </button>
 
-                            <ul v-show="openMenus[item.key]" class="mt-1 ml-3 pl-2.5 border-l border-primary-content/20 space-y-1">
+                            <ul v-show="openMenus[item.key]" class="mt-1 ml-3 pl-2.5 border-l border-primary-content/20 dark:border-primary/25 space-y-1">
                                 <li v-for="child in item.children" :key="child.label">
                                     <Link
                                         :href="child.href"
                                         :class="[
                                             'flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors',
                                             child.match(currentUrl)
-                                                ? 'bg-primary-content text-primary font-semibold shadow-xs'
-                                                : 'text-primary-content/85 hover:bg-primary-content/15 hover:text-primary-content',
+                                                ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
+                                                : 'text-primary-content/85 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/80 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
                                         ]"
                                         @click="closeMobileDrawer"
                                     >
@@ -401,8 +366,8 @@ const logout = async () => {
                             :class="[
                                 'flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm transition-colors',
                                 item.match && item.match(currentUrl)
-                                    ? 'bg-primary-content text-primary font-semibold shadow-xs'
-                                    : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content',
+                                    ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
+                                    : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/85 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
                             ]"
                             @click="closeMobileDrawer"
                         >
@@ -412,15 +377,15 @@ const logout = async () => {
                     </li>
                 </ul>
 
-                <div class="p-4 border-t border-primary-content/15 space-y-2.5">
-                    <div v-if="user" class="px-3 py-2 rounded-lg bg-primary-content/10 border border-primary-content/15">
-                        <div class="text-xs font-semibold text-primary-content truncate">{{ user.name }}</div>
-                        <div class="text-[11px] text-primary-content/75 truncate">{{ user.email }}</div>
+                <div class="p-4 border-t border-primary-content/15 dark:border-primary/20 space-y-2.5">
+                    <div v-if="user" class="px-3 py-2 rounded-lg bg-primary-content/10 border border-primary-content/15 dark:bg-base-100/70 dark:border-primary/20">
+                        <div class="text-xs font-semibold text-primary-content dark:text-neutral-content truncate">{{ user.name }}</div>
+                        <div class="text-[11px] text-primary-content/75 dark:text-neutral-content/70 truncate">{{ user.email }}</div>
                     </div>
                     <button
                         v-if="user"
                         type="button"
-                        class="btn btn-sm btn-ghost w-full justify-start gap-2.5 text-primary-content hover:bg-primary-content/15"
+                        class="btn btn-sm btn-ghost w-full justify-start gap-2.5 text-primary-content hover:bg-primary-content/15 dark:text-neutral-content dark:hover:bg-primary/15"
                         @click="logout"
                     >
                         <LogOut class="w-4 h-4" />

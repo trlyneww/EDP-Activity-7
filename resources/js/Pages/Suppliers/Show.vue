@@ -6,6 +6,8 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     ArrowLeft,
@@ -257,6 +259,41 @@ const formatCurrency = (value) =>
     value === null || value === undefined
         ? '—'
         : new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value));
+
+const supplierDetailStats = computed(() => [
+    {
+        label: 'Matched Nursery Plants',
+        mobileLabel: 'Matched',
+        value: props.supplier.priced_plants_count,
+        valueClass: 'text-primary',
+        desc: `+ ${props.supplier.catalog_items_count ?? 0} extra sizes / unlisted`,
+    },
+    {
+        label: 'Inventory Restocks',
+        mobileLabel: 'Restocks',
+        value: formatCurrency(props.supplier.restock_spend),
+        mobileValue: formatCompactCurrency(props.supplier.restock_spend),
+        desc: `${props.supplier.restocks_count} batch(es)`,
+        title: formatCurrency(props.supplier.restock_spend),
+    },
+    {
+        label: 'Delivery Sourcing',
+        mobileLabel: 'Sourcing',
+        value: formatCurrency(props.supplier.sourcing_spend),
+        mobileValue: formatCompactCurrency(props.supplier.sourcing_spend),
+        valueClass: 'text-warning',
+        desc: `${props.supplier.sourcing_trips_count} trip(s)`,
+        title: formatCurrency(props.supplier.sourcing_spend),
+    },
+    {
+        label: 'Combined Total Spend',
+        mobileLabel: 'Total',
+        value: formatCurrency(props.supplier.total_spend),
+        mobileValue: formatCompactCurrency(props.supplier.total_spend),
+        valueClass: 'text-success',
+        title: formatCurrency(props.supplier.total_spend),
+    },
+]);
 </script>
 
 <template>
@@ -264,28 +301,27 @@ const formatCurrency = (value) =>
 
     <AppLayout>
         <template #header>
+            <div class="flex items-center gap-2 min-w-0">
+                <Link href="/suppliers" class="btn btn-ghost btn-sm btn-square shrink-0" title="Back to Suppliers">
+                    <ArrowLeft class="w-4 h-4" />
+                </Link>
+                <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">{{ supplier.name }}</h1>
+            </div>
+        </template>
+
+        <template #actions>
             <div class="flex flex-wrap items-center justify-between gap-3 w-full">
-                <div class="flex items-center gap-3 min-w-0">
-                    <Link href="/suppliers" class="btn btn-ghost btn-sm btn-square" title="Back to Suppliers">
-                        <ArrowLeft class="w-4 h-4" />
-                    </Link>
-                    <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h1 class="font-display text-lg uppercase text-primary truncate">{{ supplier.name }}</h1>
-                            <Badge :variant="supplier.status === 'active' ? 'success' : 'default'">
-                                {{ supplier.status }}
-                            </Badge>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/70 mt-0.5">
-                            <span v-if="supplier.contact_no" class="inline-flex items-center gap-1">
-                                <Phone class="w-3 h-3" /> {{ supplier.contact_no }}
-                            </span>
-                            <span v-if="supplier.location" class="inline-flex items-center gap-1">
-                                <MapPin class="w-3 h-3" /> {{ supplier.location }}
-                            </span>
-                            <span v-if="supplier.notes">· {{ supplier.notes }}</span>
-                        </div>
-                    </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/70 min-w-0">
+                    <Badge :variant="supplier.status === 'active' ? 'success' : 'default'">
+                        {{ supplier.status }}
+                    </Badge>
+                    <span v-if="supplier.contact_no" class="inline-flex items-center gap-1">
+                        <Phone class="w-3 h-3" /> {{ supplier.contact_no }}
+                    </span>
+                    <span v-if="supplier.location" class="inline-flex items-center gap-1">
+                        <MapPin class="w-3 h-3" /> {{ supplier.location }}
+                    </span>
+                    <span v-if="supplier.notes" class="truncate">· {{ supplier.notes }}</span>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
@@ -305,27 +341,7 @@ const formatCurrency = (value) =>
             </div>
         </template>
 
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Matched Nursery Plants</div>
-                <div class="stat-value text-2xl text-primary">{{ supplier.priced_plants_count }}</div>
-                <div class="stat-desc text-base-content/60">+ {{ supplier.catalog_items_count ?? 0 }} extra sizes / unlisted</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Inventory Restocks</div>
-                <div class="stat-value text-2xl">{{ formatCurrency(supplier.restock_spend) }}</div>
-                <div class="stat-desc text-base-content/60">{{ supplier.restocks_count }} batch(es)</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Delivery Sourcing</div>
-                <div class="stat-value text-2xl text-warning">{{ formatCurrency(supplier.sourcing_spend) }}</div>
-                <div class="stat-desc text-base-content/60">{{ supplier.sourcing_trips_count }} trip(s)</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Combined Total Spend</div>
-                <div class="stat-value text-2xl text-success">{{ formatCurrency(supplier.total_spend) }}</div>
-            </div>
-        </div>
+        <CompactStatStrip :items="supplierDetailStats" />
 
         <Card>
             <div class="flex flex-wrap items-center justify-between gap-4">

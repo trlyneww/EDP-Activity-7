@@ -245,4 +245,67 @@ class DeliveryScheduleTest extends TestCase
         $this->assertNull($deliveredUnbatched->fresh()->delivery_id);
         $this->assertDatabaseHas('orders', ['id' => $deliveredUnbatched->id]);
     }
+
+    public function test_scheduled_delivery_keeps_blank_driver_fee_tbd_until_completed(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Trees']);
+        $plant = Plant::create(['classification_id' => $class->id, 'name' => 'Calamansi', 'price' => 200, 'cost_price' => 80, 'stock_quantity' => 10]);
+        $driver = Personnel::create([
+            'first_name' => 'Marco',
+            'last_name' => 'Diaz',
+            'role' => 'driver',
+            'default_trip_fee' => 1000,
+            'status' => 'active',
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Ana',
+            'last_name' => 'Reyes',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 200, 'cost_price' => 80]);
+
+        // Scheduling with a driver and blank driver_fee leaves driver_fee unsettled (0.0) until completion
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-12',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => null,
+                'status' => 'scheduled',
+                'order_ids' => [$order->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries');
+
+        $trip = Delivery::firstOrFail();
+        $this->assertSame('scheduled', $trip->status);
+        $this->assertEquals(0.0, (float) $trip->driver_fee);
+
+        // Finalizing the trip records the actual driver fee
+        $this->actingAs($user)
+            ->post("/deliveries/{$trip->id}/complete", [
+                'personnel_id' => $driver->id,
+                'driver_fee' => 750,
+                'other_expenses' => 0,
+                'delivery_date' => '2026-12-12',
+            ])
+            ->assertRedirect('/orders?tab=deliveries');
+
+        $trip->refresh();
+        $this->assertSame('completed', $trip->status);
+        $this->assertEquals(750.0, (float) $trip->driver_fee);
+    }
 }

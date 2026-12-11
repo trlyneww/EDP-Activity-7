@@ -13,6 +13,7 @@ use App\Models\SupplierPlantPrice;
 use App\Services\RestockService;
 use App\Services\StockLotService;
 use App\Services\SupplierService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -183,6 +184,7 @@ class InventoryController extends Controller
         $restock = $restockService->recordRestock([
             'restocked_at' => $validated['restocked_at'] ?? now()->toDateString(),
             'supplier_id' => $validated['supplier_id'] ?? null,
+            'user_id' => $request->user()?->id,
             'source' => $validated['source'] ?? null,
             'notes' => $validated['notes'] ?? null,
             'stock_applied' => $stockApplied,
@@ -205,13 +207,28 @@ class InventoryController extends Controller
 
     public function bulkRestock(BulkRestockRequest $request, RestockService $restockService): RedirectResponse
     {
-        $restock = $restockService->recordRestock($request->validated());
+        $payload = $request->validated();
+        $payload['user_id'] = $request->user()?->id;
+        $restock = $restockService->recordRestock($payload);
         $count = $restock->items->count();
         $modeNote = $restock->stock_applied ? 'stock updated' : 'history only';
 
         return redirect()
             ->to('/inventory?tab=restocks')
             ->with('success', "Restock batch #{$restock->id} recorded ({$count} plant(s), {$restock->total_units} units on {$restock->restocked_at}, {$modeNote}).");
+    }
+
+    public function checkRecentRestocks(Request $request, RestockService $restockService): JsonResponse
+    {
+        $rawIds = $request->query('plant_ids', '');
+        $plantIds = is_array($rawIds)
+            ? $rawIds
+            : array_filter(explode(',', (string) $rawIds), fn (string $v) => trim($v) !== '');
+
+        $rawDate = trim((string) $request->query('restocked_at', ''));
+        $restockedAt = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawDate) ? $rawDate : null;
+
+        return response()->json($restockService->findRecentRestocks($plantIds, $restockedAt, 3));
     }
 
     public function destroyRestock(Restock $restock, RestockService $restockService): RedirectResponse

@@ -198,4 +198,87 @@ class OrdersTest extends TestCase
                 ->where('orders.data.0.status', 'delivered')
             );
     }
+
+    public function test_orders_can_be_sorted_and_searched_by_customer_address(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Trees']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Calamansi',
+            'price' => 100,
+            'cost_price' => 40,
+            'stock_quantity' => 20,
+        ]);
+
+        $sorsogonCustomer = Customer::create([
+            'first_name' => 'Juan',
+            'last_name' => 'Cruz',
+            'address' => 'Sorsogon, Bulan',
+            'lead_status' => 'converted',
+        ]);
+        $albayCustomer = Customer::create([
+            'first_name' => 'Maria',
+            'last_name' => 'Santos',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $naCustomer = Customer::create([
+            'first_name' => 'Noel',
+            'last_name' => 'Bautista',
+            'address' => 'N/A',
+            'lead_status' => 'converted',
+        ]);
+
+        $sorsogonOrder = Order::create([
+            'customer_id' => $sorsogonCustomer->id,
+            'ordered_at' => '2026-12-01',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $sorsogonOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 100, 'cost_price' => 40]);
+
+        $albayOrder = Order::create([
+            'customer_id' => $albayCustomer->id,
+            'ordered_at' => '2026-12-02',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $albayOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 100, 'cost_price' => 40]);
+
+        $naOrder = Order::create([
+            'customer_id' => $naCustomer->id,
+            'ordered_at' => '2026-12-03',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $naOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 100, 'cost_price' => 40]);
+
+        $this->actingAs($user)
+            ->get('/orders?sort=address&dir=asc')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Orders/Index')
+                ->where('filters.sort', 'address')
+                ->where('filters.dir', 'asc')
+                ->where('orders.data.0.id', $albayOrder->id)
+                ->where('orders.data.0.customer_address', 'Albay, Legazpi')
+                ->where('orders.data.1.id', $sorsogonOrder->id)
+                ->where('orders.data.2.id', $naOrder->id)
+            );
+
+        $this->actingAs($user)
+            ->get('/orders?search=Sorsogon')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('orders.data', 1)
+                ->where('orders.data.0.id', $sorsogonOrder->id)
+            );
+    }
 }

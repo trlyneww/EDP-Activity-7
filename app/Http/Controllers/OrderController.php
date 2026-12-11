@@ -31,7 +31,7 @@ class OrderController extends Controller
         $priceType = (string) $request->query('price_type', '');
         $personnelId = $request->query('personnel_id');
 
-        $allowedSorts = ['id', 'ordered_at', 'customer', 'items_qty', 'price_type', 'status', 'net_total'];
+        $allowedSorts = ['id', 'ordered_at', 'customer', 'address', 'items_qty', 'price_type', 'status', 'net_total'];
         $rawSort = (string) $request->query('sort', 'id');
         $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id';
         $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
@@ -58,7 +58,9 @@ class OrderController extends Controller
                         $cq->where('first_name', 'like', $like)
                             ->orWhere('last_name', 'like', $like)
                             ->orWhere('fb_name', 'like', $like)
-                            ->orWhere('contact_no', 'like', $like);
+                            ->orWhere('contact_no', 'like', $like)
+                            ->orWhere('address', 'like', $like)
+                            ->orWhere('landmark', 'like', $like);
                     })->orWhereHas('items.plant', function ($pq) use ($like): void {
                         $pq->where('name', 'like', $like);
                     });
@@ -70,6 +72,11 @@ class OrderController extends Controller
                 ->leftJoin('customers', 'customers.id', '=', 'orders.customer_id')
                 ->orderBy('customers.first_name', $dir)
                 ->orderBy('customers.last_name', $dir)
+                ->orderByDesc('orders.id'),
+            'address' => $query
+                ->leftJoin('customers', 'customers.id', '=', 'orders.customer_id')
+                ->orderByRaw("CASE WHEN customers.address IS NULL OR TRIM(customers.address) = '' OR UPPER(TRIM(customers.address)) = 'N/A' THEN 1 ELSE 0 END ASC")
+                ->orderByRaw("LOWER(TRIM(COALESCE(customers.address, ''))) {$dir}")
                 ->orderByDesc('orders.id'),
             'items_qty' => $query
                 ->withSum('items as items_qty', 'quantity')

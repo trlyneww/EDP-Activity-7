@@ -57,26 +57,26 @@
     prefersdark: true;
     color-scheme: dark;
 
-    --color-base-100: #0a241b;
-    --color-base-200: #071b14;
-    --color-base-300: #11382a;
-    --color-base-content: #f4f9dc;
-    --color-primary: #22a06b;
-    --color-primary-content: #041911;
-    --color-secondary: #48b885;
-    --color-secondary-content: #041911;
-    --color-accent: #e59a3c;
-    --color-accent-content: #1a1002;
-    --color-neutral: #0d2f23;
-    --color-neutral-content: #f4f9dc;
-    --color-info: #38bdf8;
-    --color-info-content: #082f49;
+    --color-base-100: #13241e;
+    --color-base-200: #0c1713;
+    --color-base-300: #1e372e;
+    --color-base-content: #edf3e8;
+    --color-primary: #34b87d;
+    --color-primary-content: #051c12;
+    --color-secondary: #58c996;
+    --color-secondary-content: #051c12;
+    --color-accent: #f0aa4e;
+    --color-accent-content: #1f1202;
+    --color-neutral: #0f2920;
+    --color-neutral-content: #edf3e8;
+    --color-info: #60a5fa;
+    --color-info-content: #071e3d;
     --color-success: #4ade80;
-    --color-success-content: #052e16;
+    --color-success-content: #052612;
     --color-warning: #fbbf24;
-    --color-warning-content: #451a03;
-    --color-error: #f87171;
-    --color-error-content: #450a0a;
+    --color-warning-content: #2e1502;
+    --color-error: #fb7185;
+    --color-error-content: #2f060d;
 
     --radius-selector: 0.5rem;
     --radius-field: 0.5rem;
@@ -96,4 +96,9 @@
     --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-display: 'Holtwood One SC', Georgia, serif;
+}
+
+[data-theme='rootstock-dark'] select option {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
 }

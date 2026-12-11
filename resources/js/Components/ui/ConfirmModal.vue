@@ -75,7 +75,7 @@ onBeforeUnmount(() => {
                     </p>
                     <div
                         v-if="confirmState.detail"
-                        class="mt-2.5 rounded-box bg-base-200/80 border border-base-300 px-3 py-2 text-xs text-base-content/80"
+                        class="mt-2.5 rounded-box bg-base-200/80 border border-base-300 px-3 py-2 text-xs text-base-content/80 whitespace-pre-line"
                     >
                         {{ confirmState.detail }}
                     </div>

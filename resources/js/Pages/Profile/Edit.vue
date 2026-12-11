@@ -60,10 +60,11 @@ const savePassword = async () => {
 
     <AppLayout>
         <template #header>
-            <div class="flex items-center justify-between w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Profile</h1>
-                <Badge variant="success">{{ user.username }} · {{ user.status }}</Badge>
-            </div>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Profile</h1>
+        </template>
+
+        <template #actions>
+            <Badge variant="success">{{ user.username }} · {{ user.status }}</Badge>
         </template>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-5xl">

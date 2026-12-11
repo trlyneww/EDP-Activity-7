@@ -72,18 +72,18 @@ const handleExportPng = async (mode) => {
         <!-- View 1: Invoice Options Chooser (Customer vs Admin) -->
         <div
             v-if="viewMode === 'choice'"
-            class="modal-box max-w-lg w-[94vw] max-h-[92dvh] overflow-y-auto bg-white text-slate-900 rounded-xl shadow-2xl p-5 sm:p-7 border border-slate-200 space-y-5"
+            class="modal-box max-w-lg w-[94vw] max-h-[92dvh] overflow-y-auto bg-base-100 text-base-content rounded-xl shadow-2xl p-5 sm:p-7 border border-primary/25 space-y-5"
         >
             <div class="flex items-start justify-between gap-3">
                 <div>
-                    <h2 class="font-display text-xl uppercase text-[#075b3e] tracking-wide">Invoice Options</h2>
-                    <p class="mt-1 text-sm font-semibold text-slate-500">
+                    <h2 class="font-display text-xl uppercase text-primary tracking-wide">Invoice Options</h2>
+                    <p class="mt-1 text-sm font-semibold text-base-content/70">
                         Order #{{ order.id }} — {{ order.customer_name || 'Customer' }}
                     </p>
                 </div>
                 <button
                     type="button"
-                    class="btn btn-ghost btn-sm btn-square text-slate-500 hover:text-slate-800"
+                    class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-base-content"
                     aria-label="Close invoice options"
                     @click="emit('close')"
                 >
@@ -94,28 +94,28 @@ const handleExportPng = async (mode) => {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
                     type="button"
-                    class="group flex flex-col items-start text-left rounded-xl border-2 border-slate-200 bg-slate-50 p-5 transition-all cursor-pointer hover:border-[#075b3e] hover:bg-emerald-50/70 hover:-translate-y-0.5 hover:shadow-md"
+                    class="group flex flex-col items-start text-left rounded-xl border-2 border-base-300 bg-base-200/70 p-5 transition-all cursor-pointer hover:border-primary hover:bg-primary/10 hover:-translate-y-0.5 hover:shadow-md"
                     @click="viewMode = 'customer'"
                 >
-                    <div class="w-10 h-10 rounded-lg bg-emerald-100 text-[#075b3e] flex items-center justify-center mb-3">
+                    <div class="w-10 h-10 rounded-lg bg-primary/15 text-primary flex items-center justify-center mb-3">
                         <FileText class="w-5 h-5" />
                     </div>
-                    <div class="text-base font-extrabold text-slate-900 mb-1">Customer Invoice</div>
-                    <p class="text-xs leading-relaxed text-slate-500">
+                    <div class="text-base font-extrabold text-base-content mb-1">Customer Invoice</div>
+                    <p class="text-xs leading-relaxed text-base-content/70">
                         Standard customer receipt showing selling price, item quantities, and order total.
                     </p>
                 </button>
 
                 <button
                     type="button"
-                    class="group flex flex-col items-start text-left rounded-xl border-2 border-slate-200 bg-slate-50 p-5 transition-all cursor-pointer hover:border-blue-600 hover:bg-blue-50/70 hover:-translate-y-0.5 hover:shadow-md"
+                    class="group flex flex-col items-start text-left rounded-xl border-2 border-base-300 bg-base-200/70 p-5 transition-all cursor-pointer hover:border-info hover:bg-info/10 hover:-translate-y-0.5 hover:shadow-md"
                     @click="viewMode = 'admin'"
                 >
-                    <div class="w-10 h-10 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center mb-3">
+                    <div class="w-10 h-10 rounded-lg bg-info/15 text-info flex items-center justify-center mb-3">
                         <DollarSign class="w-5 h-5" />
                     </div>
-                    <div class="text-base font-extrabold text-slate-900 mb-1">Admin Invoice</div>
-                    <p class="text-xs leading-relaxed text-slate-500">
+                    <div class="text-base font-extrabold text-base-content mb-1">Admin Invoice</div>
+                    <p class="text-xs leading-relaxed text-base-content/70">
                         Audit breakdown including cost price, selling price, unit profit, and total profit.
                     </p>
                 </button>

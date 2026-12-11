@@ -64,30 +64,112 @@ const selectStatus = (status) => {
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Dashboard</h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Dashboard</h1>
+        </template>
 
-                <div class="join flex-wrap max-w-full">
-                    <button
-                        v-for="row in analytics.status_breakdown"
-                        :key="row.status"
-                        type="button"
+        <template #actions>
+            <div class="flex sm:hidden items-center gap-2 w-full">
+                <span class="text-xs font-semibold text-base-content/70 shrink-0">Status</span>
+                <div class="relative flex-1 min-w-0 flex items-center">
+                    <span
                         :class="[
-                            'btn btn-xs sm:btn-sm join-item gap-1.5',
-                            analytics.active_status === row.status ? 'btn-primary' : 'btn-ghost bg-base-200',
+                            'w-2.5 h-2.5 rounded-full absolute left-3 pointer-events-none',
+                            ORDER_STATUS_DOT_CLASS[analytics.active_status] ?? 'bg-slate-400',
                         ]"
-                        @click="selectStatus(row.status)"
+                    />
+                    <select
+                        :value="analytics.active_status"
+                        aria-label="Filter dashboard by order status"
+                        class="select select-sm w-full pl-8 bg-base-100 border-primary/25 font-semibold text-xs text-base-content"
+                        @change="selectStatus($event.target.value)"
                     >
-                        <span
-                            :class="['w-2 h-2 rounded-full inline-block', ORDER_STATUS_DOT_CLASS[row.status] ?? 'bg-slate-400']"
-                        />
-                        {{ statusLabels[row.status] ?? row.status }} ({{ row.order_count }})
-                    </button>
+                        <option
+                            v-for="row in analytics.status_breakdown"
+                            :key="row.status"
+                            :value="row.status"
+                        >
+                            {{ statusLabels[row.status] ?? row.status }} ({{ row.order_count }})
+                        </option>
+                    </select>
                 </div>
+            </div>
+
+            <div class="hidden sm:inline-flex join flex-wrap max-w-full">
+                <button
+                    v-for="row in analytics.status_breakdown"
+                    :key="row.status"
+                    type="button"
+                    :class="[
+                        'btn btn-sm join-item gap-1.5',
+                        analytics.active_status === row.status ? 'btn-primary' : 'btn-ghost bg-base-200',
+                    ]"
+                    @click="selectStatus(row.status)"
+                >
+                    <span
+                        :class="['w-2 h-2 rounded-full inline-block', ORDER_STATUS_DOT_CLASS[row.status] ?? 'bg-slate-400']"
+                    />
+                    {{ statusLabels[row.status] ?? row.status }} ({{ row.order_count }})
+                </button>
             </div>
         </template>
 
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
+        <!-- Compact Mobile 2x2 KPI Grid -->
+        <div class="grid grid-cols-2 gap-2.5 md:hidden">
+            <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
+                <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Revenue' : 'Pipeline Value' }}</span>
+                    <TrendingUp class="w-3.5 h-3.5 text-primary shrink-0" />
+                </div>
+                <div class="mt-0.5 text-base font-bold text-base-content tabular-nums truncate">
+                    {{ formatCurrency(analytics.kpis.net_revenue) }}
+                </div>
+                <div class="text-[10px] text-base-content/65 truncate">
+                    Gross {{ formatCurrency(analytics.kpis.gross_revenue) }}
+                </div>
+            </div>
+
+            <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
+                <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Profit' : 'Projected Profit' }}</span>
+                    <Award class="w-3.5 h-3.5 text-accent shrink-0" />
+                </div>
+                <div class="mt-0.5 text-base font-bold text-primary tabular-nums truncate">
+                    {{ formatCurrency(analytics.kpis.net_profit) }}
+                </div>
+                <div class="text-[10px] text-base-content/65 truncate">
+                    Cost {{ formatCurrency(analytics.kpis.total_cost) }}
+                </div>
+            </div>
+
+            <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
+                <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Delivered Orders' : 'Pipeline Orders' }}</span>
+                    <ShoppingBag class="w-3.5 h-3.5 text-secondary shrink-0" />
+                </div>
+                <div class="mt-0.5 text-base font-bold text-base-content tabular-nums truncate">
+                    {{ analytics.kpis.total_orders }}
+                </div>
+                <div class="text-[10px] text-base-content/65 truncate">
+                    {{ analytics.kpis.total_items_qty }} plants · {{ analytics.kpis.pending_orders_count }} pending
+                </div>
+            </div>
+
+            <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
+                <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
+                    <span class="truncate">Stock &amp; Customers</span>
+                    <Sprout class="w-3.5 h-3.5 text-primary shrink-0" />
+                </div>
+                <div class="mt-0.5 text-base font-bold text-base-content tabular-nums truncate">
+                    {{ analytics.kpis.total_stock_units }} units
+                </div>
+                <div class="text-[10px] text-base-content/65 truncate">
+                    {{ analytics.kpis.total_plants }} types · {{ analytics.kpis.low_stock_count }} low
+                </div>
+            </div>
+        </div>
+
+        <!-- Desktop Horizontal KPI Bar -->
+        <div class="hidden md:stats md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
             <div class="stat">
                 <div class="stat-figure text-primary">
                     <TrendingUp class="w-6 h-6" />
@@ -181,11 +263,18 @@ const selectStatus = (status) => {
                 <template #header>
                     <h2 class="text-sm font-semibold text-base-content">Orders by Status</h2>
                 </template>
-                <div class="space-y-3">
-                    <div
+                <div class="space-y-2.5">
+                    <button
                         v-for="row in analytics.status_breakdown"
                         :key="row.status"
-                        class="flex items-center justify-between rounded-box border border-primary/15 bg-base-200/70 px-3.5 py-2.5"
+                        type="button"
+                        :class="[
+                            'w-full flex items-center justify-between rounded-box border px-3.5 py-2.5 text-left transition-colors cursor-pointer',
+                            analytics.active_status === row.status
+                                ? 'border-primary bg-primary/10'
+                                : 'border-primary/15 bg-base-200/70 hover:bg-base-200',
+                        ]"
+                        @click="selectStatus(row.status)"
                     >
                         <div class="flex items-center gap-2.5">
                             <Badge :variant="statusVariants[row.status] ?? 'default'">
@@ -196,7 +285,7 @@ const selectStatus = (status) => {
                         <span class="text-sm font-semibold text-base-content">
                             {{ formatCurrency(row.net_revenue) }}
                         </span>
-                    </div>
+                    </button>
                 </div>
             </Card>
         </div>

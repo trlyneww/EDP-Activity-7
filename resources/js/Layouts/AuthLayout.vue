@@ -34,7 +34,7 @@ const toggleTheme = () => {
 <template>
     <div class="min-h-dvh flex flex-col lg:grid lg:grid-cols-12 bg-base-200 text-base-content relative">
         <div class="absolute top-3 right-3 sm:top-4 sm:right-4 z-20">
-            <label class="swap swap-rotate btn btn-ghost btn-circle btn-sm text-primary-content lg:text-base-content">
+            <label class="swap swap-rotate btn btn-ghost btn-circle btn-sm text-primary-content dark:text-neutral-content lg:text-base-content lg:dark:text-base-content">
                 <input
                     type="checkbox"
                     class="theme-controller"
@@ -47,16 +47,16 @@ const toggleTheme = () => {
             </label>
         </div>
 
-        <section class="lg:col-span-6 flex flex-col items-center justify-center px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-12 text-center bg-primary text-primary-content shrink-0">
+        <section class="lg:col-span-6 flex flex-col items-center justify-center px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-12 text-center bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-b lg:dark:border-b-0 lg:dark:border-r dark:border-primary/20 shrink-0">
             <img
                 src="/images/logo.png"
                 alt="Leni's Nursery logo"
                 class="w-16 h-16 sm:w-20 sm:h-20 lg:w-64 lg:h-64 object-contain drop-shadow-md"
             />
-            <h1 class="mt-2 lg:mt-6 font-display text-lg sm:text-2xl lg:text-5xl tracking-wide text-primary-content leading-tight">
+            <h1 class="mt-2 lg:mt-6 font-display text-lg sm:text-2xl lg:text-5xl tracking-wide text-primary-content dark:text-neutral-content leading-tight">
                 LENI'S NURSERY
             </h1>
-            <p class="mt-0.5 lg:mt-3 text-xs sm:text-sm lg:text-xl font-bold text-primary-content/90">
+            <p class="mt-0.5 lg:mt-3 text-xs sm:text-sm lg:text-xl font-bold text-primary-content/90 dark:text-neutral-content/85">
                 Plant Inventory Management System
             </p>
         </section>

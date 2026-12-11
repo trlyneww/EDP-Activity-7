@@ -1,11 +1,13 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import { PERSONNEL_STATUS_BUBBLE_CLASS } from '@/lib/statusStyles';
 import { Plus, Search, Store, Edit3, Trash2, BookOpen, Phone, MapPin, X } from 'lucide-vue-next';
@@ -126,6 +128,33 @@ const applyFilters = () => {
 
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value ?? 0));
+
+const supplierStats = computed(() => [
+    {
+        label: 'Total Suppliers',
+        mobileLabel: 'Total',
+        value: props.summary.total_suppliers,
+    },
+    {
+        label: 'Active Suppliers',
+        mobileLabel: 'Active',
+        value: props.summary.active_suppliers,
+        valueClass: 'text-success',
+    },
+    {
+        label: 'Priced Plant Entries',
+        mobileLabel: 'Priced',
+        value: props.summary.priced_plant_entries,
+        valueClass: 'text-primary',
+    },
+    {
+        label: 'Total Supplier Spend',
+        mobileLabel: 'Spend',
+        value: formatCurrency(props.summary.total_supplier_spend),
+        mobileValue: formatCompactCurrency(props.summary.total_supplier_spend),
+        title: formatCurrency(props.summary.total_supplier_spend),
+    },
+]);
 </script>
 
 <template>
@@ -133,34 +162,17 @@ const formatCurrency = (value) =>
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Suppliers</h1>
-
-                <Button size="sm" @click="openCreate">
-                    <Plus class="w-4 h-4" />
-                    Add Supplier
-                </Button>
-            </div>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Suppliers</h1>
         </template>
 
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Total Suppliers</div>
-                <div class="stat-value text-2xl">{{ summary.total_suppliers }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Active Suppliers</div>
-                <div class="stat-value text-2xl text-success">{{ summary.active_suppliers }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Priced Plant Entries</div>
-                <div class="stat-value text-2xl text-primary">{{ summary.priced_plant_entries }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Total Supplier Spend</div>
-                <div class="stat-value text-2xl">{{ formatCurrency(summary.total_supplier_spend) }}</div>
-            </div>
-        </div>
+        <template #actions>
+            <Button size="sm" @click="openCreate">
+                <Plus class="w-4 h-4" />
+                Add Supplier
+            </Button>
+        </template>
+
+        <CompactStatStrip :items="supplierStats" />
 
         <Card>
             <div class="flex flex-wrap items-center gap-3">
@@ -197,59 +209,50 @@ const formatCurrency = (value) =>
 
             <template v-else>
                 <!-- Mobile Card View -->
-                <div class="md:hidden space-y-3">
+                <div class="md:hidden space-y-2">
                     <div
                         v-for="supplier in suppliers"
                         :key="`mob-${supplier.id}`"
-                        class="rounded-box border border-primary/20 bg-base-100 p-3.5 space-y-2.5 shadow-2xs"
+                        class="rounded-box border border-primary/20 bg-base-100 p-2.5 space-y-2 shadow-2xs"
                     >
                         <div class="flex items-start justify-between gap-2">
-                            <div class="min-w-0">
+                            <div class="min-w-0 flex-1">
                                 <Link
                                     :href="`/suppliers/${supplier.id}`"
-                                    class="font-semibold text-base text-base-content hover:text-primary hover:underline block truncate"
+                                    class="font-semibold text-sm text-base-content hover:text-primary hover:underline block truncate leading-tight"
                                 >
                                     {{ supplier.name }}
                                 </Link>
-                                <div v-if="supplier.notes" class="text-xs text-base-content/65 line-clamp-1">
-                                    {{ supplier.notes }}
+                                <div class="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-base-content/75">
+                                    <a
+                                        v-if="supplier.contact_no"
+                                        :href="`tel:${supplier.contact_no}`"
+                                        class="inline-flex items-center gap-1 text-primary font-medium hover:underline shrink-0"
+                                    >
+                                        <Phone class="w-3 h-3 shrink-0" />
+                                        {{ supplier.contact_no }}
+                                    </a>
+                                    <span v-if="supplier.location" class="inline-flex items-center gap-1 min-w-0">
+                                        <MapPin class="w-3 h-3 text-base-content/50 shrink-0" />
+                                        <span class="truncate">{{ supplier.location }}</span>
+                                    </span>
                                 </div>
                             </div>
                             <div class="text-right shrink-0">
-                                <div class="font-bold text-sm text-base-content">{{ formatCurrency(supplier.total_spend) }}</div>
-                                <div class="text-[10px] text-base-content/60">Total spend</div>
+                                <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
+                                    {{ formatCurrency(supplier.total_spend) }}
+                                </div>
+                                <div class="text-[11px] font-medium text-primary tabular-nums">
+                                    {{ supplier.priced_plants_count }} priced<span v-if="supplier.catalog_items_count > 0"> +{{ supplier.catalog_items_count }}</span>
+                                </div>
                             </div>
                         </div>
 
-                        <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/75">
-                            <a
-                                v-if="supplier.contact_no"
-                                :href="`tel:${supplier.contact_no}`"
-                                class="inline-flex items-center gap-1 text-primary font-medium hover:underline"
-                            >
-                                <Phone class="w-3.5 h-3.5" />
-                                {{ supplier.contact_no }}
-                            </a>
-                            <span v-if="supplier.location" class="inline-flex items-center gap-1">
-                                <MapPin class="w-3.5 h-3.5 text-base-content/50" />
-                                {{ supplier.location }}
-                            </span>
-                        </div>
-
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <Badge :variant="supplier.priced_plants_count > 0 ? 'primary' : 'default'">
-                                {{ supplier.priced_plants_count }} matched
-                            </Badge>
-                            <Badge v-if="supplier.catalog_items_count > 0" variant="outline">
-                                +{{ supplier.catalog_items_count }} catalog
-                            </Badge>
-                        </div>
-
-                        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-base-200">
+                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
                             <select
                                 :value="supplier.status"
                                 :class="[
-                                    'select select-xs rounded-full font-semibold border px-3 w-auto min-w-28 shadow-2xs',
+                                    'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-24 shadow-2xs',
                                     PERSONNEL_STATUS_BUBBLE_CLASS[supplier.status] ?? '',
                                 ]"
                                 @change="changeStatus(supplier, $event.target.value, $event)"
@@ -258,15 +261,15 @@ const formatCurrency = (value) =>
                                 <option value="inactive" class="bg-base-100 text-base-content font-medium">Inactive</option>
                             </select>
 
-                            <div class="flex items-center gap-1">
-                                <Link :href="`/suppliers/${supplier.id}?open=pricelist`" class="btn btn-xs btn-outline btn-primary gap-1">
+                            <div class="flex items-center gap-0.5 shrink-0">
+                                <Link :href="`/suppliers/${supplier.id}?open=pricelist`" class="btn btn-xs btn-outline btn-primary h-8 min-h-8 px-2 gap-1">
                                     <BookOpen class="w-3.5 h-3.5" />
                                     Pricelist
                                 </Link>
-                                <Button size="xs" variant="ghost" title="Edit Supplier" @click="openEdit(supplier)">
+                                <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Edit Supplier" @click="openEdit(supplier)">
                                     <Edit3 class="w-4 h-4" />
                                 </Button>
-                                <Button size="xs" variant="ghost" title="Delete Supplier" @click="deleteSupplier(supplier)">
+                                <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Delete Supplier" @click="deleteSupplier(supplier)">
                                     <Trash2 class="w-4 h-4 text-error" />
                                 </Button>
                             </div>

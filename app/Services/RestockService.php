@@ -53,6 +53,7 @@ class RestockService
             $restock = Restock::create([
                 'restocked_at' => $restockedAt,
                 'supplier_id' => $supplier?->id,
+                'user_id' => $data['user_id'] ?? auth()->id(),
                 'source' => $source,
                 'notes' => $notes,
                 'stock_applied' => $stockApplied,
@@ -146,7 +147,7 @@ class RestockService
                 'total_cost' => round($totalCost, 2),
             ]);
 
-            return $restock->load(['supplier:id,name', 'items.plant.classification']);
+            return $restock->load(['supplier:id,name', 'user:id,name', 'items.plant.classification']);
         });
     }
 
@@ -195,7 +196,7 @@ class RestockService
     public function getRestockHistory(int $limit = 50): array
     {
         return Restock::query()
-            ->with(['supplier:id,name', 'items.plant.classification'])
+            ->with(['supplier:id,name', 'user:id,name', 'items.plant.classification'])
             ->orderByDesc('restocked_at')
             ->orderByDesc('id')
             ->limit($limit)
@@ -205,6 +206,7 @@ class RestockService
                 'restocked_at' => $r->restocked_at,
                 'supplier_id' => $r->supplier_id,
                 'supplier_name' => $r->supplier?->name,
+                'recorded_by' => $r->user?->name,
                 'source' => $r->source,
                 'notes' => $r->notes,
                 'stock_applied' => (bool) $r->stock_applied,
@@ -225,5 +227,77 @@ class RestockService
                 ])->values()->all(),
             ])
             ->all();
+    }
+
+    /**
+     * Find stock-applied restocks occurring on or within $windowDays before $referenceDate.
+     *
+     * @param  array<int, int|string>  $plantIds
+     * @return array{window_days: int, matching_restocks: array<int, array<string, mixed>>, recent_restocks: array<int, array<string, mixed>>}
+     */
+    public function findRecentRestocks(array $plantIds = [], ?string $referenceDate = null, int $windowDays = 3): array
+    {
+        $normalizedIds = array_values(array_unique(array_filter(
+            array_map('intval', $plantIds),
+            fn (int $id) => $id > 0,
+        )));
+
+        $refDate = Carbon::parse($referenceDate ?: now())->startOfDay();
+        $windowStart = $refDate->copy()->subDays(max(0, $windowDays))->toDateString();
+        $windowEnd = $refDate->toDateString();
+
+        $batches = Restock::query()
+            ->with(['user:id,name', 'supplier:id,name', 'items.plant:id,name'])
+            ->where('stock_applied', true)
+            ->whereBetween('restocked_at', [$windowStart, $windowEnd])
+            ->orderByDesc('restocked_at')
+            ->orderByDesc('id')
+            ->limit(15)
+            ->get()
+            ->map(function (Restock $r) use ($refDate, $normalizedIds): array {
+                $daysAgo = max(0, (int) Carbon::parse($r->restocked_at)->startOfDay()->diffInDays($refDate, false));
+                $whenLabel = match ($daysAgo) {
+                    0 => 'today',
+                    1 => 'yesterday',
+                    default => "{$daysAgo} days ago",
+                };
+
+                $matchingItems = $normalizedIds === []
+                    ? []
+                    : $r->items
+                        ->filter(fn (RestockItem $item) => in_array((int) $item->plant_id, $normalizedIds, true))
+                        ->map(fn (RestockItem $item) => [
+                            'plant_id' => (int) $item->plant_id,
+                            'plant_name' => $item->plant?->name ?? "Plant #{$item->plant_id}",
+                            'quantity' => (int) $item->quantity,
+                        ])
+                        ->values()
+                        ->all();
+
+                return [
+                    'id' => $r->id,
+                    'restocked_at' => $r->restocked_at,
+                    'days_ago' => $daysAgo,
+                    'when_label' => $whenLabel,
+                    'recorded_by' => $r->user?->name,
+                    'supplier_name' => $r->supplier?->name ?? $r->source,
+                    'total_units' => (int) $r->total_units,
+                    'items_count' => $r->items->count(),
+                    'matching_items' => $matchingItems,
+                ];
+            })
+            ->values()
+            ->all();
+
+        $matchingRestocks = array_values(array_filter(
+            $batches,
+            fn (array $b) => count($b['matching_items']) > 0,
+        ));
+
+        return [
+            'window_days' => $windowDays,
+            'matching_restocks' => $matchingRestocks,
+            'recent_restocks' => $batches,
+        ];
     }
 }

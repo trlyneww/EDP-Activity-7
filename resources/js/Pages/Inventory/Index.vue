@@ -7,8 +7,11 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import BulkRestockPanel from '@/Components/Inventory/BulkRestockPanel.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
+import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
 import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -202,15 +205,43 @@ const openRestock = (plant) => {
 
 const submitRestock = async () => {
     if (!restockPlant.value) return;
-    const stockNote = restockForm.stock_applied
-        ? `Add +${restockForm.quantity} unit(s) to '${restockPlant.value.name}' (${restockForm.restocked_at})?`
-        : `Log ${restockForm.quantity} unit(s) on ${restockForm.restocked_at} as past history without changing stock?`;
-    const ok = await confirmAction({
-        title: 'Confirm Restock?',
-        message: stockNote,
-        confirmText: 'Proceed',
-        cancelText: 'No',
-    });
+
+    const targetDate = restockForm.restocked_at || todayDate;
+    let ok = false;
+
+    if (restockForm.stock_applied) {
+        const recent = await fetchRecentRestocks({
+            plantIds: [restockPlant.value.id],
+            restockedAt: targetDate,
+        });
+        const matches = recent?.matching_restocks ?? [];
+
+        if (matches.length > 0) {
+            ok = await confirmAction({
+                title: 'Recent Restock Alert!',
+                message: `'${restockPlant.value.name}' was already restocked within the last 3 days. Add +${restockForm.quantity} unit(s) again?`,
+                detail: `Recent restock(s):\n${formatRecentRestockLines(matches, { showMatchingItems: true })}`,
+                confirmText: 'Proceed Anyway',
+                cancelText: 'Cancel',
+                variant: 'warning',
+            });
+        } else {
+            ok = await confirmAction({
+                title: 'Confirm Restock?',
+                message: `Add +${restockForm.quantity} unit(s) to '${restockPlant.value.name}' (${targetDate})?`,
+                confirmText: 'Proceed',
+                cancelText: 'No',
+            });
+        }
+    } else {
+        ok = await confirmAction({
+            title: 'Confirm Restock?',
+            message: `Log ${restockForm.quantity} unit(s) on ${targetDate} as past history without changing stock?`,
+            confirmText: 'Proceed',
+            cancelText: 'No',
+        });
+    }
+
     if (!ok) return;
 
     restockForm
@@ -294,6 +325,33 @@ const formatCurrency = (value) =>
     value === null || value === undefined
         ? '—'
         : new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value));
+
+const inventoryStats = computed(() => [
+    {
+        label: 'Plant Varieties',
+        mobileLabel: 'Varieties',
+        value: props.summary.total_varieties,
+    },
+    {
+        label: 'Total Stock Units',
+        mobileLabel: 'Stock',
+        value: props.summary.total_units,
+    },
+    {
+        label: 'Low / Out of Stock',
+        mobileLabel: 'Low / Out',
+        value: props.summary.low_stock_count,
+        valueClass: 'text-warning',
+    },
+    {
+        label: 'Inventory Cost Value',
+        mobileLabel: 'Cost Val',
+        value: formatCurrency(props.summary.inventory_cost_value),
+        mobileValue: formatCompactCurrency(props.summary.inventory_cost_value),
+        valueClass: 'text-primary',
+        title: formatCurrency(props.summary.inventory_cost_value),
+    },
+]);
 </script>
 
 <template>
@@ -301,42 +359,25 @@ const formatCurrency = (value) =>
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">
-                    {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
-                </h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">
+                {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
+            </h1>
+        </template>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <Button size="sm" variant="outline" @click="showClassModal = true">
-                        <Tag class="w-4 h-4" />
-                        Add Classification
-                    </Button>
-                    <Button size="sm" @click="openCreatePlant">
-                        <Plus class="w-4 h-4" />
-                        Add Plant
-                    </Button>
-                </div>
+        <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" @click="showClassModal = true">
+                    <Tag class="w-4 h-4" />
+                    Add Classification
+                </Button>
+                <Button size="sm" @click="openCreatePlant">
+                    <Plus class="w-4 h-4" />
+                    Add Plant
+                </Button>
             </div>
         </template>
 
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Plant Varieties</div>
-                <div class="stat-value text-2xl">{{ summary.total_varieties }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Total Stock Units</div>
-                <div class="stat-value text-2xl">{{ summary.total_units }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Low / Out of Stock</div>
-                <div class="stat-value text-2xl text-warning">{{ summary.low_stock_count }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-base-content/70">Inventory Cost Value</div>
-                <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.inventory_cost_value) }}</div>
-            </div>
-        </div>
+        <CompactStatStrip :items="inventoryStats" />
 
         <BulkRestockPanel
             v-if="currentTab === 'restocks'"

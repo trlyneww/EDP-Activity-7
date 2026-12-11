@@ -165,14 +165,14 @@ const sortedSnapshots = computed(() => {
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">Backups</h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">Backups</h1>
+        </template>
 
-                <Button size="sm" :disabled="creating" @click="createBackup">
-                    <DatabaseBackup class="w-4 h-4" />
-                    <span>{{ creating ? 'Creating Snapshot...' : 'Create Backup Now' }}</span>
-                </Button>
-            </div>
+        <template #actions>
+            <Button size="sm" :disabled="creating" @click="createBackup">
+                <DatabaseBackup class="w-4 h-4" />
+                <span>{{ creating ? 'Creating Snapshot...' : 'Create Backup Now' }}</span>
+            </Button>
         </template>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

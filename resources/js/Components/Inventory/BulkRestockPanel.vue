@@ -6,6 +6,7 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import { useConfirm } from '@/composables/useConfirm';
+import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
 import {
     AlertTriangle,
     Calendar,
@@ -41,6 +42,24 @@ const getTodayLocal = () => {
 };
 
 const todayDate = getTodayLocal();
+
+const parseLocalDate = (dateStr) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    return new Date(y, m - 1, d);
+};
+
+const recentThreeDayRestocks = computed(() => {
+    const ref = parseLocalDate(todayDate);
+    if (!ref) return [];
+    return (props.restocks ?? []).filter((b) => {
+        if (!b.stock_applied) return false;
+        const d = parseLocalDate(b.restocked_at);
+        if (!d) return false;
+        const diffDays = Math.round((ref.getTime() - d.getTime()) / 86400000);
+        return diffDays >= 0 && diffDays <= 3;
+    });
+});
 
 const catalogSearch = ref('');
 const classificationFilter = ref('');
@@ -135,7 +154,7 @@ const submitQuickAddPlant = () => {
                     if (!existing) {
                         batchItems.value.push({
                             plant_id: created.id,
-                            quantity: 10,
+                            quantity: 1,
                             unit_cost: targetCost !== '' && targetCost !== null ? Number(targetCost) : (created.cost_price ?? ''),
                         });
                     }
@@ -207,7 +226,46 @@ const matchingLowOrOutCount = computed(
     () => filteredCatalog.value.filter((p) => p.stock_quantity <= 5 && !batchPlantIds.value.has(p.id)).length,
 );
 
-const addToBatch = (plant, defaultQty = 10) => {
+const batchQtyMap = computed(() => {
+    const map = new Map();
+    for (const item of batchItems.value) {
+        map.set(item.plant_id, item.quantity);
+    }
+    return map;
+});
+
+const getBatchQty = (plantId) => {
+    const qty = batchQtyMap.value.get(plantId);
+    return qty !== undefined && qty !== null && Number(qty) > 0 ? qty : '';
+};
+
+const setBatchQty = (plant, rawValue) => {
+    const trimmed = String(rawValue ?? '').trim();
+    const parsed = trimmed === '' ? 0 : Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        removeFromBatch(plant.id);
+        return;
+    }
+
+    const existing = batchItems.value.find((i) => i.plant_id === plant.id);
+    if (existing) {
+        existing.quantity = parsed;
+        return;
+    }
+
+    const supplierPrice = getSupplierSavedPrice(plant.id);
+    const defaultCost =
+        supplierPrice ??
+        (plant.cost_price !== null && plant.cost_price !== undefined ? Number(plant.cost_price) : '');
+
+    batchItems.value.push({
+        plant_id: plant.id,
+        quantity: parsed,
+        unit_cost: defaultCost,
+    });
+};
+
+const addToBatch = (plant, defaultQty = 1) => {
     const existing = batchItems.value.find((i) => i.plant_id === plant.id);
     if (existing) {
         existing.quantity = Math.max(1, Number(existing.quantity || 0) + defaultQty);
@@ -227,7 +285,7 @@ const addToBatch = (plant, defaultQty = 10) => {
 const queueAllLowOrOut = () => {
     for (const plant of filteredCatalog.value) {
         if (plant.stock_quantity <= 5 && !batchPlantIds.value.has(plant.id)) {
-            addToBatch(plant, 10);
+            addToBatch(plant, 1);
         }
     }
 };
@@ -286,13 +344,53 @@ const submitBatch = async () => {
         : `log ${batchTotals.value.units} unit(s) as past history without changing current stock`;
 
     const supplierLabel = selectedSupplier.value ? ` from ${selectedSupplier.value.name}` : '';
-    const ok = await confirmAction({
-        title: 'Record Restock Batch?',
-        message: `Save ${batchTotals.value.varieties} plant variety(ies)${supplierLabel} for ${restockedAt.value}?`,
-        detail: `This will ${actionWord}.`,
-        confirmText: 'Proceed',
-        cancelText: 'No',
-    });
+    let ok = false;
+
+    if (stockApplied.value) {
+        const recent = await fetchRecentRestocks({
+            plantIds: batchItems.value.map((i) => i.plant_id),
+            restockedAt: restockedAt.value,
+        });
+        const matches = recent?.matching_restocks ?? [];
+        const recentAll = recent?.recent_restocks ?? [];
+
+        if (matches.length > 0) {
+            ok = await confirmAction({
+                title: 'Recent Restock Detected!',
+                message: `One or more plants in this batch were already restocked within the last 3 days. Save ${batchTotals.value.varieties} variety(ies) (+${batchTotals.value.units} units) anyway?`,
+                detail: `Overlapping recent restock(s):\n${formatRecentRestockLines(matches, { showMatchingItems: true })}`,
+                confirmText: 'Yes, Restock Anyway',
+                cancelText: 'Cancel',
+                variant: 'warning',
+            });
+        } else if (recentAll.length > 0) {
+            ok = await confirmAction({
+                title: 'Recent Restock Within 3 Days',
+                message: `Another restock was already recorded recently. Still save ${batchTotals.value.varieties} variety(ies)${supplierLabel} (+${batchTotals.value.units} units) for ${restockedAt.value}?`,
+                detail: `Recent restock(s):\n${formatRecentRestockLines(recentAll, { showMatchingItems: false })}`,
+                confirmText: 'Proceed Anyway',
+                cancelText: 'Cancel',
+                variant: 'warning',
+            });
+        } else {
+            ok = await confirmAction({
+                title: 'Record Restock Batch?',
+                message: `Save ${batchTotals.value.varieties} plant variety(ies)${supplierLabel} for ${restockedAt.value}?`,
+                detail: `This will ${actionWord}.`,
+                confirmText: 'Proceed',
+                cancelText: 'No',
+            });
+        }
+    } else {
+        ok = await confirmAction({
+            title: 'Record Restock Batch?',
+            message: `Save ${batchTotals.value.varieties} plant variety(ies)${supplierLabel} for ${restockedAt.value}?`,
+            detail: `This will ${actionWord}.`,
+            confirmText: 'Proceed',
+            cancelText: 'No',
+        });
+    }
+
     if (!ok) return;
 
     submitting.value = true;
@@ -378,6 +476,20 @@ const formatCurrency = (value) =>
 
 <template>
     <div class="space-y-6">
+        <div
+            v-if="recentThreeDayRestocks.length > 0"
+            role="alert"
+            class="alert alert-warning alert-soft text-xs py-2.5 border border-warning/35"
+        >
+            <AlertTriangle class="w-4 h-4 shrink-0" />
+            <div class="min-w-0">
+                <span class="font-semibold">Recent restock activity (last 3 days):</span>
+                {{ recentThreeDayRestocks.length }} batch(es) logged — latest on {{ recentThreeDayRestocks[0].restocked_at }}
+                <span v-if="recentThreeDayRestocks[0].recorded_by"> by {{ recentThreeDayRestocks[0].recorded_by }}</span>
+                (+{{ recentThreeDayRestocks[0].total_units }} units). Check Restock History below before adding duplicates.
+            </div>
+        </div>
+
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <Card class="lg:col-span-7 border-base-300 bg-base-100">
                 <template #header>
@@ -386,8 +498,8 @@ const formatCurrency = (value) =>
                             <Package class="w-4 h-4 text-primary" />
                             <div>
                                 <h2 class="font-display text-sm uppercase text-primary">Plant Catalog</h2>
-                                <p class="text-xs text-base-content/65">
-                                    Lowest stock shown first — click Add to queue into a restock batch
+                                <p class="hidden sm:block text-xs text-base-content/65">
+                                    Lowest stock shown first — type a quantity to add into your restock batch
                                 </p>
                             </div>
                         </div>
@@ -404,50 +516,54 @@ const formatCurrency = (value) =>
                     </div>
                 </template>
 
-                <div class="space-y-4">
-                    <div class="flex flex-wrap items-center gap-2.5">
-                        <label class="input input-sm bg-base-100 border-primary/30 flex items-center gap-2 flex-1 min-w-52">
-                            <Search class="w-3.5 h-3.5 text-base-content/50" />
+                <div class="space-y-3 sm:space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+                        <label class="input input-sm bg-base-100 border-primary/30 flex items-center gap-2 w-full sm:flex-1 sm:min-w-52">
+                            <Search class="w-3.5 h-3.5 text-base-content/50 shrink-0" />
                             <input
                                 v-model="catalogSearch"
                                 type="search"
                                 placeholder="Search plant or classification..."
-                                class="grow"
+                                class="grow min-w-0"
                             />
                         </label>
 
-                        <select
-                            v-model="classificationFilter"
-                            class="select select-sm bg-base-100 border-primary/30 w-auto"
-                        >
-                            <option value="">All Classifications</option>
-                            <option v-for="c in classifications" :key="c.id" :value="c.id">
-                                {{ c.name }}
-                            </option>
-                        </select>
+                        <div class="flex items-center gap-2 w-full sm:w-auto">
+                            <select
+                                v-model="classificationFilter"
+                                class="select select-sm bg-base-100 border-primary/30 flex-1 min-w-0 sm:flex-none sm:w-44"
+                            >
+                                <option value="">All Classifications</option>
+                                <option v-for="c in classifications" :key="c.id" :value="c.id">
+                                    {{ c.name }}
+                                </option>
+                            </select>
 
-                        <div class="join">
-                            <button
-                                type="button"
-                                :class="['btn btn-xs join-item', stockFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                                @click="stockFilter = 'all'"
-                            >
-                                All
-                            </button>
-                            <button
-                                type="button"
-                                :class="['btn btn-xs join-item', stockFilter === 'out' ? 'btn-error text-error-content' : 'btn-ghost bg-base-200']"
-                                @click="stockFilter = 'out'"
-                            >
-                                Out (0)
-                            </button>
-                            <button
-                                type="button"
-                                :class="['btn btn-xs join-item', stockFilter === 'low' ? 'btn-warning' : 'btn-ghost bg-base-200']"
-                                @click="stockFilter = 'low'"
-                            >
-                                Low (1–5)
-                            </button>
+                            <div class="join shrink-0">
+                                <button
+                                    type="button"
+                                    :class="['btn btn-sm join-item', stockFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                                    @click="stockFilter = 'all'"
+                                >
+                                    All
+                                </button>
+                                <button
+                                    type="button"
+                                    :class="['btn btn-sm join-item', stockFilter === 'out' ? 'btn-error text-error-content' : 'btn-ghost bg-base-200']"
+                                    @click="stockFilter = 'out'"
+                                >
+                                    <span class="sm:hidden">Out</span>
+                                    <span class="hidden sm:inline">Out (0)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    :class="['btn btn-sm join-item', stockFilter === 'low' ? 'btn-warning' : 'btn-ghost bg-base-200']"
+                                    @click="stockFilter = 'low'"
+                                >
+                                    <span class="sm:hidden">Low</span>
+                                    <span class="hidden sm:inline">Low (1–5)</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -456,9 +572,9 @@ const formatCurrency = (value) =>
                             <thead>
                                 <tr class="bg-base-200 text-xs uppercase tracking-wider text-base-content/75">
                                     <th>Plant</th>
-                                    <th class="text-center">Current Stock</th>
-                                    <th class="text-right">{{ selectedSupplier ? 'Supplier / Cost' : 'Unit Cost' }}</th>
-                                    <th class="text-right">Action</th>
+                                    <th class="text-center">Stock</th>
+                                    <th class="hidden sm:table-cell text-right">{{ selectedSupplier ? 'Supplier / Cost' : 'Unit Cost' }}</th>
+                                    <th class="text-right">Add Qty</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -468,9 +584,21 @@ const formatCurrency = (value) =>
                                     </td>
                                 </tr>
                                 <tr v-for="plant in filteredCatalog" :key="plant.id">
-                                    <td>
-                                        <div class="font-semibold text-base-content">{{ plant.name }}</div>
-                                        <div class="text-xs text-base-content/65">{{ plant.classification_name }}</div>
+                                    <td class="min-w-0">
+                                        <div class="font-semibold text-base-content leading-snug">{{ plant.name }}</div>
+                                        <div class="text-xs text-base-content/65">
+                                            <span>{{ plant.classification_name }}</span>
+                                            <span class="sm:hidden">
+                                                ·
+                                                <span
+                                                    v-if="selectedSupplier && getSupplierSavedPrice(plant.id) !== null"
+                                                    class="font-semibold text-primary"
+                                                >
+                                                    {{ formatCurrency(getSupplierSavedPrice(plant.id)) }}
+                                                </span>
+                                                <span v-else>{{ formatCurrency(plant.cost_price) }}</span>
+                                            </span>
+                                        </div>
                                     </td>
                                     <td class="text-center">
                                         <Badge
@@ -479,7 +607,7 @@ const formatCurrency = (value) =>
                                             {{ plant.stock_quantity }}
                                         </Badge>
                                     </td>
-                                    <td class="text-right text-xs text-base-content/80">
+                                    <td class="hidden sm:table-cell text-right text-xs text-base-content/80">
                                         <template v-if="selectedSupplier && getSupplierSavedPrice(plant.id) !== null">
                                             <span class="font-semibold text-primary">
                                                 {{ formatCurrency(getSupplierSavedPrice(plant.id)) }}
@@ -490,29 +618,22 @@ const formatCurrency = (value) =>
                                         </template>
                                     </td>
                                     <td class="text-right whitespace-nowrap">
-                                        <Button
-                                            v-if="!batchPlantIds.has(plant.id)"
-                                            size="xs"
-                                            variant="outline"
-                                            @click="addToBatch(plant, 10)"
-                                        >
-                                            <Plus class="w-3 h-3" />
-                                            Add
-                                        </Button>
-                                        <div v-else class="inline-flex items-center gap-1">
-                                            <span class="badge badge-xs badge-primary gap-1 font-semibold">
-                                                <Check class="w-3 h-3" />
-                                                In Batch
-                                            </span>
-                                            <button
-                                                type="button"
-                                                class="btn btn-xs btn-ghost text-primary px-1.5"
-                                                title="Add 10 more"
-                                                @click="addToBatch(plant, 10)"
-                                            >
-                                                +10
-                                            </button>
-                                        </div>
+                                        <input
+                                            type="number"
+                                            inputmode="numeric"
+                                            min="0"
+                                            step="1"
+                                            placeholder="0"
+                                            :aria-label="`Restock quantity for ${plant.name}`"
+                                            :value="getBatchQty(plant.id)"
+                                            :class="[
+                                                'input input-sm w-16 sm:w-20 text-center font-semibold tabular-nums',
+                                                batchPlantIds.has(plant.id)
+                                                    ? 'border-primary bg-primary/10 text-primary'
+                                                    : 'bg-base-100 border-primary/25 text-base-content',
+                                            ]"
+                                            @input="setBatchQty(plant, $event.target.value)"
+                                        />
                                     </td>
                                 </tr>
                             </tbody>
@@ -673,7 +794,7 @@ const formatCurrency = (value) =>
                             v-if="enrichedBatchItems.length === 0"
                             class="px-4 py-8 text-center text-xs text-base-content/60"
                         >
-                            Select plants from the catalog on the left to build your restock batch.
+                            Enter a restock quantity for any plant above to build your restock batch.
                         </div>
 
                         <div v-else class="max-h-[300px] overflow-y-auto divide-y divide-base-300">
@@ -843,8 +964,11 @@ const formatCurrency = (value) =>
                                     <div v-if="batch.supplier_name || batch.source" class="font-semibold text-base-content">
                                         {{ batch.supplier_name || batch.source }}
                                     </div>
+                                    <div v-if="batch.recorded_by" class="text-[11px] text-base-content/65">
+                                        Logged by {{ batch.recorded_by }}
+                                    </div>
                                     <div v-if="batch.notes" class="text-base-content/70">{{ batch.notes }}</div>
-                                    <span v-if="!batch.supplier_name && !batch.source && !batch.notes" class="text-base-content/45">—</span>
+                                    <span v-if="!batch.supplier_name && !batch.source && !batch.recorded_by && !batch.notes" class="text-base-content/45">—</span>
                                 </td>
                                 <td class="text-center whitespace-nowrap text-xs">
                                     <span class="font-semibold text-base-content">{{ batch.items_count }} plant(s)</span>

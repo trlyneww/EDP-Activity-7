@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -11,7 +11,7 @@ import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
 import OrderPosModal from '@/Components/Orders/OrderPosModal.vue';
 import DeliverySchedulePanel from '@/Components/Orders/DeliverySchedulePanel.vue';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
-import { Plus, Search, Trash2, Edit3, Receipt, Zap, Phone, ChevronDown, ClipboardCheck, CheckCircle2, Minus, X } from 'lucide-vue-next';
+import { Plus, Search, Trash2, Edit3, Receipt, Zap, Phone, MapPin, ChevronDown, ClipboardCheck, CheckCircle2, Minus, X } from 'lucide-vue-next';
 
 const props = defineProps({
     orders: { type: Object, required: true },
@@ -190,6 +190,32 @@ const toggleSort = (col) => {
     applyFilters();
 };
 
+const mobileSortValue = computed(() => `${sortBy.value}:${sortDir.value}`);
+
+const onMobileSortChange = (event) => {
+    const [col, dir] = String(event.target.value || 'id:desc').split(':');
+    sortBy.value = col || 'id';
+    sortDir.value = dir === 'asc' ? 'asc' : 'desc';
+    applyFilters();
+};
+
+const formatAddressParts = (address) => {
+    const raw = String(address ?? '').trim();
+    if (!raw || raw.toUpperCase() === 'N/A') {
+        return null;
+    }
+    const commaIdx = raw.indexOf(',');
+    if (commaIdx === -1) {
+        return { province: raw, rest: '' };
+    }
+    const province = raw.slice(0, commaIdx).trim();
+    const rest = raw.slice(commaIdx + 1).trim();
+    return {
+        province: province || raw,
+        rest,
+    };
+};
+
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', {
         style: 'currency',
@@ -202,22 +228,22 @@ const formatCurrency = (value) =>
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-4 w-full">
-                <h1 class="font-display text-lg uppercase text-primary">
-                    {{ currentTab === 'deliveries' ? 'Delivery Schedules' : 'Orders' }}
-                </h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">
+                {{ currentTab === 'deliveries' ? 'Delivery Schedules' : 'Orders' }}
+            </h1>
+        </template>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <Link href="/orders/quick-entry" class="btn btn-xs sm:btn-sm btn-outline btn-primary gap-1.5">
-                        <Zap class="w-4 h-4" />
-                        <span class="hidden sm:inline">Quick Entry</span>
-                        <span class="sm:hidden">Quick</span>
-                    </Link>
-                    <Button size="sm" @click="openCreate">
-                        <Plus class="w-4 h-4" />
-                        Add Order
-                    </Button>
-                </div>
+        <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+                <Link href="/orders/quick-entry" class="btn btn-sm btn-outline btn-primary gap-1.5">
+                    <Zap class="w-4 h-4" />
+                    <span class="hidden sm:inline">Quick Entry</span>
+                    <span class="sm:hidden">Quick</span>
+                </Link>
+                <Button size="sm" @click="openCreate">
+                    <Plus class="w-4 h-4" />
+                    Add Order
+                </Button>
             </div>
         </template>
 
@@ -240,7 +266,7 @@ const formatCurrency = (value) =>
                         <input
                             v-model="searchInput"
                             type="search"
-                            placeholder="Search order #, customer, or plant..."
+                            placeholder="Search order #, customer, address, or plant..."
                             class="grow min-w-0"
                         />
                     </label>
@@ -258,96 +284,106 @@ const formatCurrency = (value) =>
                     <option value="pickup">Pickup / Reseller</option>
                     <option value="discounted">Discounted</option>
                 </select>
+
+                <select
+                    :value="mobileSortValue"
+                    aria-label="Sort orders"
+                    class="select select-sm bg-base-100 border-primary/30 w-full md:hidden"
+                    @change="onMobileSortChange"
+                >
+                    <option value="id:desc">Sort: Newest</option>
+                    <option value="address:asc">Sort: Address (A–Z)</option>
+                    <option value="address:desc">Sort: Address (Z–A)</option>
+                    <option value="customer:asc">Sort: Customer (A–Z)</option>
+                    <option value="status:asc">Sort: Status</option>
+                    <option value="net_total:desc">Sort: Highest Total</option>
+                </select>
             </div>
         </Card>
 
         <Card>
             <!-- Mobile Card View -->
-            <div class="md:hidden space-y-3">
+            <div class="md:hidden space-y-2">
                 <div v-if="orders.data.length === 0" class="py-8 text-center text-sm text-base-content/65">
                     No orders match your filters.
                 </div>
                 <div
                     v-for="order in orders.data"
                     :key="`mob-${order.id}`"
-                    class="rounded-box border border-primary/20 bg-base-100 p-3.5 space-y-2.5 shadow-2xs"
+                    class="rounded-box border border-primary/20 bg-base-100 p-2.5 space-y-2 shadow-2xs"
                 >
                     <div class="flex items-start justify-between gap-2">
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                                <span class="font-bold text-primary text-sm">#{{ order.id }}</span>
-                                <span class="text-xs text-base-content/65">· {{ order.ordered_at }}</span>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-sm text-base-content truncate leading-tight">
+                                {{ order.customer_name }}
                             </div>
-                            <div class="font-semibold text-base-content truncate mt-0.5">{{ order.customer_name }}</div>
-                            <div v-if="order.customer_fb_name" class="text-[11px] font-medium text-primary truncate">
-                                FB: {{ order.customer_fb_name }}
-                            </div>
-                            <a
-                                v-if="order.customer_contact"
-                                :href="`tel:${order.customer_contact}`"
-                                class="inline-flex items-center gap-1 text-xs text-base-content/70 hover:text-primary mt-0.5"
+                            <div
+                                v-if="formatAddressParts(order.customer_address)"
+                                class="flex items-center gap-1 text-xs text-base-content/80 mt-0.5 min-w-0"
                             >
-                                <Phone class="w-3 h-3 shrink-0" />
-                                {{ order.customer_contact }}
-                            </a>
+                                <MapPin class="w-3 h-3 text-primary shrink-0" />
+                                <span class="truncate">
+                                    <span class="font-semibold text-base-content">{{ formatAddressParts(order.customer_address).province }}</span><span v-if="formatAddressParts(order.customer_address).rest">, {{ formatAddressParts(order.customer_address).rest }}</span>
+                                </span>
+                            </div>
+                            <div v-else class="flex items-center gap-1 text-xs text-base-content/45 mt-0.5">
+                                <MapPin class="w-3 h-3 shrink-0" />
+                                <span>—</span>
+                            </div>
                         </div>
                         <div class="text-right shrink-0">
-                            <div class="font-bold text-base text-base-content">{{ formatCurrency(order.net_total) }}</div>
-                            <div class="text-xs font-medium text-primary">Profit {{ formatCurrency(order.net_profit) }}</div>
+                            <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
+                                {{ formatCurrency(order.net_total) }}
+                            </div>
+                            <div class="text-[11px] font-semibold text-primary tabular-nums">
+                                Profit {{ formatCurrency(order.net_profit) }}
+                            </div>
                         </div>
                     </div>
 
-                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                        <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
-                        <Badge v-if="order.status === 'partially_delivered'" variant="warning">
-                            {{ order.delivered_qty }}/{{ order.total_qty }} delivered
-                        </Badge>
-                        <span v-if="order.personnel_name" class="text-base-content/75">
-                            {{ order.personnel_name }} ({{ formatCurrency(order.commission_amount) }})
-                        </span>
-                        <button
-                            v-if="order.delivery"
-                            type="button"
-                            class="badge badge-xs badge-outline border-primary/40 text-primary cursor-pointer"
-                            @click="router.get('/orders', { tab: 'deliveries' })"
-                        >
-                            Trip #{{ order.delivery.id }} · {{ order.delivery.delivery_date }}
-                        </button>
-                    </div>
-
-                    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-base-200">
-                        <select
-                            :value="order.status"
-                            :class="[
-                                'select select-xs rounded-full font-semibold border px-3 w-auto min-w-36 shadow-2xs',
-                                ORDER_STATUS_BUBBLE_CLASS[order.status] ?? 'bg-slate-600 text-white border-slate-700',
-                            ]"
-                            @change="changeOrderStatus(order, $event.target.value, $event)"
-                        >
-                            <option
-                                v-for="(label, key) in statusLabels"
-                                :key="key"
-                                :value="key"
-                                :disabled="key === 'partially_delivered' && order.status !== 'partially_delivered'"
-                                class="bg-base-100 text-base-content font-medium"
+                    <div class="flex items-center justify-between gap-1.5 pt-1.5 border-t border-base-200">
+                        <div class="flex items-center gap-1 min-w-0">
+                            <select
+                                :value="order.status"
+                                :class="[
+                                    'select select-xs rounded-full font-semibold border px-2.5 w-auto min-w-28 max-w-36 shadow-2xs',
+                                    ORDER_STATUS_BUBBLE_CLASS[order.status] ?? 'bg-slate-600 text-white border-slate-700',
+                                ]"
+                                @change="changeOrderStatus(order, $event.target.value, $event)"
                             >
-                                {{ label }}
-                            </option>
-                        </select>
+                                <option
+                                    v-for="(label, key) in statusLabels"
+                                    :key="key"
+                                    :value="key"
+                                    :disabled="key === 'partially_delivered' && order.status !== 'partially_delivered'"
+                                    class="bg-base-100 text-base-content font-medium"
+                                >
+                                    {{ label }}
+                                </option>
+                            </select>
+                            <span
+                                v-if="order.status === 'partially_delivered'"
+                                class="text-[10px] font-bold text-warning shrink-0"
+                            >
+                                {{ order.delivered_qty }}/{{ order.total_qty }}
+                            </span>
+                        </div>
 
-                        <div class="flex items-center gap-1">
+                        <div class="flex items-center gap-0.5 shrink-0">
                             <button
                                 type="button"
-                                class="btn btn-xs btn-ghost gap-1 text-primary"
+                                class="btn btn-xs btn-ghost h-8 min-h-8 px-1.5 gap-0.5 text-primary"
+                                title="View Items & Details"
                                 @click="expandedOrderId = expandedOrderId === order.id ? null : order.id"
                             >
-                                <span>{{ order.items.reduce((acc, i) => acc + i.quantity, 0) }} pcs</span>
+                                <span>{{ order.items.reduce((acc, i) => acc + i.quantity, 0) }}</span>
                                 <ChevronDown :class="['w-3.5 h-3.5 transition-transform', expandedOrderId === order.id ? 'rotate-180' : '']" />
                             </button>
                             <Button
                                 v-if="order.status !== 'delivered'"
                                 size="xs"
                                 variant="ghost"
+                                class="h-8 min-h-8 px-1.5"
                                 title="Record Partial Delivery"
                                 @click="openFulfillment(order)"
                             >
@@ -357,24 +393,49 @@ const formatCurrency = (value) =>
                                 v-if="order.status === 'partially_delivered'"
                                 size="xs"
                                 variant="ghost"
+                                class="h-8 min-h-8 px-1.5"
                                 title="Close & Cancel Leftover"
                                 @click="closePartialOrder(order)"
                             >
                                 <CheckCircle2 class="w-4 h-4 text-success" />
                             </Button>
-                            <Button size="xs" variant="ghost" title="Receipt" @click="receiptOrder = order">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Receipt" @click="receiptOrder = order">
                                 <Receipt class="w-4 h-4" />
                             </Button>
-                            <Button size="xs" variant="ghost" title="Edit" @click="openEdit(order)">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Edit" @click="openEdit(order)">
                                 <Edit3 class="w-4 h-4" />
                             </Button>
-                            <Button size="xs" variant="ghost" title="Delete" @click="deleteOrder(order)">
+                            <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Delete" @click="deleteOrder(order)">
                                 <Trash2 class="w-4 h-4 text-error" />
                             </Button>
                         </div>
                     </div>
 
                     <div v-if="expandedOrderId === order.id" class="pt-2 border-t border-base-200 space-y-1.5">
+                        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content/75 pb-1">
+                            <span class="font-semibold text-primary">#{{ order.id }} · {{ order.ordered_at }}</span>
+                            <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
+                            <span v-if="order.customer_fb_name" class="text-primary font-medium">FB: {{ order.customer_fb_name }}</span>
+                            <a
+                                v-if="order.customer_contact"
+                                :href="`tel:${order.customer_contact}`"
+                                class="inline-flex items-center gap-1 hover:text-primary"
+                            >
+                                <Phone class="w-3 h-3 shrink-0" />
+                                {{ order.customer_contact }}
+                            </a>
+                            <span v-if="order.personnel_name">
+                                {{ order.personnel_name }} ({{ formatCurrency(order.commission_amount) }})
+                            </span>
+                            <button
+                                v-if="order.delivery"
+                                type="button"
+                                class="badge badge-xs badge-outline border-primary/40 text-primary cursor-pointer"
+                                @click="router.get('/orders', { tab: 'deliveries' })"
+                            >
+                                Trip #{{ order.delivery.id }} · {{ order.delivery.delivery_date }}
+                            </button>
+                        </div>
                         <div
                             v-for="item in order.items"
                             :key="item.id"
@@ -400,6 +461,7 @@ const formatCurrency = (value) =>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
                             <SortableHeader label="Order" column="id" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Customer" column="customer" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Address" column="address" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Items" column="items_qty" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Tier & Staff" column="price_type" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Status" column="status" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
@@ -424,6 +486,21 @@ const formatCurrency = (value) =>
                                     <div class="font-semibold text-base-content">{{ order.customer_name }}</div>
                                     <div v-if="order.customer_fb_name" class="text-[11px] font-medium text-primary">FB: {{ order.customer_fb_name }}</div>
                                     <div v-if="order.customer_contact" class="text-xs text-base-content/65">{{ order.customer_contact }}</div>
+                                </td>
+                                <td>
+                                    <template v-if="formatAddressParts(order.customer_address)">
+                                        <div class="max-w-56 text-xs text-base-content/85">
+                                            <MapPin class="w-3 h-3 text-primary inline-block mr-1 -mt-0.5 shrink-0" />
+                                            <span class="font-semibold text-base-content">{{ formatAddressParts(order.customer_address).province }}</span><span v-if="formatAddressParts(order.customer_address).rest">, {{ formatAddressParts(order.customer_address).rest }}</span>
+                                        </div>
+                                        <div
+                                            v-if="order.customer_landmark && order.customer_landmark.toUpperCase() !== 'N/A'"
+                                            class="text-[11px] text-base-content/60 truncate max-w-56"
+                                        >
+                                            {{ order.customer_landmark }}
+                                        </div>
+                                    </template>
+                                    <span v-else class="text-xs text-base-content/45">—</span>
                                 </td>
                                 <td class="text-xs text-base-content/80">
                                     <button
@@ -511,7 +588,7 @@ const formatCurrency = (value) =>
                                 </td>
                             </tr>
                             <tr v-if="expandedOrderId === order.id" class="bg-base-200/80">
-                                <td colspan="7" class="p-4">
+                                <td colspan="8" class="p-4">
                                     <div class="text-xs font-semibold text-base-content/80 mb-2">Line Items</div>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                                         <div

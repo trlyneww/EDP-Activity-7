@@ -4,7 +4,9 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
+import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import ActivityTrendChart from '@/Components/Reports/ActivityTrendChart.vue';
+import { formatCompactCurrency } from '@/lib/formatters';
 import { formatMonthLabel, formatShortDay } from '@/lib/trendSeries';
 import {
     CheckCircle2,
@@ -155,85 +157,55 @@ const summary = computed(() => props.analytics?.summary ?? {});
 
 const formatCurrency = (val) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(val || 0));
+
+const deliveryStats = computed(() => {
+    const s = summary.value;
+    const costNote = Number(s.total_delivery_costs || 0) > 0
+        ? ` · Driver/Exp -${formatCurrency(s.total_delivery_costs)}`
+        : '';
+    return [
+        {
+            label: 'Delivery Trips',
+            mobileLabel: 'Trips',
+            value: s.total_trips ?? 0,
+            desc: `${s.completed_trips ?? 0} Completed · ${s.scheduled_trips ?? 0} Scheduled`,
+            icon: Truck,
+            iconClass: 'text-primary',
+        },
+        {
+            label: 'Avg Orders / Trip',
+            mobileLabel: 'Avg Ord',
+            value: s.avg_orders_per_trip ?? 0,
+            desc: `${s.total_orders ?? 0} orders · ${s.avg_plants_per_trip ?? 0} plants/trip`,
+            icon: CheckCircle2,
+            iconClass: 'text-secondary',
+        },
+        {
+            label: 'Delivery Revenue',
+            mobileLabel: 'Revenue',
+            value: formatCurrency(s.total_revenue),
+            mobileValue: formatCompactCurrency(s.total_revenue),
+            valueClass: 'text-primary',
+            desc: `Net Profit ${formatCurrency(s.total_profit)}${costNote}`,
+            icon: TrendingUp,
+            iconClass: 'text-primary',
+            title: formatCurrency(s.total_revenue),
+        },
+        {
+            label: 'Supplier Sourcing Split',
+            mobileLabel: 'Sourced',
+            value: `${s.sourced_pct ?? 0}%`,
+            desc: `${s.own_stock_plants ?? 0} Own · ${s.sourced_plants ?? 0} Supplier (${formatCurrency(s.total_sourcing_spend)})`,
+            icon: Store,
+            iconClass: 'text-warning',
+        },
+    ];
+});
 </script>
 
 <template>
-    <div class="space-y-6">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="text-xs text-base-content/75">
-                Bulk delivery scheduling performance, regional Bicol coverage, and supplier sourcing share
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-                <Button
-                    size="sm"
-                    variant="outline"
-                    :disabled="generatingType === 'Delivery Revenue Sheet'"
-                    @click="emit('export-revenue-sheet')"
-                >
-                    <FileSpreadsheet class="w-4 h-4" />
-                    {{ generatingType === 'Delivery Revenue Sheet' ? 'Generating...' : 'Export Revenue Sheet' }}
-                </Button>
-                <Button
-                    size="sm"
-                    variant="outline"
-                    :disabled="generatingType === 'Delivery Trips Report'"
-                    @click="emit('export-deliveries')"
-                >
-                    <FileSpreadsheet class="w-4 h-4" />
-                    {{ generatingType === 'Delivery Trips Report' ? 'Generating...' : 'Export Delivery Trips' }}
-                </Button>
-            </div>
-        </div>
-
-        <div class="stats stats-vertical md:stats-horizontal shadow-sm border border-primary/20 bg-base-100 w-full">
-            <div class="stat">
-                <div class="stat-figure text-primary">
-                    <Truck class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Delivery Trips</div>
-                <div class="stat-value text-2xl">{{ summary.total_trips ?? 0 }}</div>
-                <div class="stat-desc text-base-content/65">
-                    {{ summary.completed_trips ?? 0 }} Completed · {{ summary.scheduled_trips ?? 0 }} Scheduled
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-secondary">
-                    <CheckCircle2 class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Avg Orders / Trip</div>
-                <div class="stat-value text-2xl">{{ summary.avg_orders_per_trip ?? 0 }}</div>
-                <div class="stat-desc text-base-content/65">
-                    {{ summary.total_orders ?? 0 }} orders · {{ summary.avg_plants_per_trip ?? 0 }} plants/trip
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-primary">
-                    <TrendingUp class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Delivery Revenue</div>
-                <div class="stat-value text-2xl text-primary">{{ formatCurrency(summary.total_revenue) }}</div>
-                <div class="stat-desc text-base-content/65">
-                    Net Profit {{ formatCurrency(summary.total_profit) }}
-                    <template v-if="summary.total_delivery_costs > 0">
-                        · Driver/Exp -{{ formatCurrency(summary.total_delivery_costs) }}
-                    </template>
-                </div>
-            </div>
-
-            <div class="stat">
-                <div class="stat-figure text-warning">
-                    <Store class="w-6 h-6" />
-                </div>
-                <div class="stat-title text-base-content/70">Supplier Sourcing Split</div>
-                <div class="stat-value text-2xl">{{ summary.sourced_pct ?? 0 }}%</div>
-                <div class="stat-desc text-base-content/65">
-                    {{ summary.own_stock_plants ?? 0 }} Own · {{ summary.sourced_plants ?? 0 }} Supplier ({{ formatCurrency(summary.total_sourcing_spend) }})
-                </div>
-            </div>
-        </div>
+    <div class="space-y-4 lg:space-y-6">
+        <CompactStatStrip :items="deliveryStats" />
 
         <Card>
             <template #header>

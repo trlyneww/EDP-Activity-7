@@ -173,7 +173,7 @@ const bandWidth = computed(() => {
         <div v-else class="relative w-full">
             <div
                 v-if="hoveredPoint"
-                class="absolute top-1 z-20 pointer-events-none whitespace-nowrap rounded-box bg-neutral text-neutral-content px-3 py-2 text-[11px] shadow-lg"
+                class="absolute top-1 z-20 pointer-events-none whitespace-nowrap rounded-box bg-neutral text-neutral-content border border-primary/25 px-3 py-2 text-[11px] shadow-lg"
                 :style="{
                     left: `${Math.min(82, Math.max(18, (hoveredPoint.x / svgW) * 100))}%`,
                     transform: 'translateX(-50%)',

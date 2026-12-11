@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
-import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
@@ -17,6 +16,7 @@ import {
 import {
     AlertTriangle,
     CheckCircle2,
+    ChevronDown,
     ClipboardPaste,
     History,
     Minus,
@@ -427,7 +427,9 @@ const saveAndNext = async () => {
 
         clearEntryForm();
         await nextTick();
-        nameInputRef.value?.focus();
+        if (openSections.value.customer) {
+            nameInputRef.value?.focus();
+        }
     } catch {
         submitError.value = 'Network error while saving. Please try again.';
     } finally {
@@ -504,8 +506,57 @@ const sessionTotals = computed(() => {
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
 
+const isDesktopViewport = () => typeof window !== 'undefined' && window.innerWidth >= 1024;
+
+const openSections = ref({
+    messenger: isDesktopViewport(),
+    customer: isDesktopViewport(),
+    order: isDesktopViewport(),
+    session: isDesktopViewport(),
+});
+
+const toggleSection = (key) => {
+    openSections.value[key] = !openSections.value[key];
+};
+
+const messengerSummary = computed(() => {
+    if (parseSummary.value) {
+        return `Parsed · ${parseSummary.value.itemsMatched} plant(s) matched`;
+    }
+    if (messengerInput.value.trim()) {
+        return 'Text pasted · tap to auto-fill';
+    }
+    return 'Optional · paste chat to auto-fill';
+});
+
+const customerSummary = computed(() => {
+    const primaryName = fullName.value.trim() || fbName.value.trim();
+    if (primaryName) {
+        return [primaryName, address.value.trim() || contactNo.value.trim()].filter(Boolean).join(' · ');
+    }
+    return 'Tap to enter customer (new customers auto-created)';
+});
+
+const orderSummary = computed(() => {
+    const statusLabel = ORDER_STATUS_LABELS[orderStatus.value] ?? orderStatus.value;
+    if (cartItems.value.length > 0) {
+        return `${orderTotals.value.totalUnits} unit(s) · ${formatCurrency(orderTotals.value.netTotal)} · ${statusLabel}`;
+    }
+    const tierLabel = PRICE_TYPE_LABELS[priceType.value] ?? priceType.value;
+    return `Optional (lead only) · ${statusLabel} · ${tierLabel}`;
+});
+
+const sessionSummary = computed(() => {
+    if (sessionTotals.value.total > 0) {
+        return `${sessionTotals.value.ordersCount} order(s) · ${sessionTotals.value.leadsCount} lead(s) · ${formatCurrency(sessionTotals.value.totalRevenue)}`;
+    }
+    return 'No entries saved yet';
+});
+
 onMounted(() => {
-    nameInputRef.value?.focus();
+    if (openSections.value.customer) {
+        nameInputRef.value?.focus();
+    }
 });
 </script>
 
@@ -514,22 +565,22 @@ onMounted(() => {
 
     <AppLayout>
         <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-2 sm:gap-4 w-full">
-                <h1 class="font-display text-base sm:text-lg uppercase text-primary flex items-center gap-2 truncate min-w-0">
-                    <Zap class="w-4 h-4 shrink-0" />
-                    <span>Quick Entry</span>
-                    <span class="hidden sm:inline">(Messenger Batch)</span>
-                </h1>
+            <h1 class="font-display text-base sm:text-lg uppercase text-primary flex items-center gap-2 truncate">
+                <Zap class="w-4 h-4 shrink-0" />
+                <span class="truncate">Quick Entry</span>
+                <span class="hidden sm:inline shrink-0">(Messenger Batch)</span>
+            </h1>
+        </template>
 
-                <div class="flex items-center gap-1.5 sm:gap-2">
-                    <Link href="/orders" class="btn btn-xs sm:btn-sm btn-outline btn-primary">All Orders</Link>
-                    <Link href="/customers" class="btn btn-xs sm:btn-sm btn-ghost hidden sm:inline-flex">Customers</Link>
-                </div>
+        <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+                <Link href="/orders" class="btn btn-sm btn-outline btn-primary">All Orders</Link>
+                <Link href="/customers" class="btn btn-sm btn-ghost hidden sm:inline-flex">Customers</Link>
             </div>
         </template>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pb-20 lg:pb-0" @keydown="handleFormKeydown">
-            <div class="lg:col-span-7 space-y-4">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 lg:gap-5 items-start pb-20 lg:pb-0" @keydown="handleFormKeydown">
+            <div class="lg:col-span-7 space-y-2.5 lg:space-y-4">
                 <div v-if="lastSavedBanner" role="alert" class="alert alert-success alert-soft py-2.5 text-xs">
                     <CheckCircle2 class="w-4 h-4 shrink-0" />
                     <span class="font-semibold">{{ lastSavedBanner }} — Ready for next chat!</span>
@@ -541,43 +592,52 @@ onMounted(() => {
                 </div>
 
                 <!-- 1. Paste from Messenger -->
-                <Card class="border-primary/30">
-                    <template #header>
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div class="flex items-center gap-2">
-                                <ClipboardPaste class="w-4 h-4 text-primary" />
-                                <h2 class="font-display text-sm uppercase text-primary">Paste from Messenger (Optional)</h2>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-1.5">
-                                <Button
-                                    v-if="messengerInput.trim()"
-                                    size="xs"
-                                    variant="ghost"
-                                    @click="messengerInput = ''; clipboardError = ''; parseSummary = null; unmatchedLines = []"
-                                >
-                                    Clear
-                                </Button>
-                                <Button
-                                    size="xs"
-                                    variant="outline"
-                                    @click="pasteFromClipboard"
-                                >
-                                    <ClipboardPaste class="w-3.5 h-3.5" />
-                                    Paste &amp; Fill
-                                </Button>
-                                <Button
-                                    size="xs"
-                                    :disabled="!messengerInput.trim()"
-                                    @click="runMessengerAutoFill"
-                                >
-                                    <Sparkles class="w-3.5 h-3.5" />
-                                    Auto-Fill
-                                </Button>
+                <div class="card card-border bg-base-100 border-primary/30 shadow-sm overflow-hidden">
+                    <button
+                        type="button"
+                        class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-base-200/40 transition-colors"
+                        @click="toggleSection('messenger')"
+                    >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <ClipboardPaste class="w-4 h-4 text-primary shrink-0" />
+                            <div class="min-w-0">
+                                <h2 class="font-display text-sm uppercase text-primary leading-tight">Paste from Messenger</h2>
+                                <p v-if="!openSections.messenger" class="text-[11px] text-base-content/65 truncate mt-0.5">
+                                    {{ messengerSummary }}
+                                </p>
                             </div>
                         </div>
-                    </template>
+                        <ChevronDown :class="['w-4 h-4 text-primary shrink-0 transition-transform duration-200', openSections.messenger ? 'rotate-180' : '']" />
+                    </button>
 
-                    <div class="space-y-3">
+                    <div v-show="openSections.messenger" class="p-4 border-t border-primary/15 space-y-3">
+                        <div class="flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                                v-if="messengerInput.trim()"
+                                size="xs"
+                                variant="ghost"
+                                @click="messengerInput = ''; clipboardError = ''; parseSummary = null; unmatchedLines = []"
+                            >
+                                Clear
+                            </Button>
+                            <Button
+                                size="xs"
+                                variant="outline"
+                                @click="pasteFromClipboard"
+                            >
+                                <ClipboardPaste class="w-3.5 h-3.5" />
+                                Paste &amp; Fill
+                            </Button>
+                            <Button
+                                size="xs"
+                                :disabled="!messengerInput.trim()"
+                                @click="runMessengerAutoFill"
+                            >
+                                <Sparkles class="w-3.5 h-3.5" />
+                                Auto-Fill
+                            </Button>
+                        </div>
+
                         <div v-if="clipboardError" role="alert" class="alert alert-info alert-soft text-xs py-2">
                             <span>{{ clipboardError }}</span>
                         </div>
@@ -606,24 +666,34 @@ onMounted(() => {
                             </div>
                         </div>
                     </div>
-                </Card>
+                </div>
 
                 <!-- 2. Customer Details -->
-                <Card>
-                    <template #header>
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div class="flex items-center gap-2">
-                                <component :is="selectedCustomer ? UserCheck : UserPlus" class="w-4 h-4 text-primary" />
-                                <h2 class="font-display text-sm uppercase text-primary">Customer Details</h2>
+                <div class="card card-border bg-base-100 border-primary/25 shadow-sm overflow-hidden">
+                    <button
+                        type="button"
+                        class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-base-200/40 transition-colors"
+                        @click="toggleSection('customer')"
+                    >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <component :is="selectedCustomer ? UserCheck : UserPlus" class="w-4 h-4 text-primary shrink-0" />
+                            <div class="min-w-0">
+                                <h2 class="font-display text-sm uppercase text-primary leading-tight">Customer Details</h2>
+                                <p v-if="!openSections.customer" class="text-[11px] text-base-content/70 truncate mt-0.5">
+                                    {{ customerSummary }}
+                                </p>
                             </div>
-                            <Badge v-if="selectedCustomer" variant="success">
-                                Returning Customer (#{{ selectedCustomer.id }})
-                            </Badge>
-                            <Badge v-else variant="outline">New Customer</Badge>
                         </div>
-                    </template>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <Badge v-if="selectedCustomer" variant="success">
+                                Returning (#{{ selectedCustomer.id }})
+                            </Badge>
+                            <Badge v-else variant="outline">New</Badge>
+                            <ChevronDown :class="['w-4 h-4 text-primary transition-transform duration-200', openSections.customer ? 'rotate-180' : '']" />
+                        </div>
+                    </button>
 
-                    <div class="space-y-3">
+                    <div v-show="openSections.customer" class="p-4 border-t border-primary/15 space-y-3">
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                             <div class="relative">
                                 <fieldset class="fieldset">
@@ -769,23 +839,31 @@ onMounted(() => {
                             <span>Update this returning customer's saved FB name, phone, address, or landmark with what I typed above</span>
                         </label>
                     </div>
-                </Card>
+                </div>
 
                 <!-- 3. Order & Plant Picker -->
-                <Card>
-                    <template #header>
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                                <h2 class="font-display text-sm uppercase text-primary">Order Items &amp; Sticky Settings</h2>
-                                <p class="text-[11px] text-base-content/65">
-                                    Leave plants empty to save a Customer Lead only · Date, Status &amp; Tier stay remembered across entries
-                                </p>
-                            </div>
-                            <Badge variant="outline">{{ cartItems.length }} plant(s)</Badge>
+                <div class="card card-border bg-base-100 border-primary/25 shadow-sm overflow-hidden">
+                    <button
+                        type="button"
+                        class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-base-200/40 transition-colors"
+                        @click="toggleSection('order')"
+                    >
+                        <div class="min-w-0">
+                            <h2 class="font-display text-sm uppercase text-primary leading-tight">Order Items &amp; Sticky Settings</h2>
+                            <p v-if="!openSections.order" class="text-[11px] text-base-content/70 truncate mt-0.5">
+                                {{ orderSummary }}
+                            </p>
+                            <p v-else class="text-[11px] text-base-content/65 mt-0.5 hidden sm:block">
+                                Leave plants empty to save a Customer Lead only · Date, Status &amp; Tier stay remembered across entries
+                            </p>
                         </div>
-                    </template>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <Badge variant="outline">{{ cartItems.length }} plant(s)</Badge>
+                            <ChevronDown :class="['w-4 h-4 text-primary transition-transform duration-200', openSections.order ? 'rotate-180' : '']" />
+                        </div>
+                    </button>
 
-                    <div class="space-y-4">
+                    <div v-show="openSections.order" class="p-4 border-t border-primary/15 space-y-4">
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-box border border-base-300 bg-base-200/70 p-3">
                             <fieldset class="fieldset">
                                 <legend class="fieldset-legend text-[11px] font-semibold flex items-center justify-between w-full">
@@ -971,23 +1049,33 @@ onMounted(() => {
                             </div>
                         </div>
                     </div>
-                </Card>
+                </div>
             </div>
 
             <!-- Right Column: Sticky Session Log -->
-            <div class="lg:col-span-5 lg:sticky lg:top-24 space-y-4">
-                <Card class="border-primary/30 shadow-md">
-                    <template #header>
-                        <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2">
-                                <History class="w-4 h-4 text-primary" />
-                                <h2 class="font-display text-sm uppercase text-primary">Encoded This Session</h2>
+            <div class="lg:col-span-5 lg:sticky lg:top-24 space-y-2.5 lg:space-y-4">
+                <div class="card card-border bg-base-100 border-primary/30 shadow-md overflow-hidden">
+                    <button
+                        type="button"
+                        class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-base-200/40 transition-colors"
+                        @click="toggleSection('session')"
+                    >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <History class="w-4 h-4 text-primary shrink-0" />
+                            <div class="min-w-0">
+                                <h2 class="font-display text-sm uppercase text-primary leading-tight">Encoded This Session</h2>
+                                <p v-if="!openSections.session" class="text-[11px] text-base-content/70 truncate mt-0.5">
+                                    {{ sessionSummary }}
+                                </p>
                             </div>
-                            <Badge variant="primary">{{ sessionTotals.total }}</Badge>
                         </div>
-                    </template>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <Badge variant="primary">{{ sessionTotals.total }}</Badge>
+                            <ChevronDown :class="['w-4 h-4 text-primary transition-transform duration-200', openSections.session ? 'rotate-180' : '']" />
+                        </div>
+                    </button>
 
-                    <div class="space-y-4">
+                    <div v-show="openSections.session" class="p-4 border-t border-primary/15 space-y-4">
                         <div class="grid grid-cols-3 gap-2 rounded-box bg-base-200 p-2.5 text-center text-xs">
                             <div>
                                 <div class="text-[10px] uppercase text-base-content/65">Orders</div>
@@ -1068,11 +1156,11 @@ onMounted(() => {
                             </div>
                         </div>
                     </div>
-                </Card>
+                </div>
             </div>
         </div>
 
-        <div class="lg:hidden fixed bottom-14 left-0 right-0 z-20 bg-base-100/95 backdrop-blur border-t border-primary/20 px-3 py-2 shadow-lg flex items-center justify-between gap-2">
+        <div class="lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-base-100/95 backdrop-blur border-t border-primary/20 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-lg flex items-center justify-between gap-2">
             <div class="min-w-0 text-xs">
                 <template v-if="cartItems.length > 0">
                     <div class="font-bold text-primary truncate">{{ formatCurrency(orderTotals.netTotal) }}</div>
