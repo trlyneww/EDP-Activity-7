@@ -22,6 +22,7 @@ import {
     Package,
     Receipt,
     Save,
+    Search,
     Store,
     Trash2,
     Truck,
@@ -42,7 +43,9 @@ const emit = defineEmits(['open-receipt']);
 
 const { confirmAction } = useConfirm();
 
-const selectedArea = ref(props.areas[0] ?? 'Albay');
+const selectedArea = ref('__all__');
+const plannerSearch = ref('');
+const customTripArea = ref('');
 const deliveryDate = ref(new Date().toISOString().slice(0, 10));
 const deliveryMode = ref('scheduled');
 const selectedPersonnelId = ref('');
@@ -108,7 +111,7 @@ const mobileTripDetailsSummary = computed(() => {
     const driverObj = props.personnel.find((p) => Number(p.id) === Number(selectedPersonnelId.value));
     const driverLabel = driverObj ? driverObj.name : 'No driver';
     const feeLabel = Number(driverFee.value || 0) > 0 ? `Fee ${formatCurrency(driverFee.value)}` : 'Fee TBD';
-    return `${deliveryDate.value} · ${modeLabel} · ${driverLabel} · ${feeLabel}`;
+    return `${resolvedTripArea.value} · ${deliveryDate.value} · ${modeLabel} · ${driverLabel} · ${feeLabel}`;
 });
 
 const plannerSourcing = ref({});
@@ -128,31 +131,73 @@ const formatSupplierOption = (supplier, plantId) => {
 };
 
 const areaCandidateStats = computed(() => {
-    const map = {};
+    const map = {
+        __all__: { ready: 0, followUp: 0 },
+    };
     for (const a of props.areas) {
         map[a] = { ready: 0, followUp: 0 };
     }
     for (const ord of props.candidates) {
-        if (!map[ord.area]) continue;
-        if (ord.status === 'waiting_delivery' || ord.status === 'partially_delivered') map[ord.area].ready++;
-        if (ord.status === 'will_order') map[ord.area].followUp++;
+        const isReady = ord.status === 'waiting_delivery' || ord.status === 'partially_delivered';
+        const isFollowUp = ord.status === 'will_order';
+        if (!ord.is_na_address || includeNaOrders.value) {
+            if (isReady) map.__all__.ready++;
+            if (isFollowUp) map.__all__.followUp++;
+        }
+        const bucketArea = ord.is_na_address ? 'Other' : ord.area;
+        if (!map[bucketArea]) continue;
+        if (isReady) map[bucketArea].ready++;
+        if (isFollowUp) map[bucketArea].followUp++;
     }
     return map;
 });
 
-const matchingCandidates = computed(() =>
-    props.candidates.filter((ord) => {
+const matchingCandidates = computed(() => {
+    const q = plannerSearch.value.trim().toLowerCase();
+    return props.candidates.filter((ord) => {
+        if (q !== '') {
+            const areaMatch =
+                selectedArea.value === '__all__'
+                || ord.is_na_address
+                || (selectedArea.value === 'Other' ? ord.area === 'Other' : ord.area === selectedArea.value);
+            if (!areaMatch) return false;
+
+            const haystack = [
+                `#${ord.id}`,
+                ord.customer_name,
+                ord.customer_fb_name,
+                ord.customer_address,
+                ord.customer_landmark,
+                ord.customer_contact,
+                ord.municipality,
+                ord.area,
+                ...(ord.items ?? []).map((i) => i.plant_name),
+            ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+
+            return haystack.includes(q);
+        }
+
         if (ord.is_na_address) {
-            return includeNaOrders.value;
+            return includeNaOrders.value || selectedArea.value === 'Other';
+        }
+        if (selectedArea.value === '__all__') {
+            return true;
         }
         return ord.area === selectedArea.value;
-    }),
-);
+    });
+});
 
 const groupByMunicipality = (list) => {
     const groups = new Map();
     for (const ord of list) {
-        const town = ord.municipality || 'General';
+        const town = ord.is_na_address
+            ? 'Unspecified (N/A)'
+            : selectedArea.value === '__all__'
+              ? `${ord.area} · ${ord.municipality || 'General'}`
+              : ord.municipality || 'General';
         if (!groups.has(town)) groups.set(town, []);
         groups.get(town).push(ord);
     }
@@ -256,6 +301,25 @@ const switchArea = (area) => {
     selectedArea.value = area;
     selectedOrderIds.value = [];
 };
+
+const resolvedTripArea = computed(() => {
+    const manual = customTripArea.value.trim();
+    if (manual !== '') return manual;
+    if (selectedArea.value !== '__all__') return selectedArea.value;
+
+    const selectedAreas = Array.from(
+        new Set(
+            selectedOrders.value
+                .map((o) => o.area)
+                .filter((a) => Boolean(a) && a !== 'Other'),
+        ),
+    );
+    if (selectedAreas.length === 1) return selectedAreas[0];
+    if (selectedAreas.length === 2) return selectedAreas.join(' & ');
+    if (selectedAreas.length > 2) return 'Mixed Route';
+    if (selectedOrders.value.length > 0) return 'Other';
+    return 'All Areas';
+});
 
 const onModeChange = () => {
     if (deliveryMode.value === 'completed') {
@@ -536,9 +600,11 @@ const submitDelivery = async () => {
         details.push(`${loadSummary.value.naDateCount} N/A-date order(s) will use ${deliveryDate.value}.`);
     }
 
+    const tripArea = resolvedTripArea.value === 'All Areas' ? 'Other' : resolvedTripArea.value;
+
     const ok = await confirmAction({
         title: isCompleted ? 'Log Completed Delivery?' : 'Schedule Delivery Batch?',
-        message: `${isCompleted ? 'Record completed delivery' : 'Save scheduled delivery'} for ${selectedArea.value} on ${deliveryDate.value}?`,
+        message: `${isCompleted ? 'Record completed delivery' : 'Save scheduled delivery'} for ${tripArea} on ${deliveryDate.value}?`,
         detail: details.join(' '),
         confirmText: 'Proceed',
         cancelText: 'No',
@@ -551,7 +617,7 @@ const submitDelivery = async () => {
         '/deliveries',
         {
             delivery_date: deliveryDate.value,
-            area: selectedArea.value,
+            area: tripArea,
             personnel_id: selectedPersonnelId.value || null,
             driver_fee: driverFee.value === '' || driverFee.value === null ? null : Math.max(0, Number(driverFee.value)),
             other_expenses: otherExpenses.value === '' || otherExpenses.value === null ? 0 : Math.max(0, Number(otherExpenses.value)),
@@ -565,6 +631,7 @@ const submitDelivery = async () => {
             onSuccess: () => {
                 selectedOrderIds.value = [];
                 plannerSourcing.value = {};
+                customTripArea.value = '';
                 driverFee.value = '';
                 otherExpenses.value = '';
                 notes.value = '';
@@ -793,23 +860,48 @@ const formatCurrency = (value) =>
                         </div>
                     </div>
 
-                    <div class="flex flex-col sm:items-end gap-1 w-full sm:w-auto">
-                        <div class="flex items-center gap-2 w-full sm:w-auto">
-                            <span class="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-primary shrink-0">
-                                <MapPin class="w-4 h-4" />
-                                Area
-                            </span>
-                            <select
-                                :value="selectedArea"
-                                class="select select-sm sm:select-md bg-white dark:bg-base-100 border-primary/40 text-sm font-bold text-slate-900 dark:text-base-content shadow-xs w-full sm:w-auto sm:min-w-68"
-                                aria-label="Delivery Area"
-                                @change="switchArea($event.target.value)"
-                            >
-                                <option v-for="area in areas" :key="area" :value="area">
-                                    {{ area }} ({{ areaCandidateStats[area]?.ready ?? 0 }} ready ·
-                                    {{ areaCandidateStats[area]?.followUp ?? 0 }} lead)
-                                </option>
-                            </select>
+                    <div class="flex flex-col sm:items-end gap-1.5 w-full sm:w-auto">
+                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                            <div class="flex items-center gap-2 w-full sm:w-auto">
+                                <span class="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-primary shrink-0">
+                                    <MapPin class="w-4 h-4" />
+                                    Area
+                                </span>
+                                <select
+                                    :value="selectedArea"
+                                    class="select select-sm sm:select-md bg-white dark:bg-base-100 border-primary/40 text-sm font-bold text-slate-900 dark:text-base-content shadow-xs w-full sm:w-auto sm:min-w-68"
+                                    aria-label="Delivery Area"
+                                    @change="switchArea($event.target.value)"
+                                >
+                                    <option value="__all__">
+                                        All Areas ({{ areaCandidateStats.__all__?.ready ?? 0 }} ready ·
+                                        {{ areaCandidateStats.__all__?.followUp ?? 0 }} lead)
+                                    </option>
+                                    <option v-for="area in areas" :key="area" :value="area">
+                                        {{ area }} ({{ areaCandidateStats[area]?.ready ?? 0 }} ready ·
+                                        {{ areaCandidateStats[area]?.followUp ?? 0 }} lead)
+                                    </option>
+                                </select>
+                            </div>
+
+                            <label class="input input-sm sm:input-md bg-white dark:bg-base-100 border-primary/35 flex items-center gap-2 w-full sm:w-64">
+                                <Search class="w-4 h-4 text-base-content/50 shrink-0" />
+                                <input
+                                    v-model="plannerSearch"
+                                    type="search"
+                                    placeholder="Search customer, city (e.g. Gubat)..."
+                                    class="grow min-w-0 text-xs sm:text-sm"
+                                />
+                                <button
+                                    v-if="plannerSearch"
+                                    type="button"
+                                    class="btn btn-ghost btn-xs btn-square"
+                                    aria-label="Clear search"
+                                    @click="plannerSearch = ''"
+                                >
+                                    <X class="w-3.5 h-3.5" />
+                                </button>
+                            </label>
                         </div>
                         <p
                             v-if="selectedArea === 'Camarines Sur (Partido)'"
@@ -838,7 +930,16 @@ const formatCurrency = (value) =>
                 </button>
 
                 <!-- Schedule Controls -->
-                <div :class="showMobileTripDetails ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-3 lg:p-4' : 'hidden lg:grid lg:grid-cols-4 gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-4'">
+                <div :class="showMobileTripDetails ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 lg:gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-3 lg:p-4' : 'hidden lg:grid lg:grid-cols-5 gap-3 bg-slate-50 dark:bg-base-200/60 border border-slate-200 dark:border-primary/20 rounded-box p-4'">
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Route / Area Label</legend>
+                        <Input
+                            v-model="customTripArea"
+                            :placeholder="`Auto: ${resolvedTripArea}`"
+                            class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium"
+                        />
+                    </fieldset>
+
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Delivery Date</legend>
                         <Input v-model="deliveryDate" type="date" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />

@@ -21,7 +21,7 @@ use Inertia\Response;
 
 class OrderController extends Controller
 {
-    public const STATUSES = ['will_order', 'waiting_delivery', 'will_pickup', 'partially_delivered', 'delivered'];
+    public const STATUSES = ['will_order', 'waiting_delivery', 'will_pickup', 'partially_delivered', 'delivered', 'cancelled'];
 
     public const PRICE_TYPES = ['retail', 'pickup', 'discounted'];
 

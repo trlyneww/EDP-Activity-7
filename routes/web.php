@@ -96,6 +96,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/telegram/detect-groups', [TelegramController::class, 'detectGroups'])->name('telegram.detect');
     Route::put('/telegram/routes', [TelegramController::class, 'updateRoutes'])->name('telegram.routes.update');
     Route::post('/telegram/routes/{routeKey}/test', [TelegramController::class, 'testRoute'])->name('telegram.routes.test');
+    Route::post('/telegram/test-latest-order', [TelegramController::class, 'testLatestOrder'])->name('telegram.test-latest');
 
     Route::get('/backups', [BackupController::class, 'index'])->name('backups.index');
     Route::post('/backups', [BackupController::class, 'store'])->name('backups.store');

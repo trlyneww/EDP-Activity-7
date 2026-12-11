@@ -14,7 +14,7 @@ class DeliveryController extends Controller
     {
         $validated = $request->validate([
             'delivery_date' => ['required', 'date'],
-            'area' => ['required', Rule::in(Delivery::AREAS)],
+            'area' => ['required', 'string', 'max:120'],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],

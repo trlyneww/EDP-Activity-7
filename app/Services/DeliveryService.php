@@ -17,8 +17,8 @@ use Illuminate\Validation\ValidationException;
 class DeliveryService
 {
     private const CAM_NORTE_TOWNS = [
-        'daet', 'labo', 'santa elena', 'basud', 'capalonga', 'jose panganiban',
-        'mercedes', 'paracale', 'san lorenzo ruiz', 'vinzons',
+        'daet', 'labo', 'santa elena', 'sta. elena', 'sta elena', 'basud', 'capalonga', 'jose panganiban',
+        'mercedes', 'paracale', 'san lorenzo ruiz', 'talisay', 'san vicente', 'vinzons',
     ];
 
     private const PARTIDO_TOWNS = [
@@ -38,17 +38,41 @@ class DeliveryService
         'legazpi', 'daraga', 'tabaco', 'ligao', 'guinobatan', 'camalig',
         'polangui', 'tiwi', 'bacacay', 'malinao', 'malilipot', 'manito',
         'oas', 'libon', 'jovellar', 'pio duran', 'rapu-rapu', 'santo domingo',
+        'sto. domingo', 'sto domingo',
     ];
 
     private const SORSOGON_TOWNS = [
-        'bulan', 'casiguran', 'pilar', 'castilla', 'juban', 'gubat',
+        'sorsogon city', 'bulan', 'casiguran', 'pilar', 'castilla', 'juban', 'gubat',
         'irosin', 'matnog', 'bulusan', 'donsol', 'magallanes', 'barcelona',
-        'prieto diaz', 'santa magdalena',
+        'prieto diaz', 'santa magdalena', 'sta. magdalena', 'sta magdalena',
     ];
 
-    private const CATANDUANES_TOWNS = ['virac'];
+    private const CATANDUANES_TOWNS = [
+        'virac', 'bagamanoc', 'baras', 'caramoran', 'gigmoto',
+        'pandan', 'panganiban', 'san andres', 'san miguel', 'viga',
+    ];
 
-    private const MASBATE_TOWNS = ['cataingan'];
+    private const MASBATE_TOWNS = [
+        'cataingan', 'masbate city', 'aroroy', 'baleno', 'balud', 'batuan',
+        'cawayan', 'claveria', 'dimasalang', 'esperanza', 'mandaon', 'milagros',
+        'mobo', 'monreal', 'palanas', 'pio v. corpuz', 'placer', 'san jacinto',
+        'san pascual', 'uson',
+    ];
+
+    private const PROVINCE_PART_TOKENS = [
+        'albay',
+        'sorsogon',
+        'camarines sur',
+        'cam sur',
+        'cam. sur',
+        'camsur',
+        'camarines norte',
+        'cam norte',
+        'cam. norte',
+        'camnorte',
+        'catanduanes',
+        'masbate',
+    ];
 
     public function __construct(
         private readonly OrderService $orderService,
@@ -77,7 +101,19 @@ class DeliveryService
         $area = $this->detectArea($lower);
 
         $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), fn (string $v) => $v !== ''));
-        $municipality = count($parts) >= 2 ? $parts[1] : ($parts[0] ?? 'General');
+        if (count($parts) >= 2) {
+            $firstIsProvince = in_array(mb_strtolower($parts[0]), self::PROVINCE_PART_TOKENS, true);
+            $secondIsProvince = in_array(mb_strtolower($parts[1]), self::PROVINCE_PART_TOKENS, true);
+            if ($firstIsProvince) {
+                $municipality = $parts[1];
+            } elseif ($secondIsProvince) {
+                $municipality = $parts[0];
+            } else {
+                $municipality = $parts[1];
+            }
+        } else {
+            $municipality = $parts[0] ?? 'General';
+        }
         if (strtoupper($municipality) === 'N/A') {
             $municipality = 'Unspecified (N/A)';
         }
@@ -95,21 +131,27 @@ class DeliveryService
             str_contains($lower, 'camarines norte')
             || str_contains($lower, 'cam norte')
             || str_contains($lower, 'cam. norte')
-            || $this->matchesAnyTown($lower, self::CAM_NORTE_TOWNS)
+            || str_contains($lower, 'camnorte')
+            || (! str_contains($lower, 'sorsogon') && ! str_contains($lower, 'albay') && $this->matchesAnyTown($lower, self::CAM_NORTE_TOWNS))
         ) {
             return 'Camarines Norte';
         }
 
-        if (str_contains($lower, 'catanduanes') || $this->matchesAnyTown($lower, self::CATANDUANES_TOWNS)) {
+        $hasMainlandProvince = str_contains($lower, 'sorsogon')
+            || str_contains($lower, 'albay')
+            || str_contains($lower, 'camarines');
+
+        if (str_contains($lower, 'catanduanes') || (! $hasMainlandProvince && $this->matchesAnyTown($lower, self::CATANDUANES_TOWNS))) {
             return 'Catanduanes';
         }
 
-        if (str_contains($lower, 'masbate') || $this->matchesAnyTown($lower, self::MASBATE_TOWNS)) {
+        if (str_contains($lower, 'masbate') || (! $hasMainlandProvince && $this->matchesAnyTown($lower, self::MASBATE_TOWNS))) {
             return 'Masbate';
         }
 
         $isPartidoSanJose = $this->containsTown($lower, 'san jose')
             && ! str_contains($lower, 'albay')
+            && ! str_contains($lower, 'sorsogon')
             && ! $this->containsTown($lower, 'malilipot')
             && ! $this->containsTown($lower, 'nabua');
 
@@ -129,6 +171,7 @@ class DeliveryService
             str_contains($lower, 'camarines sur')
             || str_contains($lower, 'cam sur')
             || str_contains($lower, 'cam. sur')
+            || str_contains($lower, 'camsur')
             || $this->matchesAnyTown($lower, self::CAM_SUR_TOWNS)
         ) {
             return 'Camarines Sur';
@@ -162,6 +205,7 @@ class DeliveryService
     {
         return Order::query()
             ->whereNull('delivery_id')
+            ->where('status', '!=', 'cancelled')
             ->with([
                 'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'personnel:id,first_name,last_name,role,default_commission_rate',
@@ -182,6 +226,7 @@ class DeliveryService
     public function listDeliveries(): array
     {
         return Delivery::query()
+            ->where('status', '!=', 'cancelled')
             ->with([
                 'personnel:id,first_name,last_name,role,default_trip_fee',
                 'sourcingItems.supplier:id,name',
@@ -351,6 +396,7 @@ class DeliveryService
                 ->with('items.plant')
                 ->whereIn('id', $orderIds)
                 ->whereNull('delivery_id')
+                ->where('status', '!=', 'cancelled')
                 ->get();
 
             if ($orders->isEmpty()) {

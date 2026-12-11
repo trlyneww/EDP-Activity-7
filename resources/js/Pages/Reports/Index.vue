@@ -492,6 +492,7 @@ const visibleExports = computed(() =>
                             <option value="will_order">Will Order (Pipeline)</option>
                             <option value="waiting_delivery">Waiting Delivery (Pipeline)</option>
                             <option value="will_pickup">Will Pickup (Pipeline)</option>
+                            <option value="cancelled">Cancelled</option>
                         </select>
                     </label>
 

@@ -356,6 +356,8 @@ const readXsrfHeaders = () => {
     return headers;
 };
 
+const willSavePickupOrder = computed(() => cartItems.value.length === 0 && orderStatus.value === 'will_pickup');
+
 const canSubmit = computed(() =>
     Boolean(selectedCustomerId.value || fullName.value.trim().length > 0 || fbName.value.trim().length > 0) && !saving.value,
 );
@@ -422,7 +424,9 @@ const saveAndNext = async () => {
 
         lastSavedBanner.value =
             data.mode === 'order'
-                ? `Saved ${data.customer.full_name} · Order #${data.order.id} (${formatCurrency(data.order.net_total)})`
+                ? (data.order?.items?.length ?? 0) === 0 && data.order?.status === 'will_pickup'
+                  ? `Saved ${data.customer.full_name} · Pick-up #${data.order.id} (No plants yet)`
+                  : `Saved ${data.customer.full_name} · Order #${data.order.id} (${formatCurrency(data.order.net_total)})`
                 : `Saved customer lead: ${data.customer.full_name}`;
 
         clearEntryForm();
@@ -543,6 +547,9 @@ const orderSummary = computed(() => {
         return `${orderTotals.value.totalUnits} unit(s) · ${formatCurrency(orderTotals.value.netTotal)} · ${statusLabel}`;
     }
     const tierLabel = PRICE_TYPE_LABELS[priceType.value] ?? priceType.value;
+    if (orderStatus.value === 'will_pickup') {
+        return `No plants yet · ${statusLabel} · ${tierLabel}`;
+    }
     return `Optional (lead only) · ${statusLabel} · ${tierLabel}`;
 });
 
@@ -1028,7 +1035,11 @@ onMounted(() => {
                                 </div>
                             </div>
                             <div v-else class="text-xs text-base-content/70">
-                                No plants added — will save Customer profile only.
+                                {{
+                                    willSavePickupOrder
+                                        ? 'No plants added — will save as a Will Pickup entry (add plants when customer arrives).'
+                                        : 'No plants added — will save Customer profile only.'
+                                }}
                             </div>
 
                             <div class="flex items-center gap-2">
@@ -1043,7 +1054,9 @@ onMounted(() => {
                                             ? 'Saving...'
                                             : cartItems.length > 0
                                               ? 'Save Customer + Order & Next'
-                                              : 'Save Customer Lead & Next'
+                                              : willSavePickupOrder
+                                                ? 'Save Pick-up & Next'
+                                                : 'Save Customer Lead & Next'
                                     }}
                                 </Button>
                             </div>
@@ -1168,12 +1181,22 @@ onMounted(() => {
                 </template>
                 <template v-else>
                     <div class="font-semibold text-base-content truncate">{{ fullName.trim() || fbName.trim() || 'New Entry' }}</div>
-                    <div class="text-[11px] text-base-content/65">Customer Lead Only</div>
+                    <div class="text-[11px] text-base-content/65">
+                        {{ willSavePickupOrder ? 'Will Pickup · No plants yet' : 'Customer Lead Only' }}
+                    </div>
                 </template>
             </div>
             <Button size="sm" :disabled="!canSubmit" @click="saveAndNext">
                 <Zap class="w-4 h-4" />
-                {{ saving ? 'Saving...' : (cartItems.length > 0 ? 'Save Order' : 'Save Lead') }}
+                {{
+                    saving
+                        ? 'Saving...'
+                        : cartItems.length > 0
+                          ? 'Save Order'
+                          : willSavePickupOrder
+                            ? 'Save Pick-up'
+                            : 'Save Lead'
+                }}
             </Button>
         </div>
 

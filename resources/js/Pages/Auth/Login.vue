@@ -1,8 +1,12 @@
 <script setup>
+import { ref } from 'vue';
 import { Head, useForm } from '@inertiajs/vue3';
 import AuthLayout from '@/Layouts/AuthLayout.vue';
 import Button from '@/Components/ui/Button.vue';
 import Input from '@/Components/ui/Input.vue';
+import { Eye, EyeOff } from 'lucide-vue-next';
+
+const showPassword = ref(false);
 
 const form = useForm({
     login: '',
@@ -12,7 +16,10 @@ const form = useForm({
 
 const submit = () => {
     form.post('/login', {
-        onFinish: () => form.reset('password'),
+        onFinish: () => {
+            form.reset('password');
+            showPassword.value = false;
+        },
     });
 };
 </script>
@@ -49,13 +56,26 @@ const submit = () => {
                 <legend class="fieldset-legend text-xs font-semibold text-base-content">
                     Password
                 </legend>
-                <Input
-                    id="password"
-                    v-model="form.password"
-                    type="password"
-                    autocomplete="current-password"
-                    required
-                />
+                <div class="input w-full bg-base-100 border-primary/30 focus-within:border-primary focus-within:outline-none flex items-center gap-2 pr-1.5">
+                    <input
+                        id="password"
+                        v-model="form.password"
+                        :type="showPassword ? 'text' : 'password'"
+                        autocomplete="current-password"
+                        required
+                        class="grow min-w-0 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                    />
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-xs btn-square text-base-content/60 hover:text-base-content shrink-0"
+                        :aria-label="showPassword ? 'Hide password' : 'Show password'"
+                        :aria-pressed="showPassword"
+                        @click="showPassword = !showPassword"
+                    >
+                        <EyeOff v-if="showPassword" class="w-4 h-4" />
+                        <Eye v-else class="w-4 h-4" />
+                    </button>
+                </div>
                 <p v-if="form.errors.password" class="mt-1 text-xs text-error">
                     {{ form.errors.password }}
                 </p>

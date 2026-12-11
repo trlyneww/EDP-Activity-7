@@ -9,10 +9,13 @@ const BICOL_LOCATION_KEYWORDS = [
     'magarao', 'bombon', 'pamplona', 'pasacao', 'ocampo', 'ragay', 'lupi', 'del gallego',
     'partido', 'goa', 'tigaon', 'tinambac', 'lagonoy', 'sagnay', 'presentacion',
     'garchitorena', 'caramoan', 'siruma', 'san jose',
-    'camarines norte', 'cam norte', 'daet', 'labo', 'santa elena', 'basud', 'mercedes',
+    'camarines norte', 'cam norte', 'camnorte', 'daet', 'labo', 'santa elena', 'sta. elena', 'sta elena',
+    'basud', 'capalonga', 'jose panganiban', 'mercedes', 'paracale', 'san lorenzo ruiz', 'talisay', 'san vicente', 'vinzons',
     'sorsogon', 'bulan', 'casiguran', 'pilar', 'castilla', 'juban', 'gubat', 'irosin',
-    'matnog', 'bulusan', 'donsol', 'magallanes',
-    'catanduanes', 'virac', 'masbate', 'cataingan',
+    'matnog', 'bulusan', 'donsol', 'magallanes', 'barcelona', 'prieto diaz', 'santa magdalena', 'sta. magdalena', 'sta magdalena',
+    'catanduanes', 'virac', 'bagamanoc', 'baras', 'caramoran', 'gigmoto', 'pandan', 'panganiban', 'san andres', 'san miguel', 'viga',
+    'masbate', 'cataingan', 'aroroy', 'baleno', 'balud', 'batuan', 'cawayan', 'claveria', 'dimasalang', 'esperanza',
+    'mandaon', 'milagros', 'mobo', 'monreal', 'palanas', 'placer', 'san jacinto', 'san pascual', 'uson',
     'brgy', 'barangay', 'purok', 'zone ', 'st.', 'street', 'subd', 'subdivision', 'city',
 ];
 

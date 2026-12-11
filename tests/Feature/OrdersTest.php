@@ -4,11 +4,17 @@ namespace Tests\Feature;
 
 use App\Models\Classification;
 use App\Models\Customer;
+use App\Models\Delivery;
+use App\Models\DeliveryOrderItem;
 use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
+use App\Models\TelegramRoute;
+use App\Models\TelegramSetting;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as HttpClientRequest;
+use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -280,5 +286,510 @@ class OrdersTest extends TestCase
                 ->has('orders.data', 1)
                 ->where('orders.data.0.id', $sorsogonOrder->id)
             );
+    }
+
+    public function test_cancelling_order_restores_stock_resets_commission_and_excludes_from_pipeline_and_deliveries(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Guyabano',
+            'price' => 300,
+            'cost_price' => 100,
+            'stock_quantity' => 10,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Rosa',
+            'last_name' => 'Mendez',
+            'address' => 'Albay, Daraga',
+            'lead_status' => 'converted',
+        ]);
+        $handler = Personnel::create([
+            'first_name' => 'Nena',
+            'last_name' => 'Lopez',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+
+        // Create a delivered order (stock 10 -> 7, commission = 10% * (900 - 300) = 60)
+        $this->actingAs($user)->post('/orders', [
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'items' => [['plant_id' => $plant->id, 'quantity' => 3]],
+        ]);
+
+        $order = Order::firstOrFail();
+        $this->assertSame(7, $plant->fresh()->stock_quantity);
+        $this->assertEquals(60.0, (float) $order->commission_amount);
+
+        // Cancel delivered order -> restores stock to 10, resets commission to 0, removes from realized sales & pipeline
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", ['status' => 'cancelled'])
+            ->assertSessionHas('success');
+
+        $order->refresh();
+        $this->assertSame('cancelled', $order->status);
+        $this->assertFalse((bool) $order->stock_deducted);
+        $this->assertEquals(0.0, (float) $order->commission_amount);
+        $this->assertSame(10, $plant->fresh()->stock_quantity);
+
+        $this->actingAs($user)
+            ->get('/')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('analytics.kpis.net_revenue', 0)
+                ->where('analytics.kpis.net_profit', 0)
+                ->where('analytics.kpis.pipeline_value', 0)
+                ->where('analytics.kpis.pending_orders_count', 0)
+                ->where('analytics.status_breakdown.5.status', 'cancelled')
+                ->where('analytics.status_breakdown.5.order_count', 1)
+            );
+
+        // Create another waiting_delivery order and schedule it, then cancel it -> unlinks delivery_id and excludes from planner
+        $this->actingAs($user)->post('/orders', [
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'items' => [['plant_id' => $plant->id, 'quantity' => 2]],
+        ]);
+        $scheduledOrder = Order::latest('id')->firstOrFail();
+
+        $this->actingAs($user)->post('/deliveries', [
+            'delivery_date' => '2026-12-12',
+            'area' => 'Albay',
+            'status' => 'scheduled',
+            'order_ids' => [$scheduledOrder->id],
+        ]);
+        $this->assertNotNull($scheduledOrder->fresh()->delivery_id);
+
+        $this->actingAs($user)
+            ->patch("/orders/{$scheduledOrder->id}/status", ['status' => 'cancelled'])
+            ->assertSessionHas('success');
+
+        $this->assertNull($scheduledOrder->fresh()->delivery_id);
+
+        $plannerOrders = app(\App\Services\DeliveryService::class)->getPlannerOrders();
+        $this->assertCount(0, $plannerOrders);
+    }
+
+    public function test_allows_will_pickup_order_with_no_items_in_pos_quick_entry_and_telegram_while_blocking_other_statuses(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Liza',
+            'last_name' => 'Mendoza',
+            'contact_no' => '09171234567',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'new',
+        ]);
+
+        TelegramSetting::current()->update([
+            'enabled' => true,
+            'bot_token' => '123456:ABC-TEST-TOKEN-9999',
+        ]);
+        TelegramRoute::where('route_key', 'pickup')->update([
+            'chat_id' => '-100333',
+            'chat_title' => 'Pick-up',
+            'enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.telegram.org/bot*/sendMessage' => Http::response([
+                'ok' => true,
+                'result' => ['message_id' => 55],
+            ], 200),
+        ]);
+
+        // 1. Add Order with status = will_pickup & 0 items -> succeeds + sends Pick-up Telegram alert
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'ordered_at' => '2026-12-11',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'items' => [],
+            ])
+            ->assertSessionHas('success');
+
+        $pickupOrder = Order::firstOrFail();
+        $this->assertSame('will_pickup', $pickupOrder->status);
+        $this->assertCount(0, $pickupOrder->items);
+
+        Http::assertSent(function (HttpClientRequest $req): bool {
+            return str_contains($req->url(), '/sendMessage')
+                && (string) $req['chat_id'] === '-100333'
+                && str_contains((string) $req['text'], 'Liza Mendoza')
+                && str_contains((string) $req['text'], 'No plants selected yet');
+        });
+
+        // 2. Non-pickup status with 0 items still fails validation
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'ordered_at' => '2026-12-11',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [],
+            ])
+            ->assertSessionHasErrors('items');
+
+        // 3. Quick Entry with status = will_pickup & 0 items saves an order (mode: order)
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Marlon Cruz',
+                'contact_no' => '09180002222',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'items' => [],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('mode', 'order')
+            ->assertJsonPath('order.status', 'will_pickup')
+            ->assertJsonCount(0, 'order.items');
+
+        // 4. Quick Entry with status = waiting_delivery & 0 items stays customer_only lead
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Gina Torres',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('mode', 'customer_only');
+    }
+
+    public function test_reverting_delivered_standalone_order_to_waiting_delivery_reverts_revenue_profit_stock_and_records(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Fruit Trees']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Avocado',
+            'price' => 300,
+            'cost_price' => 100,
+            'stock_quantity' => 15,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Elena',
+            'last_name' => 'Gomez',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $handler = Personnel::create([
+            'first_name' => 'Liza',
+            'last_name' => 'Reyes',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+
+        // Create as delivered: 4 x 300 = 1200 revenue, 400 cost, 800 GP -> commission 80, net profit 720
+        $this->actingAs($user)->post('/orders', [
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'items' => [['plant_id' => $plant->id, 'quantity' => 4]],
+        ])->assertSessionHas('success');
+
+        $order = Order::firstOrFail();
+        $this->assertSame(11, $plant->fresh()->stock_quantity);
+        $this->assertEquals(80.0, (float) $order->commission_amount);
+
+        // Revert to waiting_delivery via status dropdown endpoint
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", ['status' => 'waiting_delivery'])
+            ->assertSessionHas('success');
+
+        $order->refresh()->load('items');
+        $this->assertSame('waiting_delivery', $order->status);
+        $this->assertFalse((bool) $order->stock_deducted);
+        $this->assertEquals(0.0, (float) $order->commission_amount);
+        $this->assertSame(0, (int) $order->items[0]->delivered_quantity);
+        $this->assertSame(0, (int) $order->items[0]->stock_deducted_qty);
+        $this->assertSame(15, $plant->fresh()->stock_quantity);
+
+        // Dashboard realized revenue/profit drops to 0 and pipeline includes the reverted order
+        $this->actingAs($user)
+            ->get('/')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('analytics.kpis.total_orders', 0)
+                ->where('analytics.kpis.net_revenue', 0)
+                ->where('analytics.kpis.net_profit', 0)
+                ->where('analytics.kpis.pipeline_value', 1200)
+                ->where('analytics.kpis.pending_orders_count', 1)
+            );
+
+        // Reports > Sales & Profit shows 0 realized sales/profit/commissions
+        $this->actingAs($user)
+            ->get('/reports?tab=sales')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.order_count', 0)
+                ->where('summary.net_revenue', 0)
+                ->where('summary.net_profit', 0)
+                ->where('summary.commissions', 0)
+            );
+
+        // Personnel sales handler stats revert to 0
+        $this->actingAs($user)
+            ->get('/personnel')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('personnel.0.orders_count', 0)
+                ->where('personnel.0.net_sales', 0)
+                ->where('personnel.0.commission_total', 0)
+            );
+
+        // Customers total_spent reverts to 0
+        $this->actingAs($user)
+            ->get('/customers')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('customers.data.0.total_spent', 0)
+            );
+    }
+
+    public function test_reverting_delivered_orders_from_completed_delivery_trip_updates_trip_planner_and_reports(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Durian',
+            'price' => 400,
+            'cost_price' => 150,
+            'stock_quantity' => 20,
+        ]);
+        $c1 = Customer::create([
+            'first_name' => 'Anna',
+            'last_name' => 'Cruz',
+            'address' => 'Sorsogon, Gubat',
+            'lead_status' => 'converted',
+        ]);
+        $c2 = Customer::create([
+            'first_name' => 'Ben',
+            'last_name' => 'Dizon',
+            'address' => 'Sorsogon, Bulan',
+            'lead_status' => 'converted',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Rico',
+            'last_name' => 'Vega',
+            'role' => 'driver',
+            'default_trip_fee' => 500,
+            'status' => 'active',
+        ]);
+
+        $order1 = Order::create([
+            'customer_id' => $c1->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order1->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 400, 'cost_price' => 150]);
+
+        $order2 = Order::create([
+            'customer_id' => $c2->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order2->items()->create(['plant_id' => $plant->id, 'quantity' => 3, 'unit_price' => 400, 'cost_price' => 150]);
+
+        // Schedule & complete a 2-order delivery trip (driver fee 500, other expenses 100)
+        $this->actingAs($user)->post('/deliveries', [
+            'delivery_date' => '2026-12-11',
+            'area' => 'Sorsogon',
+            'personnel_id' => $driver->id,
+            'driver_fee' => 500,
+            'other_expenses' => 100,
+            'status' => 'completed',
+            'order_ids' => [$order1->id, $order2->id],
+        ])->assertRedirect('/orders?tab=deliveries');
+
+        $trip = Delivery::firstOrFail();
+        $this->assertSame('completed', $trip->status);
+        $this->assertSame(15, $plant->fresh()->stock_quantity);
+        $this->assertCount(2, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
+
+        // Revert order1 back to waiting_delivery -> unlinks delivery_id, deletes its trip item, stays reschedule-ready
+        $this->actingAs($user)
+            ->patch("/orders/{$order1->id}/status", ['status' => 'waiting_delivery'])
+            ->assertSessionHas('success');
+
+        $order1->refresh();
+        $this->assertSame('waiting_delivery', $order1->status);
+        $this->assertNull($order1->delivery_id);
+        $this->assertSame(17, $plant->fresh()->stock_quantity);
+        $this->assertCount(1, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
+
+        // Trip remains completed with only order2 (3 plants, 1200 rev) and order1 returns to planner
+        $this->actingAs($user)
+            ->get('/orders?tab=deliveries')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('deliveryCandidates', 1)
+                ->where('deliveryCandidates.0.id', $order1->id)
+                ->has('deliveries', 1)
+                ->where('deliveries.0.orders_count', 1)
+                ->where('deliveries.0.total_plants', 3)
+                ->where('deliveries.0.total_revenue', 1200)
+            );
+
+        $this->actingAs($user)
+            ->get('/reports?tab=deliveries')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('deliveryAnalytics.summary.total_trips', 1)
+                ->where('deliveryAnalytics.summary.total_orders', 1)
+                ->where('deliveryAnalytics.summary.total_plants', 3)
+                ->where('deliveryAnalytics.summary.total_revenue', 1200)
+            );
+
+        // Now revert the remaining order2 via Edit Order (PUT /orders/{id}) -> emptied trip cancels, no phantom driver fee or expenses!
+        $this->actingAs($user)
+            ->put("/orders/{$order2->id}", [
+                'customer_id' => $c2->id,
+                'ordered_at' => '2026-12-10',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [
+                    ['plant_id' => $plant->id, 'quantity' => 3],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $order2->refresh();
+        $trip->refresh();
+        $this->assertSame('waiting_delivery', $order2->status);
+        $this->assertNull($order2->delivery_id);
+        $this->assertSame('cancelled', $trip->status);
+        $this->assertNull($trip->completed_at);
+        $this->assertSame(20, $plant->fresh()->stock_quantity);
+        $this->assertCount(0, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
+
+        $this->actingAs($user)
+            ->get('/')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('analytics.kpis.net_revenue', 0)
+                ->where('analytics.kpis.net_profit', 0)
+                ->where('analytics.kpis.total_driver_fees', 0)
+                ->where('analytics.kpis.total_other_expenses', 0)
+            );
+
+        $this->actingAs($user)
+            ->get('/reports?tab=deliveries')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('deliveryAnalytics.summary.total_trips', 0)
+                ->where('deliveryAnalytics.summary.total_driver_fees', 0)
+                ->where('deliveryAnalytics.summary.total_other_expenses', 0)
+                ->where('deliveryAnalytics.summary.total_profit', 0)
+            );
+
+        $this->actingAs($user)
+            ->get('/personnel')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('personnel.0.trips_count', 0)
+                ->where('personnel.0.driver_fee_total', 0)
+            );
+    }
+
+    public function test_reverting_partial_delivery_to_zero_clears_trip_items_and_cancels_emptied_trip(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Trees']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Rambutan',
+            'price' => 250,
+            'cost_price' => 100,
+            'stock_quantity' => 10,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Nora',
+            'last_name' => 'Perez',
+            'address' => 'Albay, Tabaco',
+            'lead_status' => 'converted',
+        ]);
+
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $item = $order->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 250, 'cost_price' => 100]);
+
+        $this->actingAs($user)->post('/deliveries', [
+            'delivery_date' => '2026-12-11',
+            'area' => 'Albay',
+            'driver_fee' => 300,
+            'other_expenses' => 50,
+            'status' => 'completed',
+            'order_ids' => [$order->id],
+            'delivered_items' => [
+                ['order_item_id' => $item->id, 'quantity' => 2],
+            ],
+        ])->assertRedirect('/orders?tab=deliveries');
+
+        $trip = Delivery::firstOrFail();
+        $this->assertSame('partially_delivered', $order->fresh()->status);
+        $this->assertSame(8, $plant->fresh()->stock_quantity);
+        $this->assertCount(1, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
+
+        // Set delivered quantity back to 0 via partial fulfillment drawer
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/fulfillment", [
+                'items' => [['order_item_id' => $item->id, 'delivered_quantity' => 0]],
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame('waiting_delivery', $order->fresh()->status);
+        $this->assertSame(10, $plant->fresh()->stock_quantity);
+        $this->assertCount(0, DeliveryOrderItem::where('delivery_id', $trip->id)->get());
+        $this->assertSame('cancelled', $trip->fresh()->status);
     }
 }

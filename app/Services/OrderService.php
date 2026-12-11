@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Delivery;
+use App\Models\DeliveryOrderItem;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderItemLotAllocation;
@@ -28,7 +29,7 @@ class OrderService
 
     public function createOrder(array $data): Order
     {
-        return DB::transaction(function () use ($data): Order {
+        $createdOrder = DB::transaction(function () use ($data): Order {
             $priceType = (string) ($data['price_type'] ?? 'retail');
             $discount = (float) ($data['order_discount'] ?? 0);
             $personnelId = ! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null;
@@ -36,14 +37,15 @@ class OrderService
             $status = (string) ($data['status'] ?? 'will_order');
             $shouldDeductStock = $status === 'delivered';
 
-            $plantIds = collect($data['items'])->pluck('plant_id')->unique()->all();
+            $rawItems = is_array($data['items'] ?? null) ? $data['items'] : [];
+            $plantIds = collect($rawItems)->pluck('plant_id')->unique()->all();
             $plants = Plant::query()->whereIn('id', $plantIds)->get()->keyBy('id');
 
             $gross = 0.0;
             $totalCost = 0.0;
             $preparedItems = [];
 
-            foreach ($data['items'] as $item) {
+            foreach ($rawItems as $item) {
                 /** @var Plant $plant */
                 $plant = $plants->get((int) $item['plant_id']);
                 $qty = (int) $item['quantity'];
@@ -128,18 +130,24 @@ class OrderService
                 }
             }
 
-            return tap($order->load(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']), static function (Order $loadedOrder): void {
-                DB::afterCommit(static function () use ($loadedOrder): void {
-                    app(TelegramNotificationService::class)->notifyNewOrder($loadedOrder);
-                });
-            });
+            return $order->load(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
+
+        if (DB::transactionLevel() === 0) {
+            app(TelegramNotificationService::class)->notifyNewOrder($createdOrder);
+        } else {
+            DB::afterCommit(static function () use ($createdOrder): void {
+                app(TelegramNotificationService::class)->notifyNewOrder($createdOrder);
+            });
+        }
+
+        return $createdOrder;
     }
 
     public function updateOrder(Order $order, array $data): Order
     {
         return DB::transaction(function () use ($order, $data): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'delivery');
 
             $priceType = (string) ($data['price_type'] ?? $order->price_type ?? 'retail');
             $discount = (float) ($data['order_discount'] ?? $order->order_discount ?? 0);
@@ -156,12 +164,20 @@ class OrderService
             $hasNewItems = isset($data['items']) && is_array($data['items']);
 
             $currentlyDeducted = (bool) $order->stock_deducted;
+            $hasAnyDeductedItem = $currentlyDeducted || $order->items->contains(
+                fn (OrderItem $i) => (int) ($i->stock_deducted_qty ?? 0) > 0
+                    || (int) ($i->delivered_quantity ?? 0) > 0
+                    || $i->lotAllocations->isNotEmpty()
+            );
 
-            if ($currentlyDeducted && ($hasNewItems || ! $shouldDeductStock)) {
+            if ($hasAnyDeductedItem && ($hasNewItems || (! $shouldDeductStock && $status !== 'partially_delivered'))) {
                 foreach ($order->items as $existingItem) {
-                    $this->stockLots->restoreAllocations($existingItem);
+                    if ($currentlyDeducted || (int) ($existingItem->stock_deducted_qty ?? 0) > 0 || $existingItem->lotAllocations->isNotEmpty()) {
+                        $this->stockLots->restoreAllocations($existingItem);
+                    }
                     if (! $hasNewItems) {
                         $existingItem->update([
+                            'delivered_quantity' => 0,
                             'stock_deducted_qty' => 0,
                             'cost_price' => $existingItem->plant?->cost_price,
                         ]);
@@ -173,12 +189,13 @@ class OrderService
             if ($hasNewItems) {
                 $order->items()->delete();
 
-                $plantIds = collect($data['items'])->pluck('plant_id')->unique()->all();
+                $rawItems = $data['items'];
+                $plantIds = collect($rawItems)->pluck('plant_id')->unique()->all();
                 $plants = Plant::query()->whereIn('id', $plantIds)->get()->keyBy('id');
 
                 $gross = 0.0;
                 $totalCost = 0.0;
-                foreach ($data['items'] as $item) {
+                foreach ($rawItems as $item) {
                     /** @var Plant $plant */
                     $plant = $plants->get((int) $item['plant_id']);
                     $qty = (int) $item['quantity'];
@@ -282,7 +299,8 @@ class OrderService
                 $deliveryCostShare
             );
 
-            $order->update([
+            $affectedDeliveryIds = [];
+            $orderUpdates = [
                 'customer_id' => (int) ($data['customer_id'] ?? $order->customer_id),
                 'personnel_id' => $personnelId,
                 'ordered_at' => $data['ordered_at'] ?? $order->ordered_at,
@@ -292,7 +310,20 @@ class OrderService
                 'price_type' => $priceType,
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
-            ]);
+            ];
+            if (! in_array($status, ['delivered', 'partially_delivered'], true)) {
+                $affectedDeliveryIds = $this->collectAffectedDeliveryIds($order);
+                $order->deliveryOrderItems()->delete();
+                if ($this->shouldUnlinkDelivery($order, $status)) {
+                    $orderUpdates['delivery_id'] = null;
+                }
+            }
+
+            $order->update($orderUpdates);
+
+            if (! empty($affectedDeliveryIds)) {
+                $this->reconcileRevertedDeliveries($affectedDeliveryIds);
+            }
 
             return $order->fresh(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
@@ -301,9 +332,10 @@ class OrderService
     public function updateStatus(Order $order, string $status): Order
     {
         return DB::transaction(function () use ($order, $status): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'delivery');
 
             $stockDeducted = (bool) $order->stock_deducted;
+            $affectedDeliveryIds = [];
 
             if ($status === 'delivered') {
                 foreach ($order->items as $item) {
@@ -355,6 +387,8 @@ class OrderService
                         'cost_price' => $item->plant?->cost_price,
                     ]);
                 }
+                $affectedDeliveryIds = $this->collectAffectedDeliveryIds($order);
+                $order->deliveryOrderItems()->delete();
                 $stockDeducted = false;
                 $order->load('items.plant');
             }
@@ -371,11 +405,20 @@ class OrderService
                     : (float) ($order->commission_amount ?? 0))
                 : 0.0;
 
-            $order->update([
+            $statusUpdates = [
                 'status' => $status,
                 'stock_deducted' => $stockDeducted,
                 'commission_amount' => $commissionAmount,
-            ]);
+            ];
+            if (! in_array($status, ['delivered', 'partially_delivered'], true) && $this->shouldUnlinkDelivery($order, $status)) {
+                $statusUpdates['delivery_id'] = null;
+            }
+
+            $order->update($statusUpdates);
+
+            if (! empty($affectedDeliveryIds)) {
+                $this->reconcileRevertedDeliveries($affectedDeliveryIds);
+            }
 
             return $order->fresh();
         });
@@ -384,7 +427,8 @@ class OrderService
     public function recordPartialDelivery(Order $order, array $deliveredByItemId): Order
     {
         return DB::transaction(function () use ($order, $deliveredByItemId): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'delivery');
+            $affectedDeliveryIds = [];
 
             foreach ($order->items as $item) {
                 $maxQty = (int) $item->quantity;
@@ -478,9 +522,19 @@ class OrderService
                 if (! $delivery || $delivery->status === 'completed') {
                     $updates['delivery_id'] = null;
                 }
+            } elseif ($totalDelivered === 0) {
+                $affectedDeliveryIds = $this->collectAffectedDeliveryIds($order);
+                $order->deliveryOrderItems()->delete();
+                if ($this->shouldUnlinkDelivery($order, $nextStatus)) {
+                    $updates['delivery_id'] = null;
+                }
             }
 
             $order->update($updates);
+
+            if (! empty($affectedDeliveryIds)) {
+                $this->reconcileRevertedDeliveries($affectedDeliveryIds);
+            }
 
             return $order->fresh(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
@@ -628,13 +682,72 @@ class OrderService
     public function deleteOrder(Order $order): void
     {
         DB::transaction(function () use ($order): void {
-            $order->load('items.plant', 'items.lotAllocations.stockLot');
-            if ($order->stock_deducted) {
-                foreach ($order->items as $item) {
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'delivery');
+            foreach ($order->items as $item) {
+                if ($order->stock_deducted || (int) ($item->stock_deducted_qty ?? 0) > 0 || $item->lotAllocations->isNotEmpty()) {
                     $this->stockLots->restoreAllocations($item);
                 }
             }
+            $affectedDeliveryIds = $this->collectAffectedDeliveryIds($order);
             $order->delete();
+
+            if (! empty($affectedDeliveryIds)) {
+                $this->reconcileRevertedDeliveries($affectedDeliveryIds);
+            }
         });
+    }
+
+    /**
+     * Collect distinct delivery IDs linked directly to this order or its trip line items.
+     *
+     * @return array<int, int>
+     */
+    private function collectAffectedDeliveryIds(Order $order): array
+    {
+        $ids = $order->deliveryOrderItems()->pluck('delivery_id')->all();
+        if ($order->delivery_id !== null) {
+            $ids[] = $order->delivery_id;
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids), fn (int $id) => $id > 0)));
+    }
+
+    /**
+     * Unlink the order from a completed trip or when moving to cancelled/will_pickup.
+     */
+    private function shouldUnlinkDelivery(Order $order, string $nextStatus): bool
+    {
+        return $order->delivery_id !== null
+            && ($order->delivery?->status === 'completed' || in_array($nextStatus, ['cancelled', 'will_pickup'], true));
+    }
+
+    /**
+     * Cancel completed deliveries that no longer have any remaining delivered items or orders.
+     *
+     * @param  array<int, int>  $deliveryIds
+     */
+    private function reconcileRevertedDeliveries(array $deliveryIds): void
+    {
+        foreach ($deliveryIds as $deliveryId) {
+            $delivery = Delivery::find($deliveryId);
+            if (! $delivery || $delivery->status !== 'completed') {
+                continue;
+            }
+
+            $hasTripItems = DeliveryOrderItem::query()
+                ->where('delivery_id', $delivery->id)
+                ->exists();
+            $hasDeliveredOrders = Order::query()
+                ->where('delivery_id', $delivery->id)
+                ->whereIn('status', ['delivered', 'partially_delivered'])
+                ->exists();
+
+            if (! $hasTripItems && ! $hasDeliveredOrders) {
+                $delivery->update([
+                    'status' => 'cancelled',
+                    'completed_at' => null,
+                ]);
+            }
+        }
     }
 }

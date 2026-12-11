@@ -117,7 +117,7 @@ const selectStatus = (status) => {
         <div class="grid grid-cols-2 gap-2.5 md:hidden">
             <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
                 <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
-                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Revenue' : 'Pipeline Value' }}</span>
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Revenue' : analytics.active_status === 'cancelled' ? 'Cancelled Value' : 'Pipeline Value' }}</span>
                     <TrendingUp class="w-3.5 h-3.5 text-primary shrink-0" />
                 </div>
                 <div class="mt-0.5 text-base font-bold text-base-content tabular-nums truncate">
@@ -130,7 +130,7 @@ const selectStatus = (status) => {
 
             <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
                 <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
-                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Profit' : 'Projected Profit' }}</span>
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Net Profit' : analytics.active_status === 'cancelled' ? 'Cancelled Profit' : 'Projected Profit' }}</span>
                     <Award class="w-3.5 h-3.5 text-accent shrink-0" />
                 </div>
                 <div class="mt-0.5 text-base font-bold text-primary tabular-nums truncate">
@@ -146,7 +146,7 @@ const selectStatus = (status) => {
 
             <div class="rounded-box border border-primary/20 bg-base-100 p-2.5 shadow-2xs min-w-0">
                 <div class="flex items-center justify-between gap-1 text-[11px] font-medium text-base-content/70">
-                    <span class="truncate">{{ analytics.is_realized_view ? 'Delivered Orders' : 'Pipeline Orders' }}</span>
+                    <span class="truncate">{{ analytics.is_realized_view ? 'Delivered Orders' : analytics.active_status === 'cancelled' ? 'Cancelled Orders' : 'Pipeline Orders' }}</span>
                     <ShoppingBag class="w-3.5 h-3.5 text-secondary shrink-0" />
                 </div>
                 <div class="mt-0.5 text-base font-bold text-base-content tabular-nums truncate">
@@ -178,7 +178,7 @@ const selectStatus = (status) => {
                     <TrendingUp class="w-6 h-6" />
                 </div>
                 <div class="stat-title text-base-content/70">
-                    {{ analytics.is_realized_view ? 'Realized Net Revenue' : 'Projected Pipeline Value' }}
+                    {{ analytics.is_realized_view ? 'Realized Net Revenue' : analytics.active_status === 'cancelled' ? 'Cancelled Orders Value' : 'Projected Pipeline Value' }}
                 </div>
                 <div class="stat-value text-2xl text-base-content">
                     {{ formatCurrency(analytics.kpis.net_revenue) }}
@@ -193,7 +193,7 @@ const selectStatus = (status) => {
                     <Award class="w-6 h-6" />
                 </div>
                 <div class="stat-title text-base-content/70">
-                    {{ analytics.is_realized_view ? 'Realized Net Profit' : 'Projected Profit' }}
+                    {{ analytics.is_realized_view ? 'Realized Net Profit' : analytics.active_status === 'cancelled' ? 'Cancelled Profit' : 'Projected Profit' }}
                 </div>
                 <div class="stat-value text-2xl text-primary">
                     {{ formatCurrency(analytics.kpis.net_profit) }}
@@ -214,7 +214,7 @@ const selectStatus = (status) => {
                     <ShoppingBag class="w-6 h-6" />
                 </div>
                 <div class="stat-title text-base-content/70">
-                    {{ analytics.is_realized_view ? 'Delivered Orders' : 'Pipeline Orders' }}
+                    {{ analytics.is_realized_view ? 'Delivered Orders' : analytics.active_status === 'cancelled' ? 'Cancelled Orders' : 'Pipeline Orders' }}
                 </div>
                 <div class="stat-value text-2xl text-base-content">
                     {{ analytics.kpis.total_orders }}

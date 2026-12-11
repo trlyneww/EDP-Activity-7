@@ -432,4 +432,74 @@ class DeliveryScheduleTest extends TestCase
                 ->where('deliveries.0.revenue_sheet_totals.total_subprofit', 840)
             );
     }
+
+    public function test_delivery_planner_and_location_resolver_handle_gubat_reversed_addresses_and_custom_trip_area(): void
+    {
+        $service = app(DeliveryService::class);
+
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Gubat', 'is_na' => false],
+            $service->resolveLocation('Gubat, Sorsogon')
+        );
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Gubat', 'is_na' => false],
+            $service->resolveLocation('Sorsogon, Gubat ,naagtan purok2')
+        );
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Naagtan', 'is_na' => false],
+            $service->resolveLocation('Gubat, Naagtan')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Sto. Domingo', 'is_na' => false],
+            $service->resolveLocation('Albay, Sto. Domingo')
+        );
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Sta. Magdalena', 'is_na' => false],
+            $service->resolveLocation('Sorsogon, Sta. Magdalena')
+        );
+        $this->assertSame(
+            ['area' => 'Catanduanes', 'municipality' => 'Pandan', 'is_na' => false],
+            $service->resolveLocation('Catanduanes, Pandan')
+        );
+        $this->assertSame(
+            ['area' => 'Masbate', 'municipality' => 'Aroroy', 'is_na' => false],
+            $service->resolveLocation('Masbate, Aroroy')
+        );
+
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Trees']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Pili',
+            'price' => 250,
+            'cost_price' => 100,
+            'stock_quantity' => 10,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Joybel',
+            'last_name' => 'Bugna',
+            'address' => 'Gubat, Sorsogon',
+            'lead_status' => 'converted',
+        ]);
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 250, 'cost_price' => 100]);
+
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-12',
+                'area' => 'Sorsogon — Gubat',
+                'status' => 'scheduled',
+                'order_ids' => [$order->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $trip = Delivery::firstOrFail();
+        $this->assertSame('Sorsogon — Gubat', $trip->area);
+    }
 }

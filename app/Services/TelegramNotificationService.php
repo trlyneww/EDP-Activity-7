@@ -7,6 +7,7 @@ use App\Models\TelegramLog;
 use App\Models\TelegramRoute;
 use App\Models\TelegramSetting;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class TelegramNotificationService
 {
@@ -16,6 +17,7 @@ class TelegramNotificationService
         'waiting_delivery' => 'Waiting Delivery',
         'will_order' => 'Will Order',
         'will_pickup' => 'Will Pickup',
+        'cancelled' => 'Cancelled',
     ];
 
     private const PRICE_TYPE_LABELS = [
@@ -135,14 +137,18 @@ class TelegramNotificationService
 
         $gross = 0.0;
         $totalQty = 0;
-        foreach ($order->items as $item) {
-            $qty = (int) $item->quantity;
-            $unitPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
-            $lineTotal = round($unitPrice * $qty, 2);
-            $gross += $lineTotal;
-            $totalQty += $qty;
-            $plantName = $item->plant?->name ?? 'Plant #'.$item->plant_id;
-            $lines[] = '• '.$qty.'× '.e($plantName).' — ₱'.number_format($lineTotal, 2);
+        if ($order->items->isEmpty()) {
+            $lines[] = '• No plants selected yet (customer will pick on arrival)';
+        } else {
+            foreach ($order->items as $item) {
+                $qty = (int) $item->quantity;
+                $unitPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
+                $lineTotal = round($unitPrice * $qty, 2);
+                $gross += $lineTotal;
+                $totalQty += $qty;
+                $plantName = $item->plant?->name ?? 'Plant #'.$item->plant_id;
+                $lines[] = '• '.$qty.'× '.e($plantName).' — ₱'.number_format($lineTotal, 2);
+            }
         }
 
         $discount = round((float) ($order->order_discount ?? 0), 2);
@@ -152,7 +158,9 @@ class TelegramNotificationService
         if ($discount > 0) {
             $lines[] = '🏷️ Discount: -₱'.number_format($discount, 2);
         }
-        $lines[] = '💰 <b>Total: ₱'.number_format($netTotal, 2).'</b> ('.$totalQty.' plant'.($totalQty === 1 ? '' : 's').')';
+        $lines[] = $order->items->isEmpty()
+            ? '💰 <b>Total: TBD</b> (0 plants)'
+            : '💰 <b>Total: ₱'.number_format($netTotal, 2).'</b> ('.$totalQty.' plant'.($totalQty === 1 ? '' : 's').')';
         $lines[] = '📅 Date: '.e((string) ($order->ordered_at ?: 'N/A'));
 
         $handlerName = $order->personnel
@@ -165,28 +173,143 @@ class TelegramNotificationService
         return implode("\n", $lines);
     }
 
-    public function notifyNewOrder(Order $order): void
+    /**
+     * @return array{status: string, route_key: ?string, route_label: ?string, message: string}
+     */
+    public function notifyNewOrder(Order $order): array
     {
+        $resolved = null;
+
         try {
             $setting = $this->getSetting();
-            if (! $setting->enabled || empty($setting->bot_token)) {
-                return;
+            if (empty($setting->bot_token)) {
+                return [
+                    'status' => 'skipped',
+                    'route_key' => null,
+                    'route_label' => null,
+                    'message' => 'No Telegram bot token saved yet.',
+                ];
+            }
+
+            if ($order->status === 'cancelled') {
+                $reason = 'Cancelled orders do not send Telegram alerts.';
+                $this->recordLog(
+                    $order->id,
+                    'cancelled',
+                    null,
+                    'Cancelled',
+                    'skipped',
+                    $reason,
+                );
+
+                return [
+                    'status' => 'skipped',
+                    'route_key' => 'cancelled',
+                    'route_label' => 'Cancelled',
+                    'message' => $reason,
+                ];
             }
 
             $this->ensureDefaultRoutes();
             $resolved = $this->resolveRouteForOrder($order);
+
+            if (! $setting->enabled) {
+                $reason = 'Automatic order alerts are turned off.';
+                $this->recordLog(
+                    $order->id,
+                    $resolved['route_key'],
+                    null,
+                    $resolved['route_label'],
+                    'skipped',
+                    $reason,
+                );
+
+                return [
+                    'status' => 'skipped',
+                    'route_key' => $resolved['route_key'],
+                    'route_label' => $resolved['route_label'],
+                    'message' => $reason,
+                ];
+            }
+
             $route = TelegramRoute::query()
                 ->where('route_key', $resolved['route_key'])
                 ->first();
 
-            if (! $route || ! $route->enabled || trim((string) $route->chat_id) === '') {
-                return;
+            if (! $route || trim((string) $route->chat_id) === '') {
+                $reason = "No group chat linked for {$resolved['route_label']}.";
+                $this->recordLog(
+                    $order->id,
+                    $resolved['route_key'],
+                    null,
+                    $resolved['route_label'],
+                    'skipped',
+                    $reason,
+                );
+
+                return [
+                    'status' => 'skipped',
+                    'route_key' => $resolved['route_key'],
+                    'route_label' => $resolved['route_label'],
+                    'message' => $reason,
+                ];
+            }
+
+            if (! $route->enabled) {
+                $reason = "Alerts for {$route->label} are switched off.";
+                $this->recordLog(
+                    $order->id,
+                    $route->route_key,
+                    $route->chat_id,
+                    $route->chat_title ?: $resolved['route_label'],
+                    'skipped',
+                    $reason,
+                );
+
+                return [
+                    'status' => 'skipped',
+                    'route_key' => $route->route_key,
+                    'route_label' => $resolved['route_label'],
+                    'message' => $reason,
+                ];
             }
 
             $message = $this->formatOrderMessage($order, $resolved['route_label']);
-            $this->sendHtmlMessage((string) $setting->bot_token, $route, $message, $order->id);
+            $res = $this->sendHtmlMessage((string) $setting->bot_token, $route, $message, $order->id);
+
+            return [
+                'status' => $res['ok'] ? 'sent' : 'failed',
+                'route_key' => $route->route_key,
+                'route_label' => $resolved['route_label'],
+                'message' => $res['ok']
+                    ? "Sent Order #{$order->id} ({$resolved['route_label']}) to ".($route->chat_title ?: $route->chat_id).'.'
+                    : "Failed sending Order #{$order->id} ({$resolved['route_label']}): ".($res['error'] ?? 'Unknown error.'),
+            ];
         } catch (\Throwable $e) {
-            // Never allow Telegram errors to interrupt order creation.
+            Log::error('Telegram order notification failed', [
+                'order_id' => $order->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            try {
+                $this->recordLog(
+                    $order->id,
+                    $resolved['route_key'] ?? 'error',
+                    null,
+                    $resolved['route_label'] ?? 'Error',
+                    'failed',
+                    $e->getMessage(),
+                );
+            } catch (\Throwable) {
+                // Keep order creation isolated even if log insert fails
+            }
+
+            return [
+                'status' => 'failed',
+                'route_key' => $resolved['route_key'] ?? 'error',
+                'route_label' => $resolved['route_label'] ?? 'Error',
+                'message' => 'Telegram error: '.$e->getMessage(),
+            ];
         }
     }
 

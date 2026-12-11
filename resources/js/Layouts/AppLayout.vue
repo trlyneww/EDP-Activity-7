@@ -310,11 +310,11 @@ const logout = async () => {
             </main>
         </div>
 
-        <div class="drawer-side z-40 print:hidden">
+        <div class="drawer-side z-40 print:hidden no-scrollbar">
             <label for="rootstock-drawer" aria-label="close sidebar" class="drawer-overlay"></label>
 
-            <aside class="w-68 min-h-full bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-r dark:border-primary/20 flex flex-col shadow-xl">
-                <div class="px-5 py-5 border-b border-primary-content/15 dark:border-primary/20 flex items-center gap-3">
+            <aside class="w-68 h-dvh max-h-dvh overflow-hidden bg-primary text-primary-content dark:bg-neutral dark:text-neutral-content dark:border-r dark:border-primary/20 flex flex-col shadow-xl">
+                <div class="shrink-0 px-5 py-4 border-b border-primary-content/15 dark:border-primary/20 flex items-center gap-3">
                     <img
                         src="/images/logo.png"
                         alt="Leni's Nursery"
@@ -330,68 +330,70 @@ const logout = async () => {
                     </div>
                 </div>
 
-                <ul class="menu w-full flex-1 px-3 py-4 gap-1">
-                    <li v-for="item in navItems" :key="item.label">
-                        <template v-if="item.children">
-                            <button
-                                type="button"
+                <nav class="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar">
+                    <ul class="menu w-full px-3 py-3 gap-0.5">
+                        <li v-for="item in navItems" :key="item.label">
+                            <template v-if="item.children">
+                                <button
+                                    type="button"
+                                    :class="[
+                                        'flex items-center justify-between gap-2 px-3.5 py-2 rounded-lg text-sm transition-colors w-full',
+                                        item.match(currentUrl)
+                                            ? 'bg-primary-content/15 text-primary-content dark:bg-primary/20 dark:text-neutral-content font-semibold'
+                                            : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/85 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
+                                    ]"
+                                    @click="toggleMenu(item.key)"
+                                >
+                                    <span class="flex items-center gap-3">
+                                        <component :is="item.icon" class="w-4 h-4 shrink-0" />
+                                        <span>{{ item.label }}</span>
+                                    </span>
+                                    <ChevronDown
+                                        :class="[
+                                            'w-4 h-4 shrink-0 transition-transform duration-200',
+                                            openMenus[item.key] ? 'rotate-180' : '',
+                                        ]"
+                                    />
+                                </button>
+
+                                <ul v-show="openMenus[item.key]" class="mt-1 ml-3 pl-2.5 border-l border-primary-content/20 dark:border-primary/25 space-y-1">
+                                    <li v-for="child in item.children" :key="child.label">
+                                        <Link
+                                            :href="child.href"
+                                            :class="[
+                                                'flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs transition-colors',
+                                                child.match(currentUrl)
+                                                    ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
+                                                    : 'text-primary-content/85 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/80 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
+                                            ]"
+                                            @click="closeMobileDrawer"
+                                        >
+                                            <component :is="child.icon" class="w-3.5 h-3.5 shrink-0" />
+                                            <span>{{ child.label }}</span>
+                                        </Link>
+                                    </li>
+                                </ul>
+                            </template>
+
+                            <Link
+                                v-else
+                                :href="item.href"
                                 :class="[
-                                    'flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm transition-colors w-full',
-                                    item.match(currentUrl)
-                                        ? 'bg-primary-content/15 text-primary-content dark:bg-primary/20 dark:text-neutral-content font-semibold'
+                                    'flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm transition-colors',
+                                    item.match && item.match(currentUrl)
+                                        ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
                                         : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/85 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
                                 ]"
-                                @click="toggleMenu(item.key)"
+                                @click="closeMobileDrawer"
                             >
-                                <span class="flex items-center gap-3">
-                                    <component :is="item.icon" class="w-4 h-4 shrink-0" />
-                                    <span>{{ item.label }}</span>
-                                </span>
-                                <ChevronDown
-                                    :class="[
-                                        'w-4 h-4 shrink-0 transition-transform duration-200',
-                                        openMenus[item.key] ? 'rotate-180' : '',
-                                    ]"
-                                />
-                            </button>
+                                <component :is="item.icon" class="w-4 h-4 shrink-0" />
+                                <span>{{ item.label }}</span>
+                            </Link>
+                        </li>
+                    </ul>
+                </nav>
 
-                            <ul v-show="openMenus[item.key]" class="mt-1 ml-3 pl-2.5 border-l border-primary-content/20 dark:border-primary/25 space-y-1">
-                                <li v-for="child in item.children" :key="child.label">
-                                    <Link
-                                        :href="child.href"
-                                        :class="[
-                                            'flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors',
-                                            child.match(currentUrl)
-                                                ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
-                                                : 'text-primary-content/85 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/80 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
-                                        ]"
-                                        @click="closeMobileDrawer"
-                                    >
-                                        <component :is="child.icon" class="w-3.5 h-3.5 shrink-0" />
-                                        <span>{{ child.label }}</span>
-                                    </Link>
-                                </li>
-                            </ul>
-                        </template>
-
-                        <Link
-                            v-else
-                            :href="item.href"
-                            :class="[
-                                'flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm transition-colors',
-                                item.match && item.match(currentUrl)
-                                    ? 'bg-primary-content text-primary dark:bg-primary dark:text-primary-content font-semibold shadow-xs'
-                                    : 'text-primary-content/90 hover:bg-primary-content/15 hover:text-primary-content dark:text-neutral-content/85 dark:hover:bg-primary/15 dark:hover:text-neutral-content',
-                            ]"
-                            @click="closeMobileDrawer"
-                        >
-                            <component :is="item.icon" class="w-4 h-4 shrink-0" />
-                            <span>{{ item.label }}</span>
-                        </Link>
-                    </li>
-                </ul>
-
-                <div class="p-4 border-t border-primary-content/15 dark:border-primary/20 space-y-2.5">
+                <div class="shrink-0 p-3.5 border-t border-primary-content/15 dark:border-primary/20 space-y-2">
                     <div v-if="user" class="px-3 py-2 rounded-lg bg-primary-content/10 border border-primary-content/15 dark:bg-base-100/70 dark:border-primary/20">
                         <div class="text-xs font-semibold text-primary-content dark:text-neutral-content truncate">{{ user.name }}</div>
                         <div class="text-[11px] text-primary-content/75 dark:text-neutral-content/70 truncate">{{ user.email }}</div>

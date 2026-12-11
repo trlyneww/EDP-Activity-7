@@ -292,4 +292,136 @@ class TelegramNotificationTest extends TestCase
         $this->assertSame('failed', $log->status);
         $this->assertStringContainsString('chat not found', (string) $log->error_message);
     }
+
+    public function test_skipped_orders_are_logged_with_reason_when_alerts_paused_or_route_unlinked(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Santol',
+            'price' => 200,
+            'cost_price' => 80,
+            'stock_quantity' => 20,
+        ]);
+        $albayCust = Customer::create([
+            'first_name' => 'Eva',
+            'last_name' => 'Cruz',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $masbateCust = Customer::create([
+            'first_name' => 'Gil',
+            'last_name' => 'Torres',
+            'address' => 'Masbate, Cataingan',
+            'lead_status' => 'converted',
+        ]);
+
+        Http::fake();
+
+        TelegramSetting::current()->update([
+            'enabled' => false,
+            'bot_token' => '123456:ABC-TEST-TOKEN-9999',
+        ]);
+        TelegramRoute::where('route_key', 'area:Albay')->update(['chat_id' => '-100111', 'chat_title' => 'Albay', 'enabled' => true]);
+
+        // Alerts paused -> logs skipped with clear reason
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $albayCust->id,
+                'ordered_at' => '2026-12-11',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 1]],
+            ])
+            ->assertSessionHas('success');
+
+        Http::assertNothingSent();
+        $pausedLog = TelegramLog::latest('id')->firstOrFail();
+        $this->assertSame('skipped', $pausedLog->status);
+        $this->assertStringContainsString('turned off', (string) $pausedLog->error_message);
+
+        // Turn alerts on, create Masbate order where Masbate group is unlinked
+        TelegramSetting::current()->update(['enabled' => true]);
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $masbateCust->id,
+                'ordered_at' => '2026-12-11',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 1]],
+            ])
+            ->assertSessionHas('success');
+
+        Http::assertNothingSent();
+        $unlinkedLog = TelegramLog::latest('id')->firstOrFail();
+        $this->assertSame('skipped', $unlinkedLog->status);
+        $this->assertSame('area:Masbate', $unlinkedLog->route_key);
+        $this->assertStringContainsString('Masbate', (string) $unlinkedLog->error_message);
+    }
+
+    public function test_can_test_routing_with_latest_order_for_sorsogon_gubat_address(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Rambutan',
+            'price' => 180,
+            'cost_price' => 80,
+            'stock_quantity' => 15,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Lorna',
+            'last_name' => 'Santos',
+            'address' => 'Sorsogon, Gubat ,naagtan purok2',
+            'lead_status' => 'converted',
+        ]);
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 2,
+            'unit_price' => 180,
+            'cost_price' => 80,
+        ]);
+
+        TelegramSetting::current()->update([
+            'enabled' => true,
+            'bot_token' => '123456:ABC-TEST-TOKEN-9999',
+        ]);
+        TelegramRoute::where('route_key', 'area:Sorsogon')->update([
+            'chat_id' => '-100222',
+            'chat_title' => 'Sorsogon Group',
+            'enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.telegram.org/bot*/sendMessage' => Http::response([
+                'ok' => true,
+                'result' => ['message_id' => 99],
+            ], 200),
+        ]);
+
+        $this->actingAs($user)
+            ->post('/telegram/test-latest-order')
+            ->assertSessionHas('success');
+
+        Http::assertSent(function (HttpClientRequest $req): bool {
+            return str_contains($req->url(), '/sendMessage')
+                && (string) $req['chat_id'] === '-100222'
+                && str_contains((string) $req['text'], 'Lorna Santos')
+                && str_contains((string) $req['text'], 'Sorsogon, Gubat');
+        });
+
+        $this->assertDatabaseHas('telegram_logs', [
+            'order_id' => $order->id,
+            'route_key' => 'area:Sorsogon',
+            'status' => 'sent',
+        ]);
+    }
 }

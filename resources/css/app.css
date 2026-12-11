@@ -102,3 +102,12 @@
     background-color: var(--color-base-100);
     color: var(--color-base-content);
 }
+
+.no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}

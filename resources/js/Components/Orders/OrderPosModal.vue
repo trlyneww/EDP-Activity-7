@@ -290,14 +290,27 @@ const itemLineAmount = (item) => {
     return qty * Math.max(0, unit - disc);
 };
 
-const submitOrder = async () => {
-    if (!form.customer_id || form.items.length === 0) return;
+const canSaveWithoutItems = computed(() => form.status === 'will_pickup');
 
+const submitOrder = async () => {
+    if (!form.customer_id || (form.items.length === 0 && !canSaveWithoutItems.value)) return;
+
+    const isEmptyPickup = form.items.length === 0 && canSaveWithoutItems.value;
     const isEditing = Boolean(props.editingOrder);
     const ok = await confirmAction({
-        title: isEditing ? `Update Order #${props.editingOrder.id}?` : 'Create New Order?',
-        message: isEditing ? 'Save changes to this order?' : 'Create this sales order now?',
-        detail: `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
+        title: isEditing
+            ? `Update Order #${props.editingOrder.id}?`
+            : isEmptyPickup
+              ? 'Save Pick-up Visit?'
+              : 'Create New Order?',
+        message: isEditing
+            ? 'Save changes to this order?'
+            : isEmptyPickup
+              ? 'Save this Will Pickup customer with no plants selected yet?'
+              : 'Create this sales order now?',
+        detail: isEmptyPickup
+            ? 'Pick-up visit with no plants selected yet — you can add plants when the customer arrives.'
+            : `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
         confirmText: 'Proceed',
         cancelText: 'No',
     });
@@ -747,7 +760,11 @@ const openMobileCustomerPicker = () => {
                     <!-- Live Cart Rows -->
                     <div class="flex-1 min-h-40 lg:min-h-0 overflow-y-auto px-4 py-2 divide-y divide-base-200">
                         <div v-if="form.items.length === 0" class="py-10 text-center text-xs text-base-content/60">
-                            No items selected yet. Click any plant on the left to add it to this order.
+                            {{
+                                canSaveWithoutItems
+                                    ? 'No plants selected yet. You can save this Will Pickup now and add plants when the customer arrives.'
+                                    : 'No items selected yet. Click any plant on the left to add it to this order.'
+                            }}
                         </div>
                         <div
                             v-for="item in form.items"
@@ -857,9 +874,17 @@ const openMobileCustomerPicker = () => {
                                 <Button
                                     type="submit"
                                     size="sm"
-                                    :disabled="form.processing || form.items.length === 0 || !form.customer_id"
+                                    :disabled="form.processing || (!canSaveWithoutItems && form.items.length === 0) || !form.customer_id"
                                 >
-                                    {{ form.processing ? 'Saving...' : (editingOrder ? 'Save Order' : 'Create Order') }}
+                                    {{
+                                        form.processing
+                                            ? 'Saving...'
+                                            : editingOrder
+                                              ? 'Save Order'
+                                              : canSaveWithoutItems && form.items.length === 0
+                                                ? 'Save Pick-up'
+                                                : 'Create Order'
+                                    }}
                                 </Button>
                             </div>
                         </div>

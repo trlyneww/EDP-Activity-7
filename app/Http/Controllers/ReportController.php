@@ -292,6 +292,7 @@ class ReportController extends Controller
     private function buildDeliveryTripsCsv(string $dateFrom, string $dateTo): string
     {
         $deliveries = Delivery::query()
+            ->where('status', '!=', 'cancelled')
             ->with(['personnel:id,first_name,last_name', 'sourcingItems', 'orders.items.plant:id,price,cost_price'])
             ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
             ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
@@ -361,6 +362,7 @@ class ReportController extends Controller
     private function buildDeliveryRevenueSheetCsv(DeliveryService $deliveryService, string $dateFrom, string $dateTo): string
     {
         $deliveries = Delivery::query()
+            ->where('status', '!=', 'cancelled')
             ->with([
                 'sourcingItems.supplier:id,name',
                 'orders.items.plant:id,name,price,cost_price',

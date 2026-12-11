@@ -27,6 +27,13 @@ class QuickEntryController extends Controller
         'Albay, Tiwi',
         'Albay, Bacacay',
         'Albay, Sto. Domingo',
+        'Albay, Malinao',
+        'Albay, Malilipot',
+        'Albay, Manito',
+        'Albay, Libon',
+        'Albay, Jovellar',
+        'Albay, Pio Duran',
+        'Albay, Rapu-Rapu',
         'Camarines Sur, Naga',
         'Camarines Sur, Iriga',
         'Camarines Sur, Pili',
@@ -40,6 +47,10 @@ class QuickEntryController extends Controller
         'Camarines Sur, Partido',
         'Camarines Norte, Daet',
         'Camarines Norte, Labo',
+        'Camarines Norte, Sta. Elena',
+        'Camarines Norte, Basud',
+        'Camarines Norte, Mercedes',
+        'Camarines Norte, Paracale',
         'Sorsogon, Sorsogon City',
         'Sorsogon, Bulan',
         'Sorsogon, Irosin',
@@ -47,8 +58,20 @@ class QuickEntryController extends Controller
         'Sorsogon, Pilar',
         'Sorsogon, Castilla',
         'Sorsogon, Casiguran',
+        'Sorsogon, Juban',
+        'Sorsogon, Matnog',
+        'Sorsogon, Bulusan',
+        'Sorsogon, Donsol',
+        'Sorsogon, Magallanes',
+        'Sorsogon, Barcelona',
+        'Sorsogon, Prieto Diaz',
+        'Sorsogon, Sta. Magdalena',
         'Catanduanes, Virac',
+        'Catanduanes, Pandan',
+        'Catanduanes, San Andres',
         'Masbate, Masbate City',
+        'Masbate, Cataingan',
+        'Masbate, Aroroy',
     ];
 
     public function index(): Response
@@ -150,8 +173,10 @@ class QuickEntryController extends Controller
         ]);
 
         $result = DB::transaction(function () use ($validated, $orderService): array {
-            $items = $validated['items'] ?? [];
+            $items = is_array($validated['items'] ?? null) ? $validated['items'] : [];
             $hasItems = count($items) > 0;
+            $orderStatus = (string) ($validated['status'] ?? 'waiting_delivery');
+            $shouldCreateOrder = $hasItems || $orderStatus === 'will_pickup';
             $fbName = isset($validated['fb_name']) && trim((string) $validated['fb_name']) !== ''
                 ? trim((string) $validated['fb_name'])
                 : null;
@@ -198,7 +223,7 @@ class QuickEntryController extends Controller
                     }
                 }
 
-                if ($hasItems && $customer->lead_status !== 'converted') {
+                if ($shouldCreateOrder && $customer->lead_status !== 'converted') {
                     $updates['lead_status'] = 'converted';
                 }
 
@@ -209,7 +234,7 @@ class QuickEntryController extends Controller
             } else {
                 $rawName = trim((string) ($validated['full_name'] ?? ''));
                 [$firstName, $lastName] = $this->splitFullName($rawName !== '' ? $rawName : ($fbName ?? ''));
-                $leadStatus = $hasItems
+                $leadStatus = $shouldCreateOrder
                     ? 'converted'
                     : (string) ($validated['lead_status'] ?? 'new');
 
@@ -237,7 +262,7 @@ class QuickEntryController extends Controller
                 'lead_status' => $customer->lead_status,
             ];
 
-            if (! $hasItems) {
+            if (! $shouldCreateOrder) {
                 return [
                     'mode' => 'customer_only',
                     'customer_created' => $customerCreated,
@@ -251,7 +276,7 @@ class QuickEntryController extends Controller
                 'customer_id' => $customer->id,
                 'personnel_id' => $validated['personnel_id'] ?? null,
                 'ordered_at' => $rawDate !== '' ? $rawDate : 'N/A',
-                'status' => $validated['status'] ?? 'waiting_delivery',
+                'status' => $orderStatus,
                 'price_type' => $validated['price_type'] ?? 'retail',
                 'order_discount' => $validated['order_discount'] ?? 0,
                 'commission_rate' => $validated['commission_rate'] ?? null,

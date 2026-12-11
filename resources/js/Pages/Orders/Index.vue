@@ -131,16 +131,21 @@ const changeOrderStatus = async (order, nextStatus, event) => {
     if (nextStatus === order.status) return;
     const fromLabel = statusLabels[order.status] ?? order.status;
     const toLabel = statusLabels[nextStatus] ?? nextStatus;
+    const wasDelivered = order.status === 'delivered' || order.status === 'partially_delivered';
     const ok = await confirmAction({
         title: `Change Order #${order.id} Status?`,
         message: `Update status from "${fromLabel}" to "${toLabel}"?`,
         detail:
-            nextStatus === 'delivered' || order.status === 'delivered'
-                ? 'Delivered status updates realized revenue, profit, and staff commission totals.'
-                : '',
+            nextStatus === 'cancelled'
+                ? 'Cancelled orders are excluded from active delivery schedules, pipeline, and realized sales. Any deducted stock and commissions will be restored automatically.'
+                : wasDelivered && nextStatus !== 'delivered' && nextStatus !== 'partially_delivered'
+                  ? 'Reverting a delivered order restores plant stock, removes its realized revenue, profit, and staff commission, and unlinks it from any completed delivery trip so it can be rescheduled.'
+                  : nextStatus === 'delivered' || wasDelivered
+                    ? 'Delivered status updates realized revenue, profit, and staff commission totals.'
+                    : '',
         confirmText: 'Proceed',
         cancelText: 'No',
-        variant: 'warning',
+        variant: nextStatus === 'cancelled' ? 'destructive' : 'warning',
     });
     if (!ok) {
         if (event?.target) {
@@ -334,12 +339,18 @@ const formatCurrency = (value) =>
                             </div>
                         </div>
                         <div class="text-right shrink-0">
-                            <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
-                                {{ formatCurrency(order.net_total) }}
-                            </div>
-                            <div class="text-[11px] font-semibold text-primary tabular-nums">
-                                Profit {{ formatCurrency(order.net_profit) }}
-                            </div>
+                            <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
+                                <div class="font-semibold text-xs text-base-content/75 leading-tight">No plants yet</div>
+                                <div class="text-[11px] font-medium text-primary">Pick-up TBD</div>
+                            </template>
+                            <template v-else>
+                                <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
+                                    {{ formatCurrency(order.net_total) }}
+                                </div>
+                                <div class="text-[11px] font-semibold text-primary tabular-nums">
+                                    Profit {{ formatCurrency(order.net_profit) }}
+                                </div>
+                            </template>
                         </div>
                     </div>
 
@@ -510,8 +521,13 @@ const formatCurrency = (value) =>
                                         class="text-left hover:underline cursor-pointer"
                                         @click="expandedOrderId = expandedOrderId === order.id ? null : order.id"
                                     >
-                                        {{ order.items.length }} line(s) ·
-                                        {{ order.items.reduce((acc, i) => acc + i.quantity, 0) }} plant(s)
+                                        <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
+                                            <span class="text-base-content/65 italic">No plants yet (Pick-up)</span>
+                                        </template>
+                                        <template v-else>
+                                            {{ order.items.length }} line(s) ·
+                                            {{ order.items.reduce((acc, i) => acc + i.quantity, 0) }} plant(s)
+                                        </template>
                                     </button>
                                     <div v-if="order.status === 'partially_delivered'" class="mt-0.5 text-[11px] font-semibold text-warning">
                                         {{ order.delivered_qty }}/{{ order.total_qty }} delivered ({{ order.remaining_qty }} left)

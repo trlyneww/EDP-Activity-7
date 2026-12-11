@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Order;
 use App\Models\TelegramLog;
 use App\Models\TelegramRoute;
 use App\Services\TelegramNotificationService;
@@ -159,5 +160,24 @@ class TelegramController extends Controller
         $result = $service->sendTestMessage($route);
 
         return back()->with($result['ok'] ? 'success' : 'error', $result['message']);
+    }
+
+    public function testLatestOrder(TelegramNotificationService $service): RedirectResponse
+    {
+        $order = Order::query()
+            ->with(['customer', 'personnel', 'items.plant'])
+            ->latest('id')
+            ->first();
+
+        if (! $order) {
+            return back()->with('error', 'No orders found yet to test.');
+        }
+
+        $result = $service->notifyNewOrder($order);
+
+        return back()->with(
+            $result['status'] === 'sent' ? 'success' : 'error',
+            $result['message'],
+        );
     }
 }

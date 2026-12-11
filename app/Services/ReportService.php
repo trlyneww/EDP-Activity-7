@@ -764,6 +764,7 @@ class ReportService
     private function buildDeliveryAnalytics(string $dateFrom, string $dateTo): array
     {
         $deliveries = Delivery::query()
+            ->where('status', '!=', 'cancelled')
             ->with([
                 'personnel:id,first_name,last_name',
                 'sourcingItems.supplier:id,name',

@@ -36,6 +36,7 @@ const manualModeKeys = ref({});
 const detecting = ref(false);
 const savingRoutes = ref(false);
 const testingKey = ref(null);
+const testingLatest = ref(false);
 const showLogs = ref(props.logs.length > 0);
 
 const syncRouteDrafts = (rows) => {
@@ -70,6 +71,12 @@ const saveSettings = () => {
             settingsForm.bot_token = '';
         },
     });
+};
+
+const toggleEnabled = () => {
+    if (props.setting.has_token || settingsForm.bot_token.trim() !== '') {
+        saveSettings();
+    }
 };
 
 const clearToken = async () => {
@@ -159,6 +166,21 @@ const sendTest = (draft) => {
         },
     );
 };
+
+const testLatestOrder = () => {
+    if (!props.setting.has_token || testingLatest.value) return;
+    testingLatest.value = true;
+    router.post(
+        '/telegram/test-latest-order',
+        {},
+        {
+            preserveScroll: true,
+            onFinish: () => {
+                testingLatest.value = false;
+            },
+        },
+    );
+};
 </script>
 
 <template>
@@ -171,6 +193,15 @@ const sendTest = (draft) => {
 
         <template #actions>
             <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    size="sm"
+                    variant="outline"
+                    :disabled="!setting.has_token || testingLatest"
+                    @click="testLatestOrder"
+                >
+                    <Send class="w-4 h-4" />
+                    <span>{{ testingLatest ? 'Testing...' : 'Test Latest Order' }}</span>
+                </Button>
                 <Button
                     size="sm"
                     variant="outline"
@@ -227,8 +258,20 @@ const sendTest = (draft) => {
                         v-model="settingsForm.enabled"
                         type="checkbox"
                         class="toggle toggle-primary shrink-0"
+                        @change="toggleEnabled"
                     />
                 </label>
+
+                <div
+                    v-if="setting.has_token && !setting.enabled"
+                    role="alert"
+                    class="alert alert-warning alert-soft text-xs py-2.5"
+                >
+                    <AlertTriangle class="w-4 h-4 shrink-0" />
+                    <span>
+                        <strong>Automatic order alerts are currently paused.</strong> Test messages still work, but new orders will not notify your groups until you switch on <strong>Enable Automatic Order Alerts</strong> above.
+                    </span>
+                </div>
 
                 <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
                     <fieldset class="fieldset lg:col-span-7">
@@ -459,6 +502,13 @@ const sendTest = (draft) => {
                                     >
                                         <CheckCircle2 class="w-3 h-3" />
                                         Sent
+                                    </span>
+                                    <span
+                                        v-else-if="log.status === 'skipped'"
+                                        class="badge badge-xs badge-soft badge-warning gap-1 font-semibold"
+                                    >
+                                        <AlertTriangle class="w-3 h-3" />
+                                        Skipped
                                     </span>
                                     <span
                                         v-else

@@ -14,6 +14,7 @@ class DashboardService
         'will_order',
         'waiting_delivery',
         'will_pickup',
+        'cancelled',
     ];
 
     public function __construct(private readonly ReportService $reportService)
@@ -96,7 +97,7 @@ class DashboardService
             $net = round($gross - $disc, 2);
             $cnt = (int) ($row->order_count ?? 0);
 
-            if ($st !== 'delivered') {
+            if (! in_array($st, ['delivered', 'cancelled'], true)) {
                 $pipelineValue += $net;
                 $pendingOrdersCount += $cnt;
             }
