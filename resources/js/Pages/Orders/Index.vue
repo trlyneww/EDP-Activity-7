@@ -22,6 +22,7 @@ const props = defineProps({
     deliveries: { type: Array, default: () => [] },
     deliveryCandidates: { type: Array, default: () => [] },
     suppliers: { type: Array, default: () => [] },
+    expenseCategories: { type: Array, default: () => [] },
     deliveryAreas: {
         type: Array,
         default: () => [
@@ -254,6 +255,7 @@ const formatCurrency = (value) =>
             :areas="deliveryAreas"
             :personnel="personnel"
             :suppliers="suppliers"
+            :expense-categories="expenseCategories"
             @open-receipt="receiptOrder = $event"
         />
 

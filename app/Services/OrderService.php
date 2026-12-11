@@ -128,7 +128,11 @@ class OrderService
                 }
             }
 
-            return $order->load(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
+            return tap($order->load(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']), static function (Order $loadedOrder): void {
+                DB::afterCommit(static function () use ($loadedOrder): void {
+                    app(TelegramNotificationService::class)->notifyNewOrder($loadedOrder);
+                });
+            });
         });
     }
 

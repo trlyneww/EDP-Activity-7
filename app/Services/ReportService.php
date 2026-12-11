@@ -108,7 +108,15 @@ class ReportService
         $totalOtherExpenses = (float) ($deliveryTotals->other_expenses ?? 0);
         $totalDeliveryCosts = $totalDriverFees + $totalOtherExpenses;
 
-        $netProfit = $net - $cost - $commissions - $totalDeliveryCosts;
+        $generalExpenses = $status === 'delivered'
+            ? (float) DB::table('expenses')
+                ->whereNull('delivery_id')
+                ->when($dateFrom !== '', fn ($q) => $q->where('expense_date', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('expense_date', '<=', $dateTo))
+                ->sum('amount')
+            : 0.0;
+
+        $netProfit = $net - $cost - $commissions - $totalDeliveryCosts - $generalExpenses;
 
         $trends = $this->buildMultiPeriodTrends($applyOrderFilters, $status);
 
@@ -290,6 +298,7 @@ class ReportService
                 'driver_fees' => round($totalDriverFees, 2),
                 'other_expenses' => round($totalOtherExpenses, 2),
                 'delivery_costs' => round($totalDeliveryCosts, 2),
+                'general_expenses' => round($generalExpenses, 2),
                 'net_profit' => round($netProfit, 2),
                 'avg_order_value' => $orderCount > 0 ? round($net / $orderCount, 2) : 0.0,
                 'profit_margin_pct' => $net > 0 ? round(($netProfit / $net) * 100, 1) : 0.0,

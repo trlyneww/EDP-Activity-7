@@ -230,7 +230,12 @@ const salesReportStats = computed(() => [
         value: formatCurrency(props.summary.net_profit),
         mobileValue: formatCompactCurrency(props.summary.net_profit),
         valueClass: 'text-primary',
-        desc: `Cost ${formatCurrency(props.summary.cost)} · Comm ${formatCurrency(props.summary.commissions)}`,
+        desc: [
+            `Cost ${formatCurrency(props.summary.cost)}`,
+            `Comm ${formatCurrency(props.summary.commissions)}`,
+            Number(props.summary.delivery_costs || 0) > 0 ? `Deliv ${formatCurrency(props.summary.delivery_costs)}` : null,
+            Number(props.summary.general_expenses || 0) > 0 ? `Gen. Exp ${formatCurrency(props.summary.general_expenses)}` : null,
+        ].filter(Boolean).join(' · '),
         icon: Award,
         iconClass: 'text-accent',
         title: formatCurrency(props.summary.net_profit),

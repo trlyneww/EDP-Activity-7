@@ -8,6 +8,7 @@ use App\Models\Delivery;
 use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
+use App\Models\Supplier;
 use App\Models\User;
 use App\Services\DeliveryService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -307,5 +308,128 @@ class DeliveryScheduleTest extends TestCase
         $trip->refresh();
         $this->assertSame('completed', $trip->status);
         $this->assertEquals(750.0, (float) $trip->driver_fee);
+    }
+
+    public function test_delivery_revenue_sheet_includes_subquantities_sources_and_totals(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Calamansi Grafted',
+            'price' => 200,
+            'cost_price' => 80,
+            'stock_quantity' => 5,
+        ]);
+        $supplier = Supplier::create([
+            'name' => 'Rhose Lat Nursery',
+            'status' => 'active',
+        ]);
+
+        $c1 = Customer::create([
+            'first_name' => 'Mara',
+            'last_name' => 'Luna',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $c2 = Customer::create([
+            'first_name' => 'Nino',
+            'last_name' => 'Pe',
+            'address' => 'Albay, Daraga',
+            'lead_status' => 'converted',
+        ]);
+
+        $order1 = Order::create([
+            'customer_id' => $c1->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order1->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 4,
+            'unit_price' => 200,
+            'cost_price' => 80,
+        ]);
+
+        $order2 = Order::create([
+            'customer_id' => $c2->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order2->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 4,
+            'unit_price' => 200,
+            'cost_price' => 80,
+        ]);
+
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-11',
+                'area' => 'Albay',
+                'status' => 'completed',
+                'driver_fee' => 300,
+                'other_expenses' => 50,
+                'order_ids' => [$order1->id, $order2->id],
+                'sourcing' => [
+                    [
+                        'plant_id' => $plant->id,
+                        'supplier_id' => $supplier->id,
+                        'quantity' => 3,
+                        'unit_cost' => 120,
+                    ],
+                ],
+            ])
+            ->assertRedirect('/orders?tab=deliveries');
+
+        $trips = app(DeliveryService::class)->listDeliveries();
+        $this->assertCount(1, $trips);
+
+        $trip = $trips[0];
+        $this->assertCount(2, $trip['revenue_sheet']);
+
+        $ownRow = collect($trip['revenue_sheet'])->firstWhere('is_own', true);
+        $supRow = collect($trip['revenue_sheet'])->firstWhere('is_own', false);
+
+        $this->assertNotNull($ownRow);
+        $this->assertSame(5, $ownRow['qty']);
+        $this->assertSame([4, 1], $ownRow['subquantities']);
+        $this->assertSame('4 + 1', $ownRow['subquantity_label']);
+        $this->assertEquals(80.0, $ownRow['unit_cost']);
+        $this->assertEquals(400.0, $ownRow['total_cost']);
+        $this->assertEquals(1000.0, $ownRow['revenue']);
+        $this->assertEquals(600.0, $ownRow['sub_profit']);
+
+        $this->assertNotNull($supRow);
+        $this->assertSame('Rhose Lat Nursery', $supRow['source_name']);
+        $this->assertSame(3, $supRow['qty']);
+        $this->assertSame([3], $supRow['subquantities']);
+        $this->assertSame('3', $supRow['subquantity_label']);
+        $this->assertEquals(120.0, $supRow['unit_cost']);
+        $this->assertEquals(360.0, $supRow['total_cost']);
+        $this->assertEquals(600.0, $supRow['revenue']);
+        $this->assertEquals(240.0, $supRow['sub_profit']);
+
+        $this->assertSame([
+            'total_qty' => 8,
+            'total_capital' => 760.0,
+            'total_sales' => 1600.0,
+            'total_subprofit' => 840.0,
+            'total_order_discounts' => 0.0,
+        ], $trip['revenue_sheet_totals']);
+
+        $this->assertEquals(490.0, $trip['total_profit']);
+
+        $this->actingAs($user)
+            ->get('/orders?tab=deliveries')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Orders/Index')
+                ->has('deliveries.0.revenue_sheet', 2)
+                ->where('deliveries.0.revenue_sheet_totals.total_sales', 1600)
+                ->where('deliveries.0.revenue_sheet_totals.total_subprofit', 840)
+            );
     }
 }

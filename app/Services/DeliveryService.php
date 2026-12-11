@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Delivery;
 use App\Models\DeliveryOrderItem;
 use App\Models\DeliverySourcingItem;
+use App\Models\Expense;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderItemLotAllocation;
@@ -52,6 +53,7 @@ class DeliveryService
     public function __construct(
         private readonly OrderService $orderService,
         private readonly StockLotService $stockLots,
+        private readonly ExpenseService $expenseService,
     ) {
     }
 
@@ -191,6 +193,8 @@ class DeliveryService
                 'deliveryOrderItems.order.personnel:id,first_name,last_name,role,default_commission_rate',
                 'deliveryOrderItems.order.items.plant:id,name,price,cost_price,stock_quantity',
                 'deliveryOrderItems.plant:id,name,price,cost_price,stock_quantity',
+                'expenses.category:id,name',
+                'expenses.user:id,name,username',
             ])
             ->orderByDesc('delivery_date')
             ->orderByDesc('id')
@@ -316,7 +320,22 @@ class DeliveryService
                     'sourcing_items' => $sourcingList,
                     'load_sheet' => $loadSheet,
                     'revenue_sheet' => $sheet['rows'],
+                    'revenue_sheet_totals' => $sheet['totals'],
                     'source_subtotals' => $sheet['source_subtotals'],
+                    'expenses' => $delivery->expenses
+                        ->sortByDesc('id')
+                        ->sortByDesc('expense_date')
+                        ->map(fn (Expense $e): array => [
+                            'id' => $e->id,
+                            'expense_date' => $e->expense_date,
+                            'expense_category_id' => $e->expense_category_id,
+                            'category_name' => $e->category?->name ?? 'Other',
+                            'amount' => round((float) $e->amount, 2),
+                            'description' => $e->description,
+                            'logged_by' => $e->user?->name ?? $e->user?->username,
+                        ])
+                        ->values()
+                        ->all(),
                     'orders' => $orders,
                 ];
             })
@@ -365,6 +384,17 @@ class DeliveryService
                 'notes' => $data['notes'] ?? null,
                 'completed_at' => $status === 'completed' ? now() : null,
             ]);
+
+            if ($otherExpenses > 0) {
+                Expense::create([
+                    'expense_date' => (string) $data['delivery_date'],
+                    'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                    'delivery_id' => $delivery->id,
+                    'user_id' => auth()->id(),
+                    'amount' => $otherExpenses,
+                    'description' => 'Trip expense',
+                ]);
+            }
 
             foreach ($orders as $order) {
                 $updates = ['delivery_id' => $delivery->id];
@@ -424,15 +454,44 @@ class DeliveryService
                             ? (float) $driver->default_trip_fee
                             : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))
                         : 0.0));
-            $effectiveOtherExpenses = $otherExpenses !== null
-                ? round(max(0.0, $otherExpenses), 2)
-                : (float) ($delivery->other_expenses ?? 0.0);
+            $existingItemized = round((float) $delivery->expenses()->sum('amount'), 2);
+            $effectiveDate = $deliveryDate ?: $delivery->delivery_date;
+            if ($otherExpenses !== null && $otherExpenses > 0) {
+                $roundedInput = round(max(0.0, $otherExpenses), 2);
+                if ($existingItemized <= 0) {
+                    Expense::create([
+                        'expense_date' => $effectiveDate,
+                        'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                        'delivery_id' => $delivery->id,
+                        'user_id' => auth()->id(),
+                        'amount' => $roundedInput,
+                        'description' => 'Trip expense',
+                    ]);
+                    $effectiveOtherExpenses = $roundedInput;
+                } elseif ($roundedInput > $existingItemized) {
+                    Expense::create([
+                        'expense_date' => $effectiveDate,
+                        'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                        'delivery_id' => $delivery->id,
+                        'user_id' => auth()->id(),
+                        'amount' => round($roundedInput - $existingItemized, 2),
+                        'description' => 'Additional trip expense',
+                    ]);
+                    $effectiveOtherExpenses = $roundedInput;
+                } else {
+                    $effectiveOtherExpenses = $existingItemized;
+                }
+            } else {
+                $effectiveOtherExpenses = $existingItemized > 0
+                    ? $existingItemized
+                    : (float) ($delivery->other_expenses ?? 0.0);
+            }
 
             $delivery->update([
                 'personnel_id' => $effectivePersonnelId,
                 'driver_fee' => $effectiveDriverFee,
                 'other_expenses' => $effectiveOtherExpenses,
-                'delivery_date' => $deliveryDate ?: $delivery->delivery_date,
+                'delivery_date' => $effectiveDate,
                 'status' => 'completed',
                 'completed_at' => now(),
             ]);
@@ -474,7 +533,11 @@ class DeliveryService
     /**
      * Build the per-plant & per-source revenue sheet (Own Nursery vs. individual Suppliers) for a delivery trip.
      *
-     * @return array{rows: array<int, array<string, mixed>>, source_subtotals: array<int, array<string, mixed>>}
+     * @return array{
+     *     rows: array<int, array<string, mixed>>,
+     *     source_subtotals: array<int, array<string, mixed>>,
+     *     totals: array{total_qty: int, total_capital: float, total_sales: float, total_subprofit: float, total_order_discounts: float}
+     * }
      */
     public function buildTripRevenueSheet(Delivery $delivery): array
     {
@@ -486,6 +549,7 @@ class DeliveryService
         ]);
 
         $plantMap = [];
+        $totalOrderDiscounts = 0.0;
         $useTripItems = $delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty();
 
         if ($useTripItems) {
@@ -508,18 +572,21 @@ class DeliveryService
                     $lineGross = $uPrice * $qty;
                     $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
                     $lineNet = max(0.0, $lineGross - $lineDiscount);
+                    $totalOrderDiscounts += min($lineGross, $lineDiscount);
 
                     if (! isset($plantMap[$pid])) {
                         $plantMap[$pid] = [
                             'plant_id' => $pid,
                             'plant_name' => $di->plant?->name ?? "Plant #{$pid}",
                             'qty' => 0,
+                            'order_quantities' => [],
                             'net_revenue' => 0.0,
                             'total_cost' => 0.0,
                             'own_fallback_cost' => (float) ($di->plant?->cost_price ?? $uCost),
                         ];
                     }
                     $plantMap[$pid]['qty'] += $qty;
+                    $plantMap[$pid]['order_quantities'][] = $qty;
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
                 }
@@ -544,18 +611,21 @@ class DeliveryService
                     $lineGross = $uPrice * $qty;
                     $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
                     $lineNet = max(0.0, $lineGross - $lineDiscount);
+                    $totalOrderDiscounts += min($lineGross, $lineDiscount);
 
                     if (! isset($plantMap[$pid])) {
                         $plantMap[$pid] = [
                             'plant_id' => $pid,
                             'plant_name' => $item->plant?->name ?? "Plant #{$pid}",
                             'qty' => 0,
+                            'order_quantities' => [],
                             'net_revenue' => 0.0,
                             'total_cost' => 0.0,
                             'own_fallback_cost' => (float) ($item->plant?->cost_price ?? $uCost),
                         ];
                     }
                     $plantMap[$pid]['qty'] += $qty;
+                    $plantMap[$pid]['order_quantities'][] = $qty;
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
                 }
@@ -650,6 +720,7 @@ class DeliveryService
                 ];
             }
 
+            $qtyQueue = $pData['order_quantities'];
             $allocatedRev = 0.0;
             $sliceCount = count($slices);
             foreach ($slices as $idx => $slice) {
@@ -658,6 +729,21 @@ class DeliveryService
                     ? round($totalNetRev - $allocatedRev, 2)
                     : round($totalNetRev * ($slice['qty'] / $totalQty), 2);
                 $allocatedRev += $rev;
+
+                $need = (int) $slice['qty'];
+                $sliceSubqtys = [];
+                while ($need > 0 && $qtyQueue !== []) {
+                    $take = min($need, $qtyQueue[0]);
+                    $sliceSubqtys[] = $take;
+                    $need -= $take;
+                    $qtyQueue[0] -= $take;
+                    if ($qtyQueue[0] <= 0) {
+                        array_shift($qtyQueue);
+                    }
+                }
+                if ($need > 0) {
+                    $sliceSubqtys[] = $need;
+                }
 
                 $cost = round((float) $slice['total_cost'], 2);
                 $subProfit = round($rev - $cost, 2);
@@ -671,6 +757,8 @@ class DeliveryService
                     'supplier_id' => $slice['supplier_id'],
                     'source_name' => $slice['source_name'],
                     'is_own' => $slice['is_own'],
+                    'subquantities' => $sliceSubqtys,
+                    'subquantity_label' => implode(' + ', $sliceSubqtys),
                     'qty' => $slice['qty'],
                     'avg_unit_price' => $avgUnitPrice,
                     'revenue' => $rev,
@@ -743,9 +831,18 @@ class DeliveryService
             return $b['revenue'] <=> $a['revenue'];
         });
 
+        $totals = [
+            'total_qty' => (int) array_sum(array_column($rows, 'qty')),
+            'total_capital' => round((float) array_sum(array_column($rows, 'total_cost')), 2),
+            'total_sales' => $grandRevenue,
+            'total_subprofit' => round((float) array_sum(array_column($rows, 'sub_profit')), 2),
+            'total_order_discounts' => round($totalOrderDiscounts, 2),
+        ];
+
         return [
             'rows' => $rows,
             'source_subtotals' => $sourceSubtotals,
+            'totals' => $totals,
         ];
     }
 

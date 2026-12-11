@@ -63,7 +63,11 @@ class DashboardService
         $totalOtherExpenses = (float) ($deliveryTotals->total_other_expenses ?? 0);
         $totalDeliveryCosts = $totalDriverFees + $totalOtherExpenses;
 
-        $netProfit = $netRevenue - $totalCost - $totalCommissions - $totalDeliveryCosts;
+        $totalGeneralExpenses = $isRealized
+            ? (float) DB::table('expenses')->whereNull('delivery_id')->sum('amount')
+            : 0.0;
+
+        $netProfit = $netRevenue - $totalCost - $totalCommissions - $totalDeliveryCosts - $totalGeneralExpenses;
 
         $statusQtyExpr = "CASE WHEN orders.status = 'partially_delivered' THEN MAX(0, order_items.quantity - order_items.delivered_quantity) ELSE order_items.quantity END";
         $statusRows = DB::table('orders')
@@ -197,6 +201,7 @@ class DashboardService
                 'total_driver_fees' => round($totalDriverFees, 2),
                 'total_other_expenses' => round($totalOtherExpenses, 2),
                 'total_delivery_costs' => round($totalDeliveryCosts, 2),
+                'total_general_expenses' => round($totalGeneralExpenses, 2),
                 'net_profit' => round($netProfit, 2),
                 'pipeline_value' => round($pipelineValue, 2),
                 'pending_orders_count' => $pendingOrdersCount,

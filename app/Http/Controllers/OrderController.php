@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
 use App\Services\DeliveryService;
+use App\Services\ExpenseService;
 use App\Services\OrderService;
 use App\Services\SupplierService;
 use Illuminate\Http\RedirectResponse;
@@ -24,7 +25,7 @@ class OrderController extends Controller
 
     public const PRICE_TYPES = ['retail', 'pickup', 'discounted'];
 
-    public function index(Request $request, DeliveryService $deliveryService, SupplierService $supplierService): Response
+    public function index(Request $request, DeliveryService $deliveryService, SupplierService $supplierService, ExpenseService $expenseService): Response
     {
         $search = trim((string) $request->query('search', ''));
         $status = (string) $request->query('status', '');
@@ -238,6 +239,7 @@ class OrderController extends Controller
             'deliveryCandidates' => $deliveryService->getPlannerOrders(),
             'deliveryAreas' => Delivery::AREAS,
             'suppliers' => $supplierService->getActiveSuppliersWithPrices(),
+            'expenseCategories' => $expenseService->listCategories(),
             'activeTab' => $request->query('tab') === 'deliveries' ? 'deliveries' : 'orders',
         ]);
     }

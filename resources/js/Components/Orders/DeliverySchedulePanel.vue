@@ -5,6 +5,7 @@ import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
+import DeliverySummaryModal from '@/Components/Orders/DeliverySummaryModal.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BADGE_VARIANT } from '@/lib/statusStyles';
 import {
@@ -16,6 +17,7 @@ import {
     CheckCircle2,
     ChevronDown,
     ClipboardCopy,
+    FileSpreadsheet,
     MapPin,
     Package,
     Receipt,
@@ -33,6 +35,7 @@ const props = defineProps({
     areas: { type: Array, required: true },
     personnel: { type: Array, required: true },
     suppliers: { type: Array, default: () => [] },
+    expenseCategories: { type: Array, default: () => [] },
 });
 
 const emit = defineEmits(['open-receipt']);
@@ -56,6 +59,25 @@ const submitting = ref(false);
 
 const copiedOrderId = ref(null);
 const expandedTripId = ref(null);
+const summaryModalTripId = ref(null);
+const summaryModalTrip = computed(
+    () => props.deliveries.find((d) => Number(d.id) === Number(summaryModalTripId.value)) ?? null,
+);
+
+const openSummaryModal = (trip) => {
+    summaryModalTripId.value = trip.id;
+};
+
+const handleEditSourcingFromSummary = (trip) => {
+    summaryModalTripId.value = null;
+    expandedTripId.value = trip.id;
+    tripSourcingDrafts.value[trip.id] = createDraftFromTrip(trip);
+};
+
+const handleCompleteFromSummary = (trip) => {
+    summaryModalTripId.value = null;
+    openCompleteModal(trip);
+};
 
 const completeModalTrip = ref(null);
 const completePersonnelId = ref('');
@@ -754,6 +776,7 @@ const formatCurrency = (value) =>
 
 <template>
     <div class="space-y-6">
+        <div :class="['space-y-6', summaryModalTrip ? 'print:hidden' : '']">
         <!-- Planner Card -->
         <Card>
             <template #header>
@@ -1283,6 +1306,16 @@ const formatCurrency = (value) =>
                             </div>
 
                             <Button
+                                size="sm"
+                                variant="outline"
+                                title="View Delivery Summary & Revenue Breakdown"
+                                @click="openSummaryModal(trip)"
+                            >
+                                <FileSpreadsheet class="w-4 h-4" />
+                                <span>Summary</span>
+                            </Button>
+
+                            <Button
                                 v-if="trip.status !== 'completed'"
                                 size="sm"
                                 :disabled="completingId === trip.id"
@@ -1514,13 +1547,23 @@ const formatCurrency = (value) =>
                           class="rounded-box border border-primary/20 bg-base-100 p-3.5 space-y-3 shadow-2xs"
                       >
                           <div class="flex flex-wrap items-center justify-between gap-2">
-                              <div class="text-xs font-bold uppercase tracking-wider text-base-content/85 flex items-center gap-1.5">
-                                  <Receipt class="w-4 h-4 text-primary" />
-                                  Delivery Revenue Sheet (Plant × Source)
+                              <div>
+                                  <div class="text-xs font-bold uppercase tracking-wider text-base-content/85 flex items-center gap-1.5">
+                                      <Receipt class="w-4 h-4 text-primary" />
+                                      Delivery Revenue Sheet (Plant × Source)
+                                  </div>
+                                  <div class="text-[11px] text-base-content/70 mt-0.5">
+                                      Plant-level revenue &amp; sub-profit before trip driver fee &amp; commissions
+                                  </div>
                               </div>
-                              <div class="text-[11px] text-base-content/70">
-                                  Plant-level revenue &amp; sub-profit before trip driver fee &amp; commissions
-                              </div>
+                              <Button
+                                  size="xs"
+                                  variant="outline"
+                                  @click="openSummaryModal(trip)"
+                              >
+                                  <FileSpreadsheet class="w-3.5 h-3.5" />
+                                  <span>Full Summary</span>
+                              </Button>
                           </div>
 
                           <div class="overflow-x-auto">
@@ -1529,12 +1572,13 @@ const formatCurrency = (value) =>
                                       <tr class="text-[11px] uppercase tracking-wider text-base-content/70">
                                           <th>Plant</th>
                                           <th>Source</th>
-                                          <th class="text-right">Qty</th>
-                                          <th class="text-right">Avg Price</th>
-                                          <th class="text-right">Revenue</th>
-                                          <th class="text-right">Unit Cost</th>
-                                          <th class="text-right">Total Cost</th>
-                                          <th class="text-right">Sub-Profit</th>
+                                          <th class="text-center">Subqty</th>
+                                          <th class="text-right">QTY</th>
+                                          <th class="text-right">Capital</th>
+                                          <th class="text-right">Selling Price</th>
+                                          <th class="text-right">Total Capital</th>
+                                          <th class="text-right">Total Sales</th>
+                                          <th class="text-right">Subprofit</th>
                                       </tr>
                                   </thead>
                                   <tbody>
@@ -1550,14 +1594,25 @@ const formatCurrency = (value) =>
                                                   {{ sRow.source_name }}
                                               </span>
                                           </td>
-                                          <td class="text-right font-medium">{{ sRow.qty }}</td>
-                                          <td class="text-right text-base-content/80">{{ formatCurrency(sRow.avg_unit_price) }}</td>
-                                          <td class="text-right font-semibold">{{ formatCurrency(sRow.revenue) }}</td>
-                                          <td class="text-right text-base-content/80">{{ formatCurrency(sRow.unit_cost) }}</td>
-                                          <td class="text-right">{{ formatCurrency(sRow.total_cost) }}</td>
-                                          <td class="text-right font-bold text-primary">{{ formatCurrency(sRow.sub_profit) }}</td>
+                                          <td class="text-center text-base-content/75 tabular-nums whitespace-nowrap">{{ sRow.subquantity_label || sRow.qty }}</td>
+                                          <td class="text-right font-medium tabular-nums">{{ sRow.qty }}</td>
+                                          <td class="text-right text-base-content/80 tabular-nums">{{ formatCurrency(sRow.unit_cost) }}</td>
+                                          <td class="text-right text-base-content/80 tabular-nums">{{ formatCurrency(sRow.avg_unit_price) }}</td>
+                                          <td class="text-right tabular-nums">{{ formatCurrency(sRow.total_cost) }}</td>
+                                          <td class="text-right font-semibold tabular-nums">{{ formatCurrency(sRow.revenue) }}</td>
+                                          <td class="text-right font-bold text-primary tabular-nums">{{ formatCurrency(sRow.sub_profit) }}</td>
                                       </tr>
                                   </tbody>
+                                  <tfoot v-if="trip.revenue_sheet_totals">
+                                      <tr class="bg-base-200/80 font-bold text-base-content">
+                                          <td colspan="3" class="text-right uppercase text-[10px] tracking-wider text-base-content/75">Totals</td>
+                                          <td class="text-right tabular-nums">{{ trip.revenue_sheet_totals.total_qty }}</td>
+                                          <td colspan="2" />
+                                          <td class="text-right tabular-nums">{{ formatCurrency(trip.revenue_sheet_totals.total_capital) }}</td>
+                                          <td class="text-right tabular-nums">{{ formatCurrency(trip.revenue_sheet_totals.total_sales) }}</td>
+                                          <td class="text-right text-primary tabular-nums">{{ formatCurrency(trip.revenue_sheet_totals.total_subprofit) }}</td>
+                                      </tr>
+                                  </tfoot>
                               </table>
                           </div>
 
@@ -1852,5 +1907,15 @@ const formatCurrency = (value) =>
             </div>
             <div class="modal-backdrop bg-black/45" @click="completeModalTrip = null" />
         </div>
+        </div>
+
+        <DeliverySummaryModal
+            :trip="summaryModalTrip"
+            :expense-categories="expenseCategories"
+            @close="summaryModalTripId = null"
+            @edit-sourcing="handleEditSourcingFromSummary"
+            @complete-delivery="handleCompleteFromSummary"
+            @open-receipt="(ord) => emit('open-receipt', ord)"
+        />
     </div>
 </template>

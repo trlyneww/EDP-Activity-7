@@ -10,6 +10,7 @@ import {
     Store,
     Users,
     UserCheck,
+    Wallet,
     BarChart3,
     DatabaseBackup,
     UserCircle2,
@@ -25,6 +26,7 @@ import {
     PackagePlus,
     TrendingUp,
     Zap,
+    Send,
 } from 'lucide-vue-next';
 
 const page = usePage();
@@ -152,6 +154,12 @@ const navItems = [
         icon: UserCheck,
     },
     {
+        label: 'Expenses',
+        href: '/expenses',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/expenses'),
+        icon: Wallet,
+    },
+    {
         key: 'reports',
         label: 'Reports',
         href: '/reports',
@@ -186,6 +194,12 @@ const navItems = [
                 icon: Truck,
             },
         ],
+    },
+    {
+        label: 'Telegram',
+        href: '/telegram',
+        match: (url) => parsePathAndTab(url).pathname.startsWith('/telegram'),
+        icon: Send,
     },
     {
         label: 'Backups',

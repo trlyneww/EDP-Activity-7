@@ -138,6 +138,9 @@ const selectStatus = (status) => {
                 </div>
                 <div class="text-[10px] text-base-content/65 truncate">
                     Cost {{ formatCurrency(analytics.kpis.total_cost) }}
+                    <template v-if="analytics.kpis.total_general_expenses > 0">
+                        · Gen. Exp {{ formatCurrency(analytics.kpis.total_general_expenses) }}
+                    </template>
                 </div>
             </div>
 
@@ -197,6 +200,12 @@ const selectStatus = (status) => {
                 </div>
                 <div class="stat-desc text-base-content/65">
                     Cost {{ formatCurrency(analytics.kpis.total_cost) }} · Comm {{ formatCurrency(analytics.kpis.total_commissions) }}
+                    <template v-if="analytics.kpis.total_delivery_costs > 0">
+                        · Deliv {{ formatCurrency(analytics.kpis.total_delivery_costs) }}
+                    </template>
+                    <template v-if="analytics.kpis.total_general_expenses > 0">
+                        · Gen. Exp {{ formatCurrency(analytics.kpis.total_general_expenses) }}
+                    </template>
                 </div>
             </div>
 

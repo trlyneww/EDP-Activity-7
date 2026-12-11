@@ -5,6 +5,7 @@ use App\Http\Controllers\BackupController;
 use App\Http\Controllers\CustomerController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DeliveryController;
+use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PersonnelController;
@@ -12,6 +13,7 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\QuickEntryController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\TelegramController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('guest')->group(function () {
@@ -74,6 +76,13 @@ Route::middleware('auth')->group(function () {
     Route::patch('/personnel/{personnel}/rate', [PersonnelController::class, 'updateRate'])->name('personnel.updateRate');
     Route::delete('/personnel/{personnel}', [PersonnelController::class, 'destroy'])->name('personnel.destroy');
 
+    Route::get('/expenses', [ExpenseController::class, 'index'])->name('expenses.index');
+    Route::get('/expenses/export/csv', [ExpenseController::class, 'exportCsv'])->name('expenses.export');
+    Route::post('/expenses', [ExpenseController::class, 'store'])->name('expenses.store');
+    Route::put('/expenses/{expense}', [ExpenseController::class, 'update'])->name('expenses.update');
+    Route::delete('/expenses/{expense}', [ExpenseController::class, 'destroy'])->name('expenses.destroy');
+    Route::post('/expenses/categories', [ExpenseController::class, 'storeCategory'])->name('expenses.categories.store');
+
     Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
     Route::post('/reports/export', [ReportController::class, 'generate'])->name('reports.export');
     Route::get('/reports/exports/{export}/download', [ReportController::class, 'downloadExport'])->name('reports.download');
@@ -81,6 +90,12 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::put('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::put('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
+
+    Route::get('/telegram', [TelegramController::class, 'index'])->name('telegram.index');
+    Route::put('/telegram/settings', [TelegramController::class, 'updateSettings'])->name('telegram.settings.update');
+    Route::post('/telegram/detect-groups', [TelegramController::class, 'detectGroups'])->name('telegram.detect');
+    Route::put('/telegram/routes', [TelegramController::class, 'updateRoutes'])->name('telegram.routes.update');
+    Route::post('/telegram/routes/{routeKey}/test', [TelegramController::class, 'testRoute'])->name('telegram.routes.test');
 
     Route::get('/backups', [BackupController::class, 'index'])->name('backups.index');
     Route::post('/backups', [BackupController::class, 'store'])->name('backups.store');

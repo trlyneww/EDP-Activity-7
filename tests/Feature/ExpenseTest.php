@@ -1,0 +1,239 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Classification;
+use App\Models\Customer;
+use App\Models\Delivery;
+use App\Models\Expense;
+use App\Models\ExpenseCategory;
+use App\Models\Order;
+use App\Models\Personnel;
+use App\Models\Plant;
+use App\Models\User;
+use App\Services\DeliveryService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+class ExpenseTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function createUser(): User
+    {
+        return User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_expense_categories_and_general_daily_expenses_reflect_in_dashboard_and_reports(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Calamansi',
+            'price' => 200,
+            'cost_price' => 80,
+            'stock_quantity' => 10,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Ana',
+            'last_name' => 'Cruz',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_amount' => 0,
+        ]);
+        $order->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 5,
+            'unit_price' => 200,
+            'cost_price' => 80,
+        ]);
+
+        // Visit /expenses -> default categories are seeded and page loads cleanly
+        $this->actingAs($user)
+            ->get('/expenses')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Expenses/Index')
+                ->has('categories', count(ExpenseCategory::DEFAULT_CATEGORIES))
+            );
+
+        // Create a custom category and reject duplicate
+        $this->actingAs($user)
+            ->post('/expenses/categories', ['name' => 'Fertilizers'])
+            ->assertSessionHas('success');
+        $this->assertDatabaseHas('expense_categories', ['name' => 'Fertilizers']);
+
+        $this->actingAs($user)
+            ->post('/expenses/categories', ['name' => 'fertilizers'])
+            ->assertSessionHasErrors('name');
+
+        $fertilizerCat = ExpenseCategory::where('name', 'Fertilizers')->firstOrFail();
+
+        // Log a general daily expense (not linked to any delivery)
+        $this->actingAs($user)
+            ->post('/expenses', [
+                'expense_date' => '2026-12-11',
+                'expense_category_id' => $fertilizerCat->id,
+                'delivery_id' => null,
+                'amount' => 150,
+                'description' => 'Organic fertilizer bags',
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('expenses', [
+            'expense_category_id' => $fertilizerCat->id,
+            'delivery_id' => null,
+            'amount' => 150,
+            'description' => 'Organic fertilizer bags',
+        ]);
+
+        // Order gross profit = (200 - 80) * 5 = 600; minus 150 general expense = 450 net profit
+        $this->actingAs($user)
+            ->get('/')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Dashboard')
+                ->where('analytics.kpis.total_general_expenses', 150)
+                ->where('analytics.kpis.net_profit', 450)
+            );
+
+        // Reports respects date filtering for general daily expenses
+        $this->actingAs($user)
+            ->get('/reports?date_from=2026-12-11&date_to=2026-12-11')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Reports/Index')
+                ->where('summary.general_expenses', 150)
+                ->where('summary.net_profit', 450)
+            );
+
+        // CSV export succeeds
+        $this->actingAs($user)
+            ->get('/expenses/export/csv')
+            ->assertStatus(200)
+            ->assertHeader('content-type', 'text/csv; charset=UTF-8');
+    }
+
+    public function test_delivery_expenses_sync_to_trip_history_and_completed_profit_without_altering_commissions(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Rambutan',
+            'price' => 250,
+            'cost_price' => 100,
+            'stock_quantity' => 10,
+        ]);
+        $handler = Personnel::create([
+            'first_name' => 'Liza',
+            'last_name' => 'Reyes',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Marco',
+            'last_name' => 'Diaz',
+            'address' => 'Albay, Daraga',
+            'lead_status' => 'converted',
+        ]);
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-12-11',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $order->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 4,
+            'unit_price' => 250,
+            'cost_price' => 100,
+        ]);
+
+        // Schedule and complete delivery with driver_fee=200 and flat other_expenses=100
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-11',
+                'area' => 'Albay',
+                'status' => 'completed',
+                'driver_fee' => 200,
+                'other_expenses' => 100,
+                'order_ids' => [$order->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries');
+
+        $delivery = Delivery::firstOrFail();
+        $order->refresh();
+
+        // Plant GP = (250 - 100) * 4 = 600; delivery costs = 200 + 100 = 300; commission = 10% * (600 - 300) = 30
+        $this->assertEquals(30.0, (float) $order->commission_amount);
+        $this->assertEquals(100.0, (float) $delivery->other_expenses);
+
+        // Flat other_expenses recorded on trip creation is automatically preserved in expenses history
+        $this->assertCount(1, $delivery->expenses);
+
+        $fuelCat = ExpenseCategory::where('name', 'Fuel / Gas')->firstOrFail();
+
+        // Add another itemized expense to this completed trip via POST /expenses
+        $this->actingAs($user)
+            ->post('/expenses', [
+                'expense_date' => '2026-12-11',
+                'expense_category_id' => $fuelCat->id,
+                'delivery_id' => $delivery->id,
+                'amount' => 150,
+                'description' => 'Diesel top-up',
+            ])
+            ->assertSessionHas('success');
+
+        $delivery->refresh();
+        $order->refresh();
+
+        // other_expenses updated to 100 + 150 = 250, total_profit updated, commission stayed locked at 30
+        $this->assertEquals(250.0, (float) $delivery->other_expenses);
+        $this->assertEquals(30.0, (float) $order->commission_amount);
+
+        $trips = app(DeliveryService::class)->listDeliveries();
+        $this->assertCount(2, $trips[0]['expenses']);
+        // 600 GP - 200 driver_fee - 250 other_expenses - 30 commission = 120
+        $this->assertEquals(120.0, $trips[0]['total_profit']);
+
+        // Edit the added fuel expense from 150 -> 200
+        $fuelExpense = Expense::where('description', 'Diesel top-up')->firstOrFail();
+        $this->actingAs($user)
+            ->put("/expenses/{$fuelExpense->id}", [
+                'expense_date' => '2026-12-11',
+                'expense_category_id' => $fuelCat->id,
+                'delivery_id' => $delivery->id,
+                'amount' => 200,
+                'description' => 'Diesel top-up adjusted',
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertEquals(300.0, (float) $delivery->fresh()->other_expenses);
+        $this->assertEquals(30.0, (float) $order->fresh()->commission_amount);
+
+        // Delete the fuel expense -> syncs back to 100
+        $this->actingAs($user)
+            ->delete("/expenses/{$fuelExpense->id}")
+            ->assertSessionHas('success');
+
+        $this->assertEquals(100.0, (float) $delivery->fresh()->other_expenses);
+    }
+}
