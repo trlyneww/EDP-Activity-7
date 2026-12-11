@@ -176,7 +176,7 @@ class QuickEntryController extends Controller
             $items = is_array($validated['items'] ?? null) ? $validated['items'] : [];
             $hasItems = count($items) > 0;
             $orderStatus = (string) ($validated['status'] ?? 'waiting_delivery');
-            $shouldCreateOrder = $hasItems || $orderStatus === 'will_pickup';
+            $shouldCreateOrder = $hasItems || in_array($orderStatus, ['will_pickup', 'will_order'], true);
             $fbName = isset($validated['fb_name']) && trim((string) $validated['fb_name']) !== ''
                 ? trim((string) $validated['fb_name'])
                 : null;

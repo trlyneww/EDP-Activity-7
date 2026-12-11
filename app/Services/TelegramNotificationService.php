@@ -138,7 +138,9 @@ class TelegramNotificationService
         $gross = 0.0;
         $totalQty = 0;
         if ($order->items->isEmpty()) {
-            $lines[] = '• No plants selected yet (customer will pick on arrival)';
+            $lines[] = $order->status === 'will_pickup'
+                ? '• No plants selected yet (customer will pick on arrival)'
+                : '• No plants selected yet (customer will confirm items later)';
         } else {
             foreach ($order->items as $item) {
                 $qty = (int) $item->quantity;

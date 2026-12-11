@@ -1,11 +1,52 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { usePage } from '@inertiajs/vue3';
-import { Sun, Moon } from 'lucide-vue-next';
+import MobileKeyboardDismiss from '@/Components/ui/MobileKeyboardDismiss.vue';
+import { Sun, Moon, X } from 'lucide-vue-next';
 
 const page = usePage();
-const flash = computed(() => page.props.flash || {});
 const isDark = ref(false);
+const visibleSuccess = ref('');
+const visibleError = ref('');
+let successTimer = null;
+
+const clearSuccessTimer = () => {
+    if (successTimer !== null) {
+        clearTimeout(successTimer);
+        successTimer = null;
+    }
+};
+
+const dismissSuccess = () => {
+    clearSuccessTimer();
+    visibleSuccess.value = '';
+};
+
+const dismissError = () => {
+    visibleError.value = '';
+};
+
+watch(
+    () => page.props.flash,
+    (nextFlash) => {
+        const nextSuccess = nextFlash?.success || '';
+        const nextError = nextFlash?.error || '';
+        clearSuccessTimer();
+        visibleSuccess.value = nextSuccess;
+        visibleError.value = nextError;
+        if (nextSuccess) {
+            successTimer = setTimeout(() => {
+                visibleSuccess.value = '';
+                successTimer = null;
+            }, 3000);
+        }
+    },
+    { immediate: true },
+);
+
+onBeforeUnmount(() => {
+    clearSuccessTimer();
+});
 
 onMounted(() => {
     try {
@@ -63,11 +104,27 @@ const toggleTheme = () => {
 
         <section class="lg:col-span-6 flex-1 flex items-start sm:items-center justify-center px-4 py-4 sm:px-6 sm:py-8 lg:py-10 bg-base-200 text-base-content">
             <div class="w-full max-w-md space-y-4">
-                <div v-if="flash.success" role="alert" class="alert alert-success text-xs">
-                    <span>{{ flash.success }}</span>
+                <div v-if="visibleSuccess" role="alert" class="alert alert-success text-xs flex items-center justify-between gap-2">
+                    <span>{{ visibleSuccess }}</span>
+                    <button
+                        type="button"
+                        aria-label="Close notification"
+                        class="btn btn-ghost btn-xs btn-square shrink-0"
+                        @click="dismissSuccess"
+                    >
+                        <X class="w-3.5 h-3.5" />
+                    </button>
                 </div>
-                <div v-if="flash.error" role="alert" class="alert alert-error text-xs">
-                    <span>{{ flash.error }}</span>
+                <div v-if="visibleError" role="alert" class="alert alert-error text-xs flex items-center justify-between gap-2">
+                    <span>{{ visibleError }}</span>
+                    <button
+                        type="button"
+                        aria-label="Close notification"
+                        class="btn btn-ghost btn-xs btn-square shrink-0"
+                        @click="dismissError"
+                    >
+                        <X class="w-3.5 h-3.5" />
+                    </button>
                 </div>
 
                 <div class="card card-border bg-base-100 border-primary/25 shadow-lg">
@@ -77,5 +134,6 @@ const toggleTheme = () => {
                 </div>
             </div>
         </section>
+        <MobileKeyboardDismiss />
     </div>
 </template>

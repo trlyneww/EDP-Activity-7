@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Button from '@/Components/ui/Button.vue';
@@ -7,7 +7,7 @@ import Badge from '@/Components/ui/Badge.vue';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
-import { parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
+import { buildStandardTemplate, parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
 import {
     LEAD_STATUS_BUBBLE_CLASS,
     LEAD_STATUS_DOT_CLASS,
@@ -20,9 +20,12 @@ import {
 } from '@/lib/statusStyles';
 import {
     AlertTriangle,
+    Check,
     CheckCircle2,
     ChevronDown,
     ClipboardPaste,
+    Copy,
+    FileText,
     History,
     Minus,
     Plus,
@@ -92,6 +95,10 @@ const plantSearch = ref('');
 const parseSummary = ref(null);
 const unmatchedLines = ref([]);
 const clipboardError = ref('');
+const showFormatGuide = ref(false);
+const copiedTemplate = ref(false);
+let copyFeedbackTimer = null;
+const templatePreview = computed(() => buildStandardTemplate(orderStatus.value));
 const submitError = ref('');
 const lastSavedBanner = ref('');
 const saving = ref(false);
@@ -279,6 +286,29 @@ const runMessengerAutoFill = () => {
         if (parsed.landmark) landmark.value = parsed.landmark;
     }
 
+    if (parsed.orderStatus) {
+        orderStatus.value = parsed.orderStatus;
+    }
+
+    if (parsed.priceType && parsed.priceType !== priceType.value) {
+        priceType.value = parsed.priceType;
+        onPriceTypeChange();
+    }
+
+    if (parsed.orderDiscount !== null) {
+        orderDiscount.value = parsed.orderDiscount;
+    }
+
+    if (parsed.orderedAt) {
+        if (parsed.orderedAt === 'N/A') {
+            dateNa.value = true;
+            orderedAt.value = '';
+        } else {
+            dateNa.value = false;
+            orderedAt.value = parsed.orderedAt;
+        }
+    }
+
     if (parsed.items.length > 0) {
         cartItems.value = [];
         for (const row of parsed.items) {
@@ -297,8 +327,40 @@ const runMessengerAutoFill = () => {
         hasPhone: Boolean(parsed.contactNo),
         hasAddress: Boolean(parsed.address),
         hasLandmark: Boolean(parsed.landmark),
+        detectedStatus: parsed.orderStatus,
+        detectedPriceType: parsed.priceType,
+        hasDiscount: parsed.orderDiscount !== null && parsed.orderDiscount > 0,
         itemsMatched: parsed.items.length,
     };
+};
+
+const copyStandardTemplate = async () => {
+    clipboardError.value = '';
+    const text = templatePreview.value;
+    if (!navigator.clipboard?.writeText) {
+        messengerInput.value = text;
+        showFormatGuide.value = true;
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(text);
+        copiedTemplate.value = true;
+        if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer);
+        copyFeedbackTimer = setTimeout(() => {
+            copiedTemplate.value = false;
+            copyFeedbackTimer = null;
+        }, 2000);
+    } catch {
+        messengerInput.value = text;
+        showFormatGuide.value = true;
+    }
+};
+
+const insertStandardTemplate = () => {
+    messengerInput.value = templatePreview.value;
+    parseSummary.value = null;
+    unmatchedLines.value = [];
+    clipboardError.value = '';
 };
 
 const pasteFromClipboard = async () => {
@@ -361,7 +423,9 @@ const readXsrfHeaders = () => {
     return headers;
 };
 
-const willSavePickupOrder = computed(() => cartItems.value.length === 0 && orderStatus.value === 'will_pickup');
+const willSaveEmptyOrder = computed(
+    () => cartItems.value.length === 0 && (orderStatus.value === 'will_pickup' || orderStatus.value === 'will_order'),
+);
 
 const canSubmit = computed(() =>
     Boolean(selectedCustomerId.value || fullName.value.trim().length > 0 || fbName.value.trim().length > 0) && !saving.value,
@@ -429,10 +493,13 @@ const saveAndNext = async () => {
 
         lastSavedBanner.value =
             data.mode === 'order'
-                ? (data.order?.items?.length ?? 0) === 0 && data.order?.status === 'will_pickup'
-                  ? `Saved ${data.customer.full_name} · Pick-up #${data.order.id} (No plants yet)`
+                ? (data.order?.items?.length ?? 0) === 0
+                  ? (data.order?.status === 'will_pickup'
+                      ? `Saved ${data.customer.full_name} · Pick-up #${data.order.id} (No plants yet)`
+                      : `Saved ${data.customer.full_name} · Will Order #${data.order.id} (No plants yet)`)
                   : `Saved ${data.customer.full_name} · Order #${data.order.id} (${formatCurrency(data.order.net_total)})`
                 : `Saved customer lead: ${data.customer.full_name}`;
+        scheduleSavedBannerDismiss();
 
         clearEntryForm();
         await nextTick();
@@ -530,12 +597,15 @@ const toggleSection = (key) => {
 
 const messengerSummary = computed(() => {
     if (parseSummary.value) {
-        return `Parsed · ${parseSummary.value.itemsMatched} plant(s) matched`;
+        const st = parseSummary.value.detectedStatus
+            ? `${ORDER_STATUS_LABELS[parseSummary.value.detectedStatus] ?? parseSummary.value.detectedStatus} · `
+            : '';
+        return `Parsed · ${st}${parseSummary.value.itemsMatched} plant(s) matched`;
     }
     if (messengerInput.value.trim()) {
         return 'Text pasted · tap to auto-fill';
     }
-    return 'Optional · paste chat to auto-fill';
+    return 'Optional · paste standard format or chat to auto-fill';
 });
 
 const customerSummary = computed(() => {
@@ -552,7 +622,7 @@ const orderSummary = computed(() => {
         return `${orderTotals.value.totalUnits} unit(s) · ${formatCurrency(orderTotals.value.netTotal)} · ${statusLabel}`;
     }
     const tierLabel = PRICE_TYPE_LABELS[priceType.value] ?? priceType.value;
-    if (orderStatus.value === 'will_pickup') {
+    if (orderStatus.value === 'will_pickup' || orderStatus.value === 'will_order') {
         return `No plants yet · ${statusLabel} · ${tierLabel}`;
     }
     return `Optional (lead only) · ${statusLabel} · ${tierLabel}`;
@@ -565,10 +635,37 @@ const sessionSummary = computed(() => {
     return 'No entries saved yet';
 });
 
+let savedBannerTimer = null;
+
+const clearSavedBannerTimer = () => {
+    if (savedBannerTimer !== null) {
+        clearTimeout(savedBannerTimer);
+        savedBannerTimer = null;
+    }
+};
+
+const dismissSavedBanner = () => {
+    clearSavedBannerTimer();
+    lastSavedBanner.value = '';
+};
+
+const scheduleSavedBannerDismiss = () => {
+    clearSavedBannerTimer();
+    savedBannerTimer = setTimeout(() => {
+        lastSavedBanner.value = '';
+        savedBannerTimer = null;
+    }, 3000);
+};
+
 onMounted(() => {
     if (openSections.value.customer) {
         nameInputRef.value?.focus();
     }
+});
+
+onBeforeUnmount(() => {
+    clearSavedBannerTimer();
+    if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer);
 });
 </script>
 
@@ -593,14 +690,43 @@ onMounted(() => {
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 lg:gap-5 items-start pb-20 lg:pb-0" @keydown="handleFormKeydown">
             <div class="lg:col-span-7 space-y-2.5 lg:space-y-4">
-                <div v-if="lastSavedBanner" role="alert" class="alert alert-success alert-soft py-2.5 text-xs">
-                    <CheckCircle2 class="w-4 h-4 shrink-0" />
-                    <span class="font-semibold">{{ lastSavedBanner }} — Ready for next chat!</span>
-                </div>
+                <Transition
+                    enter-active-class="transition ease-out duration-200"
+                    enter-from-class="opacity-0 -translate-y-1"
+                    enter-to-class="opacity-100 translate-y-0"
+                    leave-active-class="transition ease-in duration-150"
+                    leave-from-class="opacity-100 translate-y-0"
+                    leave-to-class="opacity-0 -translate-y-1"
+                >
+                    <div v-if="lastSavedBanner" role="alert" class="alert alert-success alert-soft py-2.5 text-xs flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <CheckCircle2 class="w-4 h-4 shrink-0" />
+                            <span class="font-semibold">{{ lastSavedBanner }} — Ready for next chat!</span>
+                        </div>
+                        <button
+                            type="button"
+                            aria-label="Close notification"
+                            class="btn btn-ghost btn-xs btn-square shrink-0"
+                            @click="dismissSavedBanner"
+                        >
+                            <X class="w-3.5 h-3.5" />
+                        </button>
+                    </div>
+                </Transition>
 
-                <div v-if="submitError" role="alert" class="alert alert-error alert-soft py-2.5 text-xs">
-                    <AlertTriangle class="w-4 h-4 shrink-0" />
-                    <span>{{ submitError }}</span>
+                <div v-if="submitError" role="alert" class="alert alert-error alert-soft py-2.5 text-xs flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <AlertTriangle class="w-4 h-4 shrink-0" />
+                        <span>{{ submitError }}</span>
+                    </div>
+                    <button
+                        type="button"
+                        aria-label="Close error message"
+                        class="btn btn-ghost btn-xs btn-square shrink-0"
+                        @click="submitError = ''"
+                    >
+                        <X class="w-3.5 h-3.5" />
+                    </button>
                 </div>
 
                 <!-- 1. Paste from Messenger -->
@@ -623,31 +749,77 @@ onMounted(() => {
                     </button>
 
                     <div v-show="openSections.messenger" class="p-4 border-t border-primary/15 space-y-3">
-                        <div class="flex flex-wrap items-center justify-end gap-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
                             <Button
-                                v-if="messengerInput.trim()"
                                 size="xs"
                                 variant="ghost"
-                                @click="messengerInput = ''; clipboardError = ''; parseSummary = null; unmatchedLines = []"
+                                @click="showFormatGuide = !showFormatGuide"
                             >
-                                Clear
+                                <FileText class="w-3.5 h-3.5" />
+                                {{ showFormatGuide ? 'Hide Format' : 'Standard Format' }}
                             </Button>
-                            <Button
-                                size="xs"
-                                variant="outline"
-                                @click="pasteFromClipboard"
-                            >
-                                <ClipboardPaste class="w-3.5 h-3.5" />
-                                Paste &amp; Fill
-                            </Button>
-                            <Button
-                                size="xs"
-                                :disabled="!messengerInput.trim()"
-                                @click="runMessengerAutoFill"
-                            >
-                                <Sparkles class="w-3.5 h-3.5" />
-                                Auto-Fill
-                            </Button>
+
+                            <div class="flex flex-wrap items-center justify-end gap-1.5">
+                                <Button
+                                    v-if="messengerInput.trim()"
+                                    size="xs"
+                                    variant="ghost"
+                                    @click="messengerInput = ''; clipboardError = ''; parseSummary = null; unmatchedLines = []"
+                                >
+                                    Clear
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    @click="pasteFromClipboard"
+                                >
+                                    <ClipboardPaste class="w-3.5 h-3.5" />
+                                    Paste &amp; Fill
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    :disabled="!messengerInput.trim()"
+                                    @click="runMessengerAutoFill"
+                                >
+                                    <Sparkles class="w-3.5 h-3.5" />
+                                    Auto-Fill
+                                </Button>
+                            </div>
+                        </div>
+
+                        <div v-if="showFormatGuide" class="rounded-box border border-primary/20 bg-base-200/60 p-3 space-y-2.5 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-semibold text-primary">Standard Quick-Entry Format</span>
+                                <div class="flex items-center gap-1.5">
+                                    <Button size="xs" variant="outline" @click="copyStandardTemplate">
+                                        <Check v-if="copiedTemplate" class="w-3.5 h-3.5 text-success" />
+                                        <Copy v-else class="w-3.5 h-3.5" />
+                                        {{ copiedTemplate ? 'Copied!' : 'Copy Format' }}
+                                    </Button>
+                                    <Button size="xs" variant="secondary" @click="insertStandardTemplate">
+                                        Insert Template
+                                    </Button>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1">
+                                <span class="text-[11px] text-base-content/70 mr-1">Status preset:</span>
+                                <button
+                                    v-for="key in ['waiting_delivery', 'will_order', 'will_pickup', 'delivered']"
+                                    :key="key"
+                                    type="button"
+                                    :class="[
+                                        'btn btn-xs h-6 min-h-6 px-2 text-[11px]',
+                                        orderStatus === key ? 'btn-primary' : 'btn-ghost bg-base-100',
+                                    ]"
+                                    @click="orderStatus = key"
+                                >
+                                    {{ ORDER_STATUS_LABELS[key] }}
+                                </button>
+                            </div>
+                            <pre class="rounded-lg bg-base-100 border border-base-300 p-2.5 text-[11px] leading-relaxed font-mono whitespace-pre-wrap text-base-content/85 select-all">{{ templatePreview }}</pre>
+                            <p class="text-[11px] text-base-content/65">
+                                You can also add <span class="font-semibold">Discount: 50</span> or <span class="font-semibold">Date: 2026-12-12</span>, or write <span class="font-semibold">Orders: None</span> for Will Order / Will Pickup with no plants yet.
+                            </p>
                         </div>
 
                         <div v-if="clipboardError" role="alert" class="alert alert-info alert-soft text-xs py-2">
@@ -655,12 +827,19 @@ onMounted(() => {
                         </div>
                         <textarea
                             v-model="messengerInput"
-                            rows="3"
+                            rows="4"
                             class="textarea w-full bg-base-100 border-primary/30 text-xs leading-relaxed"
-                            placeholder="Paste Messenger thread/order message here, e.g.&#10;Maria C. Santos&#10;10:24 AM&#10;0917 123 4567 · Brgy. Rawis, Legazpi, Albay near Petron&#10;2x Guimaras Mango, 3 Calamansi XL"
+                            placeholder="Paste Messenger chat or standard format, e.g.&#10;Status: Will Order (or Waiting Delivery / Will Pickup)&#10;Name: Maria Santos · 0917 123 4567&#10;Address: Legazpi, Albay near Petron&#10;Orders: 2x Guimaras Mango, 3 Calamansi XL"
                         />
 
                         <div v-if="parseSummary" class="flex flex-wrap items-center gap-1.5 text-xs">
+                            <Badge v-if="parseSummary.detectedStatus" :variant="ORDER_STATUS_BADGE_VARIANT[parseSummary.detectedStatus] ?? 'info'">
+                                Status: {{ ORDER_STATUS_LABELS[parseSummary.detectedStatus] ?? parseSummary.detectedStatus }}
+                            </Badge>
+                            <Badge v-if="parseSummary.detectedPriceType" variant="outline">
+                                Tier: {{ PRICE_TYPE_LABELS[parseSummary.detectedPriceType] ?? parseSummary.detectedPriceType }}
+                            </Badge>
+                            <Badge v-if="parseSummary.hasDiscount" variant="warning">Discount Filled</Badge>
                             <Badge v-if="parseSummary.customerFound" variant="success">Matched Existing Customer</Badge>
                             <Badge v-if="parseSummary.hasFbName" variant="outline">FB Name Filled</Badge>
                             <Badge v-if="parseSummary.hasName" variant="outline">Name Filled</Badge>
@@ -1048,8 +1227,10 @@ onMounted(() => {
                             </div>
                             <div v-else class="text-xs text-base-content/70">
                                 {{
-                                    willSavePickupOrder
-                                        ? 'No plants added — will save as a Will Pickup entry (add plants when customer arrives).'
+                                    willSaveEmptyOrder
+                                        ? (orderStatus === 'will_pickup'
+                                            ? 'No plants added — will save as a Will Pickup entry (add plants when customer arrives).'
+                                            : 'No plants added — will save as a Will Order entry (add plants once customer confirms).')
                                         : 'No plants added — will save Customer profile only.'
                                 }}
                             </div>
@@ -1066,8 +1247,8 @@ onMounted(() => {
                                             ? 'Saving...'
                                             : cartItems.length > 0
                                               ? 'Save Customer + Order & Next'
-                                              : willSavePickupOrder
-                                                ? 'Save Pick-up & Next'
+                                              : willSaveEmptyOrder
+                                                ? (orderStatus === 'will_pickup' ? 'Save Pick-up & Next' : 'Save Will Order & Next')
                                                 : 'Save Customer Lead & Next'
                                     }}
                                 </Button>
@@ -1194,7 +1375,11 @@ onMounted(() => {
                 <template v-else>
                     <div class="font-semibold text-base-content truncate">{{ fullName.trim() || fbName.trim() || 'New Entry' }}</div>
                     <div class="text-[11px] text-base-content/65">
-                        {{ willSavePickupOrder ? 'Will Pickup · No plants yet' : 'Customer Lead Only' }}
+                        {{
+                            willSaveEmptyOrder
+                                ? (orderStatus === 'will_pickup' ? 'Will Pickup · No plants yet' : 'Will Order · No plants yet')
+                                : 'Customer Lead Only'
+                        }}
                     </div>
                 </template>
             </div>
@@ -1205,8 +1390,8 @@ onMounted(() => {
                         ? 'Saving...'
                         : cartItems.length > 0
                           ? 'Save Order'
-                          : willSavePickupOrder
-                            ? 'Save Pick-up'
+                          : willSaveEmptyOrder
+                            ? (orderStatus === 'will_pickup' ? 'Save Pick-up' : 'Save Will Order')
                             : 'Save Lead'
                 }}
             </Button>

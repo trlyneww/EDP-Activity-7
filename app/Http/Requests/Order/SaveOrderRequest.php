@@ -15,7 +15,7 @@ class SaveOrderRequest extends FormRequest
 
     public function rules(): array
     {
-        $isWillPickup = $this->input('status') === 'will_pickup';
+        $allowsEmptyItems = in_array($this->input('status'), ['will_pickup', 'will_order'], true);
 
         return [
             'customer_id' => ['required', 'integer', 'exists:customers,id'],
@@ -26,7 +26,7 @@ class SaveOrderRequest extends FormRequest
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'commission_amount' => ['nullable', 'numeric', 'min:0'],
-            'items' => $isWillPickup ? ['nullable', 'array'] : ['required', 'array', 'min:1'],
+            'items' => $allowsEmptyItems ? ['nullable', 'array'] : ['required', 'array', 'min:1'],
             'items.*.plant_id' => ['required', 'integer', 'exists:plants,id'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],

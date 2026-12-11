@@ -22,7 +22,6 @@ const statusLabels = ORDER_STATUS_LABELS;
 const { confirmAction } = useConfirm();
 
 const productSearch = ref('');
-const activeCategory = ref('');
 const customerSearch = ref('');
 const showCustomerDropdown = ref(false);
 const dateNa = ref(false);
@@ -73,7 +72,6 @@ const resetForOpen = () => {
     showMobileDetails.value = false;
     form.clearErrors();
     productSearch.value = '';
-    activeCategory.value = '';
     showCustomerDropdown.value = false;
 
     if (props.editingOrder) {
@@ -125,29 +123,13 @@ watch(
     { immediate: true },
 );
 
-const categories = computed(() => {
-    const counts = new Map();
-    for (const p of props.plants) {
-        const cat = p.classification || 'Uncategorized';
-        counts.set(cat, (counts.get(cat) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, count]) => ({ name, count }));
-});
-
 const filteredPlants = computed(() => {
     const q = productSearch.value.trim().toLowerCase();
+    if (q === '') return props.plants;
     return props.plants.filter((p) => {
-        if (activeCategory.value && (p.classification || 'Uncategorized') !== activeCategory.value) {
-            return false;
-        }
-        if (q !== '') {
-            const nameMatch = p.name.toLowerCase().includes(q);
-            const catMatch = (p.classification || '').toLowerCase().includes(q);
-            return nameMatch || catMatch;
-        }
-        return true;
+        const nameMatch = p.name.toLowerCase().includes(q);
+        const catMatch = (p.classification || '').toLowerCase().includes(q);
+        return nameMatch || catMatch;
     });
 });
 
@@ -291,26 +273,31 @@ const itemLineAmount = (item) => {
     return qty * Math.max(0, unit - disc);
 };
 
-const canSaveWithoutItems = computed(() => form.status === 'will_pickup');
+const canSaveWithoutItems = computed(() => form.status === 'will_pickup' || form.status === 'will_order');
 
 const submitOrder = async () => {
     if (!form.customer_id || (form.items.length === 0 && !canSaveWithoutItems.value)) return;
 
-    const isEmptyPickup = form.items.length === 0 && canSaveWithoutItems.value;
+    const isEmptyOrder = form.items.length === 0 && canSaveWithoutItems.value;
+    const isPickup = form.status === 'will_pickup';
     const isEditing = Boolean(props.editingOrder);
     const ok = await confirmAction({
         title: isEditing
             ? `Update Order #${props.editingOrder.id}?`
-            : isEmptyPickup
-              ? 'Save Pick-up Visit?'
+            : isEmptyOrder
+              ? (isPickup ? 'Save Pick-up Visit?' : 'Save Will Order?')
               : 'Create New Order?',
         message: isEditing
             ? 'Save changes to this order?'
-            : isEmptyPickup
-              ? 'Save this Will Pickup customer with no plants selected yet?'
+            : isEmptyOrder
+              ? (isPickup
+                  ? 'Save this Will Pickup customer with no plants selected yet?'
+                  : 'Save this Will Order customer with no plants selected yet?')
               : 'Create this sales order now?',
-        detail: isEmptyPickup
-            ? 'Pick-up visit with no plants selected yet — you can add plants when the customer arrives.'
+        detail: isEmptyOrder
+            ? (isPickup
+                ? 'Pick-up visit with no plants selected yet — you can add plants when the customer arrives.'
+                : 'Will Order entry with no plants selected yet — you can add plants once the customer confirms their list.')
             : `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
         confirmText: 'Proceed',
         cancelText: 'No',
@@ -566,32 +553,6 @@ const openMobileCustomerPicker = () => {
                                 />
                             </div>
                         </div>
-
-                        <!-- Category Pills -->
-                        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                            <button
-                                type="button"
-                                :class="[
-                                    'btn btn-xs rounded-full shrink-0',
-                                    activeCategory === '' ? 'btn-primary' : 'btn-ghost bg-base-200 text-base-content/80',
-                                ]"
-                                @click="activeCategory = ''"
-                            >
-                                All ({{ plants.length }})
-                            </button>
-                            <button
-                                v-for="cat in categories"
-                                :key="cat.name"
-                                type="button"
-                                :class="[
-                                    'btn btn-xs rounded-full shrink-0',
-                                    activeCategory === cat.name ? 'btn-primary' : 'btn-ghost bg-base-200 text-base-content/80',
-                                ]"
-                                @click="activeCategory = cat.name"
-                            >
-                                {{ cat.name }} ({{ cat.count }})
-                            </button>
-                        </div>
                     </div>
 
                     <!-- Clickable Plant Catalog Grid -->
@@ -768,9 +729,11 @@ const openMobileCustomerPicker = () => {
                     <div class="flex-1 min-h-40 lg:min-h-0 overflow-y-auto px-4 py-2 divide-y divide-base-200">
                         <div v-if="form.items.length === 0" class="py-10 text-center text-xs text-base-content/60">
                             {{
-                                canSaveWithoutItems
+                                form.status === 'will_pickup'
                                     ? 'No plants selected yet. You can save this Will Pickup now and add plants when the customer arrives.'
-                                    : 'No items selected yet. Click any plant on the left to add it to this order.'
+                                    : form.status === 'will_order'
+                                      ? 'No plants selected yet. You can save this Will Order now and add plants once the customer confirms their items.'
+                                      : 'No items selected yet. Click any plant on the left to add it to this order.'
                             }}
                         </div>
                         <div
@@ -889,7 +852,7 @@ const openMobileCustomerPicker = () => {
                                             : editingOrder
                                               ? 'Save Order'
                                               : canSaveWithoutItems && form.items.length === 0
-                                                ? 'Save Pick-up'
+                                                ? (form.status === 'will_pickup' ? 'Save Pick-up' : 'Save Will Order')
                                                 : 'Create Order'
                                     }}
                                 </Button>

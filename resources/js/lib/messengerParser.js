@@ -57,6 +57,66 @@ const normalizeText = (s) =>
         .replace(/\s+/g, ' ')
         .trim();
 
+const STANDARD_STATUS_DISPLAY = {
+    waiting_delivery: 'Waiting Delivery',
+    will_order: 'Will Order',
+    will_pickup: 'Will Pickup',
+    delivered: 'Delivered',
+    cancelled: 'Cancelled',
+};
+
+export const buildStandardTemplate = (statusKey = 'waiting_delivery') => {
+    const statusLabel = STANDARD_STATUS_DISPLAY[statusKey] ?? 'Waiting Delivery';
+    const tierLabel = statusKey === 'will_pickup' ? 'Pickup / Reseller' : 'Retail';
+    return [
+        `Status: ${statusLabel}`,
+        'Name: ',
+        'FB: ',
+        'Contact: ',
+        'Address: ',
+        'Landmark: ',
+        `Tier: ${tierLabel}`,
+        'Orders:',
+        '- ',
+    ].join('\n');
+};
+
+export const parseOrderStatusValue = (raw) => {
+    const cleaned = normalizeText(String(raw ?? '').replace(/^[\[(]+|[\])]+$/g, ''));
+    if (!cleaned) return null;
+    if (/^(?:will\s*pick[\s-]*up|pick[\s-]*up|walk[\s-]*in)$/.test(cleaned)) return 'will_pickup';
+    if (/^(?:will\s*order|to\s*order|inquir(?:e|ing|y)|follow[\s-]*up|reserved)$/.test(cleaned)) return 'will_order';
+    if (/^(?:waiting(?:\s*for)?\s*delivery|for\s*delivery|delivery|pending\s*delivery|to\s*deliver|waiting)$/.test(cleaned)) return 'waiting_delivery';
+    if (/^(?:delivered|done|completed|picked[\s-]*up)$/.test(cleaned)) return 'delivered';
+    if (/^(?:cancelled|canceled)$/.test(cleaned)) return 'cancelled';
+    return null;
+};
+
+export const parsePriceTypeValue = (raw) => {
+    const cleaned = normalizeText(raw);
+    if (!cleaned) return null;
+    if (/^(?:pick[\s-]*up(?:\s*\/\s*reseller)?|reseller|wholesale)$/.test(cleaned)) return 'pickup';
+    if (/^(?:discounted|discount|promo|sale)$/.test(cleaned)) return 'discounted';
+    if (/^(?:retail|regular|standard)$/.test(cleaned)) return 'retail';
+    return null;
+};
+
+export const parseOrderDateValue = (raw) => {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return null;
+    if (/^(?:n\/?a|none)$/i.test(trimmed)) return 'N/A';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const slash = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (slash) {
+        const month = slash[1].padStart(2, '0');
+        const day = slash[2].padStart(2, '0');
+        return `${slash[3]}-${month}-${day}`;
+    }
+    return null;
+};
+
+const EMPTY_ORDER_VALUE_REGEX = /^(?:none|tbd|n\/?a|no\s*plants?(?:\s*yet)?|nil|\.+|\(none\)|\(tbd\))$/i;
+
 export const normalizePhoneDigits = (raw) => {
     const digits = String(raw ?? '').replace(/\D+/g, '');
     if (digits.startsWith('63') && digits.length === 12) {
@@ -231,6 +291,11 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
     let contactNo = '';
     let address = '';
     let landmark = '';
+    let orderStatus = null;
+    let priceType = null;
+    let orderDiscount = null;
+    let orderedAt = null;
+    let inOrdersSection = false;
     const itemMap = new Map();
     const unmatchedLines = [];
 
@@ -306,13 +371,61 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
 
         // Check labeled fields: "Label: Value"
         const labelMatch = working.match(
-            /^(name|pangalan|customer|fb(?:\s*name|\s*account)?|facebook(?:\s*name)?|messenger(?:\s*name)?|sender(?:\s*name)?|contact(?:\s*no\.?|\s*number)?|cp(?:\s*#|\s*no\.?)?|cell(?:phone)?|phone|mobile|number|address|location|loc|brgy|landmark|palatandaan|near|malapit\s*sa|tapat\s*ng|katabi\s*ng|beside|across(?:\s*from)?|in\s*front\s*of|harap\s*ng|kanto\s*ng|order(?:s)?|plants?|items?)\s*[:=-]\s*(.*)$/i,
+            /^(status|order\s*status|type|fulfillment|tier|price\s*tier|price\s*type|pricing|discount|order\s*discount|less|date|order\s*date|name|pangalan|customer|fb(?:\s*name|\s*account)?|facebook(?:\s*name)?|messenger(?:\s*name)?|sender(?:\s*name)?|contact(?:\s*no\.?|\s*number)?|cp(?:\s*#|\s*no\.?)?|cell(?:phone)?|phone|mobile|number|address|location|loc|brgy|landmark|palatandaan|near|malapit\s*sa|tapat\s*ng|katabi\s*ng|beside|across(?:\s*from)?|in\s*front\s*of|harap\s*ng|kanto\s*ng|order(?:s)?(?:\s*list)?|plants?|items?)\s*[:=-]\s*(.*)$/i,
         );
 
         if (labelMatch) {
             const rawLabel = labelMatch[1].trim();
-            const key = rawLabel.toLowerCase();
+            const key = normalizeText(rawLabel);
             const val = labelMatch[2].trim();
+
+            if (key === 'status' || key === 'order status' || key === 'type' || key === 'fulfillment') {
+                inOrdersSection = false;
+                const parsedStatus = parseOrderStatusValue(val);
+                if (parsedStatus) orderStatus = parsedStatus;
+                else if (val) unmatchedLines.push(line);
+                continue;
+            }
+
+            if (key === 'tier' || key === 'price tier' || key === 'price type' || key === 'pricing') {
+                inOrdersSection = false;
+                const parsedTier = parsePriceTypeValue(val);
+                if (parsedTier) priceType = parsedTier;
+                else if (val) unmatchedLines.push(line);
+                continue;
+            }
+
+            if (key === 'discount' || key === 'order discount' || key === 'less') {
+                inOrdersSection = false;
+                if (!val) continue;
+                const numMatch = val.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+                if (numMatch) {
+                    orderDiscount = Math.max(0, Number.parseFloat(numMatch[1]) || 0);
+                } else {
+                    unmatchedLines.push(line);
+                }
+                continue;
+            }
+
+            if (key === 'date' || key === 'order date') {
+                inOrdersSection = false;
+                if (!val) continue;
+                const parsedDate = parseOrderDateValue(val);
+                if (parsedDate) orderedAt = parsedDate;
+                else unmatchedLines.push(line);
+                continue;
+            }
+
+            const isOrdersLabel = /^(?:orders?(?:\s*list)?|plants?|items?)$/.test(key);
+            if (isOrdersLabel) {
+                inOrdersSection = true;
+                if (val && !EMPTY_ORDER_VALUE_REGEX.test(val)) {
+                    parseOrderPayload(val, line);
+                }
+                continue;
+            }
+
+            inOrdersSection = false;
             if (!val) continue;
 
             if (
@@ -349,19 +462,39 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
             ) {
                 const formatted = `${rawLabel} ${val}`.replace(/\s+/g, ' ').trim();
                 landmark = landmark ? `${landmark}, ${formatted}` : formatted;
-            } else {
-                parseOrderPayload(val, line);
             }
             continue;
         }
 
         // Skip leftover label-only lines (e.g. "Contact:")
         if (
-            /^(name|pangalan|fb(?:\s*name)?|facebook|messenger|sender|contact|cp|cell|phone|address|location|landmark|palatandaan|orders?|plants?|items?)\s*[:=-]?$/i.test(
+            /^(status|order\s*status|type|fulfillment|tier|price\s*tier|price\s*type|pricing|discount|order\s*discount|less|date|order\s*date|name|pangalan|fb(?:\s*name)?|facebook|messenger|sender|contact|cp|cell|phone|address|location|landmark|palatandaan|orders?(?:\s*list)?|plants?|items?)\s*[:=-]?$/i.test(
                 working,
             )
         ) {
+            if (/^(?:orders?(?:\s*list)?|plants?|items?)/i.test(working)) {
+                inOrdersSection = true;
+            } else {
+                inOrdersSection = false;
+            }
             continue;
+        }
+
+        // Parse lines cleanly as order items whenever inside an "Orders:" list block
+        if (inOrdersSection) {
+            if (!EMPTY_ORDER_VALUE_REGEX.test(working)) {
+                parseOrderPayload(working, line);
+            }
+            continue;
+        }
+
+        // Recognize standalone status headers (e.g., "Will Order", "Pick-up", "Waiting Delivery")
+        if (!orderStatus) {
+            const standaloneStatus = parseOrderStatusValue(working);
+            if (standaloneStatus) {
+                orderStatus = standaloneStatus;
+                continue;
+            }
         }
 
         // Try matching plants cleanly before guessing landmark/address/name
@@ -457,6 +590,10 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
         contactNo,
         address,
         landmark,
+        orderStatus,
+        priceType,
+        orderDiscount,
+        orderedAt,
         items: Array.from(itemMap.values()),
         matchedCustomer,
         unmatchedLines,

@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import ConfirmModal from '@/Components/ui/ConfirmModal.vue';
+import MobileKeyboardDismiss from '@/Components/ui/MobileKeyboardDismiss.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     LayoutDashboard,
@@ -29,12 +30,54 @@ import {
     TrendingUp,
     Zap,
     Send,
+    X,
 } from 'lucide-vue-next';
 
 const page = usePage();
 const user = computed(() => page.props.auth?.user || null);
-const flash = computed(() => page.props.flash || {});
 const currentUrl = computed(() => page.url);
+
+const visibleSuccess = ref('');
+const visibleError = ref('');
+let successTimer = null;
+
+const clearSuccessTimer = () => {
+    if (successTimer !== null) {
+        clearTimeout(successTimer);
+        successTimer = null;
+    }
+};
+
+const dismissSuccess = () => {
+    clearSuccessTimer();
+    visibleSuccess.value = '';
+};
+
+const dismissError = () => {
+    visibleError.value = '';
+};
+
+watch(
+    () => page.props.flash,
+    (nextFlash) => {
+        const nextSuccess = nextFlash?.success || '';
+        const nextError = nextFlash?.error || '';
+        clearSuccessTimer();
+        visibleSuccess.value = nextSuccess;
+        visibleError.value = nextError;
+        if (nextSuccess) {
+            successTimer = setTimeout(() => {
+                visibleSuccess.value = '';
+                successTimer = null;
+            }, 3000);
+        }
+    },
+    { immediate: true },
+);
+
+onBeforeUnmount(() => {
+    clearSuccessTimer();
+});
 
 const isDark = ref(false);
 const isMobileDrawerOpen = ref(false);
@@ -327,14 +370,43 @@ const logout = async () => {
             </header>
 
             <main class="p-3 sm:p-4 lg:p-8 pb-6 lg:pb-8 space-y-4 lg:space-y-6 flex-1 min-w-0">
-                <div v-if="flash.success" role="alert" class="alert alert-success shadow-sm">
-                    <CheckCircle2 class="w-4 h-4 shrink-0" />
-                    <span class="text-sm font-medium">{{ flash.success }}</span>
-                </div>
+                <Transition
+                    enter-active-class="transition ease-out duration-200"
+                    enter-from-class="opacity-0 -translate-y-1"
+                    enter-to-class="opacity-100 translate-y-0"
+                    leave-active-class="transition ease-in duration-150"
+                    leave-from-class="opacity-100 translate-y-0"
+                    leave-to-class="opacity-0 -translate-y-1"
+                >
+                    <div v-if="visibleSuccess" role="alert" class="alert alert-success shadow-sm flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <CheckCircle2 class="w-4 h-4 shrink-0" />
+                            <span class="text-sm font-medium">{{ visibleSuccess }}</span>
+                        </div>
+                        <button
+                            type="button"
+                            aria-label="Close notification"
+                            class="btn btn-ghost btn-xs btn-square shrink-0"
+                            @click="dismissSuccess"
+                        >
+                            <X class="w-4 h-4" />
+                        </button>
+                    </div>
+                </Transition>
 
-                <div v-if="flash.error" role="alert" class="alert alert-error shadow-sm">
-                    <AlertCircle class="w-4 h-4 shrink-0" />
-                    <span class="text-sm font-medium">{{ flash.error }}</span>
+                <div v-if="visibleError" role="alert" class="alert alert-error shadow-sm flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <AlertCircle class="w-4 h-4 shrink-0" />
+                        <span class="text-sm font-medium">{{ visibleError }}</span>
+                    </div>
+                    <button
+                        type="button"
+                        aria-label="Close notification"
+                        class="btn btn-ghost btn-xs btn-square shrink-0"
+                        @click="dismissError"
+                    >
+                        <X class="w-4 h-4" />
+                    </button>
                 </div>
 
                 <div v-if="$slots.actions" class="flex flex-wrap items-center justify-between gap-2 print:hidden">
@@ -473,5 +545,6 @@ const logout = async () => {
         </button>
 
         <ConfirmModal />
+        <MobileKeyboardDismiss />
     </div>
 </template>

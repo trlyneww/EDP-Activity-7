@@ -346,9 +346,11 @@ const formatCurrency = (value) =>
                             </div>
                         </div>
                         <div class="text-right shrink-0">
-                            <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
+                            <template v-if="order.items.length === 0 && (order.status === 'will_pickup' || order.status === 'will_order')">
                                 <div class="font-semibold text-xs text-base-content/75 leading-tight">No plants yet</div>
-                                <div class="text-[11px] font-medium text-primary">Pick-up TBD</div>
+                                <div class="text-[11px] font-medium text-primary">
+                                    {{ order.status === 'will_pickup' ? 'Pick-up TBD' : 'Will Order · TBD' }}
+                                </div>
                             </template>
                             <template v-else>
                                 <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
@@ -551,9 +553,11 @@ const formatCurrency = (value) =>
                                     />
                                 </td>
                                 <td class="text-right whitespace-nowrap">
-                                    <template v-if="order.items.length === 0 && order.status === 'will_pickup'">
+                                    <template v-if="order.items.length === 0 && (order.status === 'will_pickup' || order.status === 'will_order')">
                                         <div class="font-semibold text-xs text-base-content/75">No plants yet</div>
-                                        <div class="text-xs text-primary font-medium">Pick-up TBD</div>
+                                        <div class="text-xs text-primary font-medium">
+                                            {{ order.status === 'will_pickup' ? 'Pick-up TBD' : 'Will Order · TBD' }}
+                                        </div>
                                     </template>
                                     <template v-else>
                                         <div class="font-semibold text-base-content">{{ formatCurrency(order.net_total) }}</div>

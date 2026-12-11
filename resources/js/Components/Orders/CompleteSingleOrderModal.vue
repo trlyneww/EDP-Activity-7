@@ -200,9 +200,9 @@ const submit = () => {
                 <div class="flex items-start gap-2 text-base-content">
                     <AlertTriangle class="w-4 h-4 text-warning shrink-0 mt-0.5" />
                     <div>
-                        <div class="font-semibold">This pick-up order has no plants listed yet.</div>
+                        <div class="font-semibold">This order has no plants listed yet.</div>
                         <p class="text-base-content/75 mt-0.5">
-                            Add the plants the customer picked up first so inventory and sales totals are recorded accurately.
+                            Add the plants first so inventory and sales totals are recorded accurately.
                         </p>
                     </div>
                 </div>

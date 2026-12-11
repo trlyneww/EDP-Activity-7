@@ -442,7 +442,22 @@ class OrdersTest extends TestCase
                 && str_contains((string) $req['text'], 'No plants selected yet');
         });
 
-        // 2. Non-pickup status with 0 items still fails validation
+        // 2. Will Order with 0 items also succeeds in Add Order & Quick Entry
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'ordered_at' => '2026-12-11',
+                'status' => 'will_order',
+                'price_type' => 'retail',
+                'items' => [],
+            ])
+            ->assertSessionHas('success');
+
+        $willOrder = Order::latest('id')->firstOrFail();
+        $this->assertSame('will_order', $willOrder->status);
+        $this->assertCount(0, $willOrder->items);
+
+        // 3. Other statuses (like waiting_delivery) with 0 items still fail validation
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
@@ -453,7 +468,7 @@ class OrdersTest extends TestCase
             ])
             ->assertSessionHasErrors('items');
 
-        // 3. Quick Entry with status = will_pickup & 0 items saves an order (mode: order)
+        // 4. Quick Entry with status = will_pickup or will_order & 0 items saves an order (mode: order)
         $this->actingAs($user)
             ->postJson('/orders/quick-entry', [
                 'full_name' => 'Marlon Cruz',
@@ -467,7 +482,20 @@ class OrdersTest extends TestCase
             ->assertJsonPath('order.status', 'will_pickup')
             ->assertJsonCount(0, 'order.items');
 
-        // 4. Quick Entry with status = waiting_delivery & 0 items stays customer_only lead
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Rico Santos',
+                'contact_no' => '09180003333',
+                'status' => 'will_order',
+                'price_type' => 'retail',
+                'items' => [],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('mode', 'order')
+            ->assertJsonPath('order.status', 'will_order')
+            ->assertJsonCount(0, 'order.items');
+
+        // 5. Quick Entry with status = waiting_delivery & 0 items stays customer_only lead
         $this->actingAs($user)
             ->postJson('/orders/quick-entry', [
                 'full_name' => 'Gina Torres',
