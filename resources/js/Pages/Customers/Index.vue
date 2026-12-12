@@ -8,6 +8,7 @@ import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
+import BicolAddressInput from '@/Components/ui/BicolAddressInput.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     LEAD_STATUS_LABELS,
@@ -43,13 +44,18 @@ const form = useForm({
     contact_no: '',
     address: '',
     landmark: '',
-    lead_status: 'new',
+    lead_status: 'converted',
 });
+
+const isNaOrEmpty = (v) => {
+    const t = String(v ?? '').trim();
+    return t === '' || t.toUpperCase() === 'N/A';
+};
 
 const openCreate = () => {
     editingId.value = null;
     form.reset();
-    form.lead_status = 'new';
+    form.lead_status = 'converted';
     showModal.value = true;
 };
 
@@ -57,17 +63,17 @@ const openEdit = (c) => {
     editingId.value = c.id;
     form.first_name = c.first_name ?? '';
     form.last_name = c.last_name ?? '';
-    form.fb_name = c.fb_name ?? '';
-    form.contact_no = c.contact_no ?? '';
+    form.fb_name = isNaOrEmpty(c.fb_name) ? '' : c.fb_name;
+    form.contact_no = isNaOrEmpty(c.contact_no) ? '' : c.contact_no;
     form.address = c.address ?? '';
-    form.landmark = c.landmark ?? '';
+    form.landmark = isNaOrEmpty(c.landmark) ? '' : c.landmark;
     form.lead_status = c.lead_status ?? 'new';
     showModal.value = true;
 };
 
 const submitCustomer = async () => {
     const isEditing = Boolean(editingId.value);
-    const fullName = `${form.first_name ?? ''} ${form.last_name ?? ''}`.trim() || 'this customer';
+    const fullName = form.fb_name?.trim() || `${form.first_name ?? ''} ${form.last_name ?? ''}`.trim() || 'this customer';
     const ok = await confirmAction({
         title: isEditing ? 'Update Customer?' : 'Add Customer?',
         message: `Save customer profile for '${fullName}'?`,
@@ -86,8 +92,20 @@ const submitCustomer = async () => {
     } else {
         form.post('/customers', {
             preserveScroll: true,
-            onSuccess: () => {
+            onSuccess: async (page) => {
                 showModal.value = false;
+                const created = page?.props?.flash?.created_customer;
+                if (!created?.id) return;
+
+                const addOrder = await confirmAction({
+                    title: 'Add Order Now?',
+                    message: `Create an order directly for '${created.name}'?`,
+                    confirmText: 'Add Order',
+                    cancelText: 'Not Now',
+                });
+                if (addOrder) {
+                    router.visit(`/orders?new_order_customer_id=${created.id}`);
+                }
             },
         });
     }
@@ -239,21 +257,27 @@ const formatCurrency = (value) =>
                         <div class="min-w-0 flex-1">
                             <div class="font-semibold text-sm text-base-content truncate leading-tight">
                                 <span>{{ c.full_name }}</span>
-                                <span v-if="c.fb_name" class="text-[11px] font-medium text-primary ml-1.5">· {{ c.fb_name }}</span>
+                                <span v-if="c.secondary_name" class="text-[11px] font-medium text-base-content/65 ml-1.5">· {{ c.secondary_name }}</span>
                             </div>
                             <div class="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-base-content/75">
-                                <span v-if="c.address" class="inline-flex items-center gap-1 min-w-0">
+                                <span class="inline-flex items-center gap-1 min-w-0">
                                     <MapPin class="w-3 h-3 text-primary shrink-0" />
-                                    <span class="truncate">{{ c.address }}</span>
+                                    <span :class="['truncate', isNaOrEmpty(c.address) ? 'text-base-content/45' : '']">
+                                        {{ isNaOrEmpty(c.address) ? 'N/A' : c.address }}
+                                    </span>
                                 </span>
                                 <a
-                                    v-if="c.contact_no"
+                                    v-if="!isNaOrEmpty(c.contact_no)"
                                     :href="`tel:${c.contact_no}`"
                                     class="inline-flex items-center gap-1 text-primary font-medium hover:underline shrink-0"
                                 >
                                     <Phone class="w-3 h-3 shrink-0" />
                                     {{ c.contact_no }}
                                 </a>
+                                <span v-else class="inline-flex items-center gap-1 text-base-content/45 shrink-0">
+                                    <Phone class="w-3 h-3 shrink-0" />
+                                    N/A
+                                </span>
                             </div>
                         </div>
                         <div class="text-right shrink-0">
@@ -307,12 +331,20 @@ const formatCurrency = (value) =>
                         <tr v-for="c in customers.data" :key="c.id">
                             <td>
                                 <div class="font-semibold text-base-content">{{ c.full_name }}</div>
-                                <div v-if="c.fb_name" class="text-[11px] font-medium text-primary">FB: {{ c.fb_name }}</div>
+                                <div v-if="c.secondary_name" class="text-[11px] text-base-content/65">
+                                    Name: {{ c.secondary_name }}
+                                </div>
                             </td>
-                            <td class="text-xs text-base-content/75">{{ c.contact_no || '—' }}</td>
+                            <td :class="['text-xs', isNaOrEmpty(c.contact_no) ? 'text-base-content/45' : 'text-base-content/75']">
+                                {{ isNaOrEmpty(c.contact_no) ? 'N/A' : c.contact_no }}
+                            </td>
                             <td class="text-xs text-base-content/75 max-w-xs">
-                                <div class="truncate">{{ c.address || '—' }}</div>
-                                <div v-if="c.landmark" class="text-[11px] text-base-content/60 truncate">Landmark: {{ c.landmark }}</div>
+                                <div :class="['truncate', isNaOrEmpty(c.address) ? 'text-base-content/45' : '']">
+                                    {{ isNaOrEmpty(c.address) ? 'N/A' : c.address }}
+                                </div>
+                                <div :class="['text-[11px] truncate', isNaOrEmpty(c.landmark) ? 'text-base-content/45' : 'text-base-content/60']">
+                                    Landmark: {{ isNaOrEmpty(c.landmark) ? 'N/A' : c.landmark }}
+                                </div>
                             </td>
                             <td class="whitespace-nowrap">
                                 <StatusSelect
@@ -361,7 +393,7 @@ const formatCurrency = (value) =>
         </Card>
 
         <div v-if="showModal" class="modal modal-open modal-bottom sm:modal-middle">
-            <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
+            <div class="modal-box max-w-lg max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <div class="flex items-center justify-between">
                     <h3 class="font-display text-base uppercase text-primary">{{ editingId ? 'Edit Customer' : 'New Customer' }}</h3>
                     <button type="button" class="btn btn-ghost btn-xs btn-square" @click="showModal = false">
@@ -369,33 +401,34 @@ const formatCurrency = (value) =>
                     </button>
                 </div>
                 <form class="space-y-3" @submit.prevent="submitCustomer">
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">FB Name (Primary)</legend>
+                        <Input
+                            v-model="form.fb_name"
+                            :required="!String(form.first_name ?? '').trim()"
+                            placeholder="Facebook / Messenger profile name"
+                        />
+                    </fieldset>
                     <div class="grid grid-cols-2 gap-3">
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">First Name</legend>
-                            <Input v-model="form.first_name" required />
+                            <legend class="fieldset-legend text-xs font-semibold">First Name (optional)</legend>
+                            <Input v-model="form.first_name" placeholder="Optional" />
                         </fieldset>
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Last Name</legend>
-                            <Input v-model="form.last_name" />
+                            <legend class="fieldset-legend text-xs font-semibold">Last Name (optional)</legend>
+                            <Input v-model="form.last_name" placeholder="Optional" />
                         </fieldset>
                     </div>
                     <fieldset class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">FB Name</legend>
-                        <Input v-model="form.fb_name" placeholder="Facebook / Messenger profile name" />
-                    </fieldset>
-                    <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Contact No</legend>
-                        <Input v-model="form.contact_no" />
+                        <Input v-model="form.contact_no" placeholder="Defaults to N/A if left blank" />
                     </fieldset>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">Address</legend>
-                        <Input v-model="form.address" />
-                    </fieldset>
+                    <BicolAddressInput v-model="form.address" />
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Landmark</legend>
-                        <Input v-model="form.landmark" placeholder="e.g. Near SM Legazpi / Tapat ng 7-Eleven" />
+                        <Input v-model="form.landmark" placeholder="e.g. Near SM Legazpi (defaults to N/A)" />
                     </fieldset>
-                    <fieldset class="fieldset">
+                    <fieldset v-if="editingId" class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Lead Status</legend>
                         <StatusSelect
                             v-model="form.lead_status"
@@ -421,8 +454,8 @@ const formatCurrency = (value) =>
                 <div class="flex items-center justify-between border-b border-primary/20 pb-4">
                     <div>
                         <h3 class="font-display text-base uppercase text-primary">{{ historyDrawer.customer.full_name }}</h3>
-                        <p v-if="historyDrawer.customer.fb_name" class="text-xs font-medium text-primary">
-                            FB: {{ historyDrawer.customer.fb_name }}
+                        <p v-if="historyDrawer.customer.secondary_name" class="text-xs font-medium text-base-content/75">
+                            Name: {{ historyDrawer.customer.secondary_name }}
                         </p>
                         <p class="text-xs text-base-content/70">
                             {{ historyDrawer.customer.contact_no || 'No contact' }} · {{ historyDrawer.customer.address || 'No address' }}

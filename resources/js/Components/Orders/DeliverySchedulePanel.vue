@@ -1085,8 +1085,8 @@ const formatCurrency = (value) =>
                                                     <span class="text-sm font-bold text-slate-900 dark:text-base-content">
                                                         #{{ ord.id }} · {{ ord.customer_name }}
                                                     </span>
-                                                    <span v-if="ord.customer_fb_name" class="text-xs font-medium text-primary">
-                                                        FB: {{ ord.customer_fb_name }}
+                                                    <span v-if="ord.customer_real_name" class="text-xs font-medium text-base-content/70">
+                                                        ({{ ord.customer_real_name }})
                                                     </span>
                                                     <span v-if="ord.status === 'partially_delivered'" class="badge badge-warning badge-xs font-bold">
                                                         Partially Delivered · {{ ord.remaining_qty }}/{{ ord.total_qty }} left
@@ -1453,7 +1453,7 @@ const formatCurrency = (value) =>
                                     <div class="min-w-0">
                                         <div class="flex flex-wrap items-center gap-2">
                                             <span class="text-sm font-bold text-slate-900 dark:text-base-content">#{{ ord.id }} · {{ ord.customer_name }}</span>
-                                            <span v-if="ord.customer_fb_name" class="text-xs font-medium text-primary">FB: {{ ord.customer_fb_name }}</span>
+                                            <span v-if="ord.customer_real_name" class="text-xs font-medium text-base-content/70">({{ ord.customer_real_name }})</span>
                                             <Badge :variant="ORDER_STATUS_BADGE_VARIANT[ord.status] ?? 'default'">
                                                 {{ ORDER_STATUS_LABELS[ord.status] ?? ord.status }}
                                             </Badge>

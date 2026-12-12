@@ -241,18 +241,23 @@ class ReportService
         $topCustomers = DB::table('customers')
             ->joinSub($custOrderSub, 'co', 'co.customer_id', '=', 'customers.id')
             ->leftJoinSub($custGrossSub, 'cg', 'cg.customer_id', '=', 'customers.id')
-            ->selectRaw('customers.id, customers.first_name, customers.last_name, customers.contact_no, co.order_count')
+            ->selectRaw('customers.id, customers.fb_name, customers.first_name, customers.last_name, customers.contact_no, co.order_count')
             ->selectRaw('COALESCE(cg.gross_spent, 0) - COALESCE(co.total_discount, 0) as total_spent')
             ->orderByDesc('total_spent')
             ->limit(10)
             ->get()
-            ->map(fn ($r) => [
-                'id' => (int) $r->id,
-                'full_name' => trim(($r->first_name ?? '').' '.($r->last_name ?? '')),
-                'contact_no' => $r->contact_no,
-                'order_count' => (int) $r->order_count,
-                'total_spent' => round(max(0.0, (float) $r->total_spent), 2),
-            ])
+            ->map(function ($r): array {
+                $fb = trim((string) ($r->fb_name ?? ''));
+                $real = trim(($r->first_name ?? '').' '.($r->last_name ?? ''));
+
+                return [
+                    'id' => (int) $r->id,
+                    'full_name' => ($fb !== '' && strtoupper($fb) !== 'N/A') ? $fb : ($real !== '' ? $real : 'Unknown Customer'),
+                    'contact_no' => $r->contact_no,
+                    'order_count' => (int) $r->order_count,
+                    'total_spent' => round(max(0.0, (float) $r->total_spent), 2),
+                ];
+            })
             ->values()
             ->all();
 

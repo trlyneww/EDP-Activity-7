@@ -63,7 +63,7 @@ class CustomerController extends Controller
             });
 
         match ($sort) {
-            'name' => $query->orderBy('customers.first_name', $dir)->orderBy('customers.last_name', $dir)->orderByDesc('customers.id'),
+            'name' => $query->orderByRaw("CASE WHEN customers.fb_name IS NOT NULL AND TRIM(customers.fb_name) != '' AND UPPER(TRIM(customers.fb_name)) != 'N/A' THEN LOWER(TRIM(customers.fb_name)) ELSE LOWER(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, ''))) END {$dir}")->orderByDesc('customers.id'),
             'orders_count' => $query->orderBy('orders_count', $dir)->orderByDesc('customers.id'),
             'total_spent' => $query->orderBy('total_spent', $dir)->orderByDesc('customers.id'),
             'contact_no', 'address', 'lead_status' => $query->orderBy("customers.{$sort}", $dir)->orderByDesc('customers.id'),
@@ -78,7 +78,9 @@ class CustomerController extends Controller
                 'first_name' => $c->first_name,
                 'last_name' => $c->last_name,
                 'fb_name' => $c->fb_name,
-                'full_name' => trim(($c->first_name ?? '').' '.($c->last_name ?? '')),
+                'full_name' => $c->displayName(),
+                'real_name' => $c->realName(),
+                'secondary_name' => $c->secondaryName(),
                 'contact_no' => $c->contact_no,
                 'address' => $c->address,
                 'landmark' => $c->landmark,
@@ -137,7 +139,9 @@ class CustomerController extends Controller
         return response()->json([
             'customer' => [
                 'id' => $customer->id,
-                'full_name' => trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')),
+                'full_name' => $customer->displayName(),
+                'real_name' => $customer->realName(),
+                'secondary_name' => $customer->secondaryName(),
                 'fb_name' => $customer->fb_name,
                 'contact_no' => $customer->contact_no,
                 'address' => $customer->address,
@@ -150,14 +154,25 @@ class CustomerController extends Controller
 
     public function store(SaveCustomerRequest $request): RedirectResponse
     {
-        $customer = Customer::create($request->validated());
+        $data = $this->normalizeOptionalFields($request->validated());
+        $data['lead_status'] = 'converted';
+        $customer = Customer::create($data);
 
-        return back()->with('success', "Customer '{$customer->first_name} {$customer->last_name}' added.");
+        return back()
+            ->with('success', "Customer '{$customer->displayName()}' added.")
+            ->with('created_customer', [
+                'id' => $customer->id,
+                'name' => $customer->displayName(),
+            ]);
     }
 
     public function update(SaveCustomerRequest $request, Customer $customer): RedirectResponse
     {
-        $customer->update($request->validated());
+        $data = $this->normalizeOptionalFields($request->validated());
+        if (empty($data['lead_status'])) {
+            $data['lead_status'] = $customer->lead_status ?: 'converted';
+        }
+        $customer->update($data);
 
         return back()->with('success', 'Customer record updated.');
     }
@@ -169,7 +184,10 @@ class CustomerController extends Controller
         ]);
 
         $customer->update(['lead_status' => $validated['lead_status']]);
-        $name = trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')) ?: "Customer #{$customer->id}";
+        $name = $customer->displayName();
+        if ($name === 'Unknown Customer') {
+            $name = "Customer #{$customer->id}";
+        }
 
         return back()->with('success', "Lead status for '{$name}' updated.");
     }
@@ -192,14 +210,16 @@ class CustomerController extends Controller
         fputcsv($handle, ['ID', 'First Name', 'Last Name', 'FB Name', 'Contact No', 'Address', 'Landmark', 'Lead Status', 'Orders Count', 'Created At']);
 
         foreach ($rows as $c) {
+            $orNa = static fn (?string $val): string => ($trimmed = trim((string) $val)) !== '' ? $trimmed : 'N/A';
+
             fputcsv($handle, [
                 $c->id,
                 $c->first_name,
                 $c->last_name,
-                $c->fb_name,
-                $c->contact_no,
-                $c->address,
-                $c->landmark,
+                $orNa($c->fb_name),
+                $orNa($c->contact_no),
+                $orNa($c->address),
+                $orNa($c->landmark),
                 $c->lead_status,
                 $c->orders_count,
                 $c->created_at?->toDateTimeString(),
@@ -225,5 +245,24 @@ class CustomerController extends Controller
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => "attachment; filename=\"{$fileName}\"",
         ]);
+    }
+
+    /**
+     * Default blank optional customer fields to 'N/A' while keeping last_name clean for single-name entries.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function normalizeOptionalFields(array $data): array
+    {
+        $data['first_name'] = trim((string) ($data['first_name'] ?? ''));
+        $data['last_name'] = trim((string) ($data['last_name'] ?? ''));
+
+        foreach (['fb_name', 'contact_no', 'address', 'landmark'] as $field) {
+            $trimmed = trim((string) ($data[$field] ?? ''));
+            $data[$field] = $trimmed !== '' ? $trimmed : 'N/A';
+        }
+
+        return $data;
     }
 }

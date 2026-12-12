@@ -85,7 +85,9 @@ class QuickEntryController extends Controller
                 'first_name' => $c->first_name,
                 'last_name' => $c->last_name,
                 'fb_name' => $c->fb_name,
-                'full_name' => trim(($c->first_name ?? '').' '.($c->last_name ?? '')),
+                'full_name' => $c->displayName(),
+                'real_name' => $c->realName(),
+                'secondary_name' => $c->secondaryName(),
                 'contact_no' => $c->contact_no,
                 'address' => $c->address,
                 'landmark' => $c->landmark,
@@ -177,18 +179,23 @@ class QuickEntryController extends Controller
             $hasItems = count($items) > 0;
             $orderStatus = (string) ($validated['status'] ?? 'waiting_delivery');
             $shouldCreateOrder = $hasItems || in_array($orderStatus, ['will_pickup', 'will_order'], true);
-            $fbName = isset($validated['fb_name']) && trim((string) $validated['fb_name']) !== ''
-                ? trim((string) $validated['fb_name'])
-                : null;
-            $contact = isset($validated['contact_no']) && trim((string) $validated['contact_no']) !== ''
-                ? trim((string) $validated['contact_no'])
-                : null;
-            $address = isset($validated['address']) && trim((string) $validated['address']) !== ''
-                ? trim((string) $validated['address'])
-                : null;
-            $landmark = isset($validated['landmark']) && trim((string) $validated['landmark']) !== ''
-                ? trim((string) $validated['landmark'])
-                : null;
+            $normalizeOptional = static function (mixed $value): ?string {
+                $trimmed = trim((string) ($value ?? ''));
+
+                return ($trimmed === '' || strtoupper($trimmed) === 'N/A') ? null : $trimmed;
+            };
+            $isBlankOrNa = static function (mixed $value): bool {
+                $trimmed = trim((string) ($value ?? ''));
+
+                return $trimmed === '' || strtoupper($trimmed) === 'N/A';
+            };
+
+            $fbName = $normalizeOptional($validated['fb_name'] ?? null);
+            $contact = $normalizeOptional($validated['contact_no'] ?? null);
+            $address = $normalizeOptional($validated['address'] ?? null);
+            $landmark = $normalizeOptional($validated['landmark'] ?? null);
+
+            $rawFullName = trim((string) ($validated['full_name'] ?? ''));
 
             $customerCreated = false;
             if (! empty($validated['customer_id'])) {
@@ -198,6 +205,11 @@ class QuickEntryController extends Controller
                 if (! empty($validated['update_existing_customer'])) {
                     if ($fbName !== null) {
                         $updates['fb_name'] = $fbName;
+                    }
+                    if ($rawFullName !== '') {
+                        [$fn, $ln] = $this->splitFullName($rawFullName);
+                        $updates['first_name'] = $fn;
+                        $updates['last_name'] = $ln;
                     }
                     if ($contact !== null) {
                         $updates['contact_no'] = $contact;
@@ -209,16 +221,21 @@ class QuickEntryController extends Controller
                         $updates['landmark'] = $landmark;
                     }
                 } else {
-                    if (empty($customer->fb_name) && $fbName !== null) {
+                    if ($isBlankOrNa($customer->fb_name) && $fbName !== null) {
                         $updates['fb_name'] = $fbName;
                     }
-                    if (empty($customer->contact_no) && $contact !== null) {
+                    if ($customer->realName() === '' && $rawFullName !== '') {
+                        [$fn, $ln] = $this->splitFullName($rawFullName);
+                        $updates['first_name'] = $fn;
+                        $updates['last_name'] = $ln;
+                    }
+                    if ($isBlankOrNa($customer->contact_no) && $contact !== null) {
                         $updates['contact_no'] = $contact;
                     }
-                    if (empty($customer->address) && $address !== null) {
+                    if ($isBlankOrNa($customer->address) && $address !== null) {
                         $updates['address'] = $address;
                     }
-                    if (empty($customer->landmark) && $landmark !== null) {
+                    if ($isBlankOrNa($customer->landmark) && $landmark !== null) {
                         $updates['landmark'] = $landmark;
                     }
                 }
@@ -232,20 +249,18 @@ class QuickEntryController extends Controller
                     $customer->refresh();
                 }
             } else {
-                $rawName = trim((string) ($validated['full_name'] ?? ''));
-                [$firstName, $lastName] = $this->splitFullName($rawName !== '' ? $rawName : ($fbName ?? ''));
-                $leadStatus = $shouldCreateOrder
-                    ? 'converted'
-                    : (string) ($validated['lead_status'] ?? 'new');
+                [$firstName, $lastName] = $rawFullName !== ''
+                    ? $this->splitFullName($rawFullName)
+                    : ['', ''];
 
                 $customer = Customer::create([
                     'first_name' => $firstName,
                     'last_name' => $lastName,
-                    'fb_name' => $fbName,
-                    'contact_no' => $contact,
-                    'address' => $address,
-                    'landmark' => $landmark,
-                    'lead_status' => $leadStatus,
+                    'fb_name' => $fbName ?? 'N/A',
+                    'contact_no' => $contact ?? 'N/A',
+                    'address' => $address ?? 'N/A',
+                    'landmark' => $landmark ?? 'N/A',
+                    'lead_status' => 'converted',
                 ]);
                 $customerCreated = true;
             }
@@ -255,7 +270,9 @@ class QuickEntryController extends Controller
                 'first_name' => $customer->first_name,
                 'last_name' => $customer->last_name,
                 'fb_name' => $customer->fb_name,
-                'full_name' => trim(($customer->first_name ?? '').' '.($customer->last_name ?? '')),
+                'full_name' => $customer->displayName(),
+                'real_name' => $customer->realName(),
+                'secondary_name' => $customer->secondaryName(),
                 'contact_no' => $customer->contact_no,
                 'address' => $customer->address,
                 'landmark' => $customer->landmark,
@@ -293,7 +310,8 @@ class QuickEntryController extends Controller
             $orderPayload = [
                 'id' => $order->id,
                 'customer_id' => $order->customer_id,
-                'customer_name' => $customerPayload['full_name'] ?: 'Unknown Customer',
+                'customer_name' => $customerPayload['full_name'],
+                'customer_real_name' => $customerPayload['secondary_name'],
                 'customer_fb_name' => $customer->fb_name,
                 'customer_contact' => $customer->contact_no,
                 'customer_address' => $customer->address,

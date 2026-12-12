@@ -71,8 +71,7 @@ class OrderController extends Controller
         match ($sort) {
             'customer' => $query
                 ->leftJoin('customers', 'customers.id', '=', 'orders.customer_id')
-                ->orderBy('customers.first_name', $dir)
-                ->orderBy('customers.last_name', $dir)
+                ->orderByRaw("CASE WHEN customers.fb_name IS NOT NULL AND TRIM(customers.fb_name) != '' AND UPPER(TRIM(customers.fb_name)) != 'N/A' THEN LOWER(TRIM(customers.fb_name)) ELSE LOWER(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, ''))) END {$dir}")
                 ->orderByDesc('orders.id'),
             'address' => $query
                 ->leftJoin('customers', 'customers.id', '=', 'orders.customer_id')
@@ -123,7 +122,8 @@ class OrderController extends Controller
             return [
                 'id' => $order->id,
                 'customer_id' => $order->customer_id,
-                'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+                'customer_name' => $order->customer?->displayName() ?? 'Unknown Customer',
+                'customer_real_name' => $order->customer?->secondaryName(),
                 'customer_fb_name' => $order->customer?->fb_name,
                 'customer_contact' => $order->customer?->contact_no,
                 'customer_address' => $order->customer?->address,
@@ -189,13 +189,14 @@ class OrderController extends Controller
         });
 
         $customers = Customer::query()
-            ->select(['id', 'first_name', 'last_name', 'contact_no'])
-            ->orderBy('first_name')
-            ->orderBy('last_name')
+            ->select(['id', 'fb_name', 'first_name', 'last_name', 'contact_no'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->get()
             ->map(fn (Customer $c) => [
                 'id' => $c->id,
-                'name' => trim(($c->first_name ?? '').' '.($c->last_name ?? '')),
+                'name' => $c->displayName(),
+                'real_name' => $c->secondaryName(),
                 'contact_no' => $c->contact_no,
             ]);
 
@@ -229,6 +230,14 @@ class OrderController extends Controller
                 'status' => $p->status,
             ]);
 
+        $rawNewOrderCustomerId = $request->query('new_order_customer_id');
+        $initialOrderCustomerId = is_numeric($rawNewOrderCustomerId) && (int) $rawNewOrderCustomerId > 0
+            ? (int) $rawNewOrderCustomerId
+            : null;
+        if ($initialOrderCustomerId !== null && ! $customers->contains('id', $initialOrderCustomerId)) {
+            $initialOrderCustomerId = null;
+        }
+
         return Inertia::render('Orders/Index', [
             'orders' => $orders,
             'filters' => [
@@ -240,6 +249,7 @@ class OrderController extends Controller
                 'dir' => $dir,
             ],
             'customers' => $customers,
+            'initialOrderCustomerId' => $initialOrderCustomerId,
             'plants' => $plants,
             'personnel' => $personnelList,
             'deliveries' => $deliveryService->listDeliveries(),

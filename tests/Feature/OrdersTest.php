@@ -1011,4 +1011,138 @@ class OrdersTest extends TestCase
         $this->assertSame($tripCountBeforePickup, Delivery::count());
         $this->assertSame(0, $plant->fresh()->stock_quantity);
     }
+
+    public function test_add_order_suggested_customers_are_sorted_by_most_recent_first(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+
+        $olderAlpha = Customer::create([
+            'first_name' => 'Ana',
+            'last_name' => 'Alba',
+            'lead_status' => 'new',
+        ]);
+        $newerZulu = Customer::create([
+            'first_name' => 'Zara',
+            'last_name' => 'Zulu',
+            'lead_status' => 'new',
+        ]);
+
+        $this->actingAs($user)
+            ->get('/orders')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('customers', 2)
+                ->where('customers.0.id', $newerZulu->id)
+                ->where('customers.1.id', $olderAlpha->id)
+            );
+    }
+
+    public function test_switching_order_status_to_will_pickup_updates_price_type_to_pickup_and_reprices_items(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Fruit Trees']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Guimaras Mango',
+            'price' => 300,
+            'pickup_price' => 240,
+            'cost_price' => 100,
+            'stock_quantity' => 10,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Mia',
+            'last_name' => 'Santos',
+            'lead_status' => 'converted',
+        ]);
+
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-12',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 2,
+            'unit_price' => 290,
+            'item_discount' => 10,
+            'cost_price' => 100,
+        ]);
+
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", ['status' => 'will_pickup'])
+            ->assertSessionHas('success');
+
+        $order->refresh()->load('items');
+        $this->assertSame('will_pickup', $order->status);
+        $this->assertSame('pickup', $order->price_type);
+        // Pickup price 240 minus item_discount 10 = 230
+        $this->assertEquals(230.0, (float) $order->items[0]->unit_price);
+
+        // FB Name displays as primary customer_name when customer has fb_name and empty real name
+        $fbCustomer = Customer::create([
+            'fb_name' => 'Bicol Plant Lover',
+            'first_name' => '',
+            'last_name' => '',
+            'lead_status' => 'converted',
+        ]);
+        $fbOrder = Order::create([
+            'customer_id' => $fbCustomer->id,
+            'ordered_at' => '2026-12-12',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $fbOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 300, 'cost_price' => 100]);
+
+        $this->actingAs($user)
+            ->get('/orders')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('orders.data.0.customer_name', 'Bicol Plant Lover')
+                ->where('customers.0.name', 'Bicol Plant Lover')
+            );
+    }
+
+    public function test_orders_page_resolves_new_order_customer_id_when_valid(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $customer = Customer::create([
+            'fb_name' => 'Naga Gardener',
+            'first_name' => '',
+            'last_name' => '',
+            'lead_status' => 'converted',
+        ]);
+
+        $this->actingAs($user)
+            ->get("/orders?new_order_customer_id={$customer->id}")
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('initialOrderCustomerId', $customer->id)
+            );
+
+        $this->actingAs($user)
+            ->get('/orders?new_order_customer_id=999999')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('initialOrderCustomerId', null)
+            );
+    }
 }

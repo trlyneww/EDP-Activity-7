@@ -132,9 +132,9 @@ class ReportController extends Controller
         $handle = fopen('php://temp', 'r+');
 
         if ($type === 'Customer Report') {
-            fputcsv($handle, ['ID', 'First Name', 'Last Name', 'Contact No', 'Address', 'Lead Status', 'Orders Count']);
+            fputcsv($handle, ['ID', 'FB Name', 'First Name', 'Last Name', 'Contact No', 'Address', 'Lead Status', 'Orders Count']);
             foreach (Customer::query()->withCount('orders')->orderBy('id')->get() as $c) {
-                fputcsv($handle, [$c->id, $c->first_name, $c->last_name, $c->contact_no, $c->address, $c->lead_status, $c->orders_count]);
+                fputcsv($handle, [$c->id, $c->fb_name, $c->first_name, $c->last_name, $c->contact_no, $c->address, $c->lead_status, $c->orders_count]);
             }
         } else {
             $ordersQuery = Order::query()
@@ -154,7 +154,7 @@ class ReportController extends Controller
             if ($type === 'Order Detail Report') {
                 fputcsv($handle, ['Order ID', 'Date', 'Customer', 'Status', 'Price Type', 'Plant', 'Qty', 'Unit Price', 'Line Total']);
                 foreach ($ordersQuery->get() as $ord) {
-                    $cust = trim(($ord->customer?->first_name ?? '').' '.($ord->customer?->last_name ?? ''));
+                    $cust = $ord->customer?->displayName() ?? '';
                     foreach ($ord->items as $item) {
                         $unit = (float) ($item->unit_price ?? 0);
                         fputcsv($handle, [
@@ -173,7 +173,7 @@ class ReportController extends Controller
             } else {
                 fputcsv($handle, ['Order ID', 'Date', 'Customer', 'Personnel', 'Status', 'Price Type', 'Gross', 'Discount', 'Net', 'Commission']);
                 foreach ($ordersQuery->get() as $ord) {
-                    $cust = trim(($ord->customer?->first_name ?? '').' '.($ord->customer?->last_name ?? ''));
+                    $cust = $ord->customer?->displayName() ?? '';
                     $staff = $ord->personnel ? trim($ord->personnel->first_name.' '.$ord->personnel->last_name) : '';
                     $gross = (float) $ord->items->sum(fn ($i) => (float) ($i->unit_price ?? 0) * (int) $i->quantity);
                     $disc = (float) ($ord->order_discount ?? 0);

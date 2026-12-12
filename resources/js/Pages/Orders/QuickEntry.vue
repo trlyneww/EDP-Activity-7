@@ -6,11 +6,10 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
+import BicolAddressInput from '@/Components/ui/BicolAddressInput.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { buildStandardTemplate, parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
 import {
-    LEAD_STATUS_BUBBLE_CLASS,
-    LEAD_STATUS_DOT_CLASS,
     LEAD_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
     ORDER_STATUS_BUBBLE_CLASS,
@@ -69,7 +68,6 @@ const fbName = ref('');
 const contactNo = ref('');
 const address = ref('');
 const landmark = ref('');
-const leadStatus = ref('new');
 const showNameDropdown = ref(false);
 
 const defaultSalesHandlerId =
@@ -128,13 +126,14 @@ const selectedCustomer = computed(() =>
 
 const matchingCustomersByName = computed(() => {
     if (selectedCustomerId.value) return [];
-    const q = fullName.value.trim().toLowerCase();
+    const q = fbName.value.trim().toLowerCase();
     if (q.length < 2) return [];
     return customersList.value
         .filter(
             (c) =>
-                (c.full_name ?? '').toLowerCase().includes(q) ||
                 (c.fb_name ?? '').toLowerCase().includes(q) ||
+                (c.full_name ?? '').toLowerCase().includes(q) ||
+                (c.real_name ?? '').toLowerCase().includes(q) ||
                 (c.contact_no ?? '').toLowerCase().includes(q),
         )
         .slice(0, 8);
@@ -157,24 +156,31 @@ const duplicatePhoneMatch = computed(() => {
 const duplicateFbMatch = computed(() => {
     if (selectedCustomerId.value) return null;
     const needle = fbName.value.trim().toLowerCase();
-    if (needle.length < 3) return null;
+    if (needle.length < 3 || needle === 'n/a') return null;
 
     const match =
-        customersList.value.find((c) => (c.fb_name ?? '').trim().toLowerCase() === needle) ?? null;
+        customersList.value.find((c) => {
+            const cFb = (c.fb_name ?? '').trim().toLowerCase();
+            return cFb !== '' && cFb !== 'n/a' && cFb === needle;
+        }) ?? null;
     if (match && duplicatePhoneMatch.value && Number(match.id) === Number(duplicatePhoneMatch.value.id)) {
         return null;
     }
     return match;
 });
 
+const isNaOrBlank = (v) => {
+    const t = String(v ?? '').trim();
+    return t === '' || t.toUpperCase() === 'N/A';
+};
+
 const selectExistingCustomer = (c) => {
     selectedCustomerId.value = c.id;
-    fullName.value = c.full_name || '';
-    if (!fbName.value && c.fb_name) fbName.value = c.fb_name;
-    if (!contactNo.value && c.contact_no) contactNo.value = c.contact_no;
-    if (!address.value && c.address) address.value = c.address;
-    if (!landmark.value && c.landmark) landmark.value = c.landmark;
-    leadStatus.value = c.lead_status || 'new';
+    fbName.value = !isNaOrBlank(c.fb_name) ? c.fb_name : (c.full_name || '');
+    if (!fullName.value && !isNaOrBlank(c.real_name)) fullName.value = c.real_name;
+    if (!contactNo.value && !isNaOrBlank(c.contact_no)) contactNo.value = c.contact_no;
+    if (!address.value && !isNaOrBlank(c.address)) address.value = c.address;
+    if (!landmark.value && !isNaOrBlank(c.landmark)) landmark.value = c.landmark;
     showNameDropdown.value = false;
 };
 
@@ -230,6 +236,14 @@ const onPriceTypeChange = () => {
     }
 };
 
+const onOrderStatusChange = (nextStatus) => {
+    orderStatus.value = nextStatus;
+    if (nextStatus === 'will_pickup' && priceType.value !== 'pickup') {
+        priceType.value = 'pickup';
+        onPriceTypeChange();
+    }
+};
+
 const onDateNaToggle = () => {
     if (dateNa.value) {
         orderedAt.value = '';
@@ -272,15 +286,20 @@ const runMessengerAutoFill = () => {
 
     if (parsed.matchedCustomer) {
         selectedCustomerId.value = parsed.matchedCustomer.id;
-        fullName.value = parsed.matchedCustomer.full_name || parsed.fullName;
-        fbName.value = parsed.fbName || parsed.matchedCustomer.fb_name || '';
-        contactNo.value = parsed.contactNo || parsed.matchedCustomer.contact_no || '';
-        address.value = parsed.address || parsed.matchedCustomer.address || '';
-        landmark.value = parsed.landmark || parsed.matchedCustomer.landmark || '';
+        fbName.value = parsed.fbName || (!isNaOrBlank(parsed.matchedCustomer.fb_name) ? parsed.matchedCustomer.fb_name : parsed.matchedCustomer.full_name) || '';
+        fullName.value = parsed.fullName && parsed.fullName.toLowerCase() !== fbName.value.trim().toLowerCase()
+            ? parsed.fullName
+            : (parsed.matchedCustomer.real_name || '');
+        contactNo.value = parsed.contactNo || (!isNaOrBlank(parsed.matchedCustomer.contact_no) ? parsed.matchedCustomer.contact_no : '') || '';
+        address.value = parsed.address || (!isNaOrBlank(parsed.matchedCustomer.address) ? parsed.matchedCustomer.address : '') || '';
+        landmark.value = parsed.landmark || (!isNaOrBlank(parsed.matchedCustomer.landmark) ? parsed.matchedCustomer.landmark : '') || '';
     } else {
         selectedCustomerId.value = null;
-        if (parsed.fullName) fullName.value = parsed.fullName;
         if (parsed.fbName) fbName.value = parsed.fbName;
+        else if (parsed.fullName) fbName.value = parsed.fullName;
+        if (parsed.fullName && parsed.fullName.toLowerCase() !== fbName.value.trim().toLowerCase()) {
+            fullName.value = parsed.fullName;
+        }
         if (parsed.contactNo) contactNo.value = parsed.contactNo;
         if (parsed.address) address.value = parsed.address;
         if (parsed.landmark) landmark.value = parsed.landmark;
@@ -290,8 +309,9 @@ const runMessengerAutoFill = () => {
         orderStatus.value = parsed.orderStatus;
     }
 
-    if (parsed.priceType && parsed.priceType !== priceType.value) {
-        priceType.value = parsed.priceType;
+    const desiredTier = parsed.priceType || (parsed.orderStatus === 'will_pickup' ? 'pickup' : null);
+    if (desiredTier && desiredTier !== priceType.value) {
+        priceType.value = desiredTier;
         onPriceTypeChange();
     }
 
@@ -392,7 +412,6 @@ const clearEntryForm = () => {
     contactNo.value = '';
     address.value = '';
     landmark.value = '';
-    leadStatus.value = 'new';
     showNameDropdown.value = false;
     orderDiscount.value = 0;
     cartItems.value = [];
@@ -443,12 +462,11 @@ const saveAndNext = async () => {
             headers: readXsrfHeaders(),
             body: JSON.stringify({
                 customer_id: selectedCustomerId.value || null,
-                full_name: selectedCustomerId.value ? null : (fullName.value.trim() || fbName.value.trim()),
+                full_name: fullName.value.trim() || null,
                 fb_name: fbName.value.trim() || null,
                 contact_no: contactNo.value.trim() || null,
                 address: address.value.trim() || null,
                 landmark: landmark.value.trim() || null,
-                lead_status: cartItems.value.length > 0 ? 'converted' : leadStatus.value,
                 update_existing_customer: Boolean(updateExistingCustomer.value),
                 ordered_at: dateNa.value ? 'N/A' : (orderedAt.value || getTodayLocal()),
                 status: orderStatus.value,
@@ -498,7 +516,7 @@ const saveAndNext = async () => {
                       ? `Saved ${data.customer.full_name} · Pick-up #${data.order.id} (No plants yet)`
                       : `Saved ${data.customer.full_name} · Will Order #${data.order.id} (No plants yet)`)
                   : `Saved ${data.customer.full_name} · Order #${data.order.id} (${formatCurrency(data.order.net_total)})`
-                : `Saved customer lead: ${data.customer.full_name}`;
+                : `Saved customer: ${data.customer.full_name}`;
         scheduleSavedBannerDismiss();
 
         clearEntryForm();
@@ -609,7 +627,7 @@ const messengerSummary = computed(() => {
 });
 
 const customerSummary = computed(() => {
-    const primaryName = fullName.value.trim() || fbName.value.trim();
+    const primaryName = fbName.value.trim() || fullName.value.trim();
     if (primaryName) {
         return [primaryName, address.value.trim() || contactNo.value.trim()].filter(Boolean).join(' · ');
     }
@@ -811,7 +829,7 @@ onBeforeUnmount(() => {
                                         'btn btn-xs h-6 min-h-6 px-2 text-[11px]',
                                         orderStatus === key ? 'btn-primary' : 'btn-ghost bg-base-100',
                                     ]"
-                                    @click="orderStatus = key"
+                                    @click="onOrderStatusChange(key)"
                                 >
                                     {{ ORDER_STATUS_LABELS[key] }}
                                 </button>
@@ -888,14 +906,14 @@ onBeforeUnmount(() => {
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                             <div class="relative">
                                 <fieldset class="fieldset">
-                                    <legend class="fieldset-legend text-xs font-semibold">Full Name</legend>
+                                    <legend class="fieldset-legend text-xs font-semibold">FB Name (Primary)</legend>
                                     <div class="flex items-center gap-2">
                                         <input
                                             ref="nameInputRef"
-                                            v-model="fullName"
+                                            v-model="fbName"
                                             type="text"
                                             :disabled="Boolean(selectedCustomer)"
-                                            placeholder="Type full name (or search returning customer)..."
+                                            placeholder="Exact Facebook / Messenger name (or search)..."
                                             class="input input-sm w-full bg-base-100 border-primary/35 font-semibold"
                                             @focus="showNameDropdown = true"
                                             @input="showNameDropdown = true"
@@ -926,7 +944,7 @@ onBeforeUnmount(() => {
                                         <div>
                                             <div class="font-semibold text-base-content">
                                                 {{ c.full_name }}
-                                                <span v-if="c.fb_name" class="text-[11px] font-medium text-primary ml-1">(FB: {{ c.fb_name }})</span>
+                                                <span v-if="c.secondary_name" class="text-[11px] font-normal text-base-content/65 ml-1">({{ c.secondary_name }})</span>
                                             </div>
                                             <div class="text-[11px] text-base-content/65">
                                                 {{ c.contact_no || 'No phone' }} · {{ c.address || 'No address' }}
@@ -938,11 +956,11 @@ onBeforeUnmount(() => {
                             </div>
 
                             <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">FB Name (Chat Tracking)</legend>
+                                <legend class="fieldset-legend text-xs font-semibold">Full Name (Optional)</legend>
                                 <input
-                                    v-model="fbName"
+                                    v-model="fullName"
                                     type="text"
-                                    placeholder="Exact Facebook / Messenger name"
+                                    placeholder="Optional real / full name"
                                     class="input input-sm w-full bg-base-100 border-primary/30"
                                 />
                             </fieldset>
@@ -971,60 +989,27 @@ onBeforeUnmount(() => {
                             </Button>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">Contact Number</legend>
-                                <input
-                                    v-model="contactNo"
-                                    type="text"
-                                    placeholder="09XX XXX XXXX"
-                                    class="input input-sm w-full bg-base-100 border-primary/30"
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">
-                                    {{ cartItems.length > 0 ? 'Lead Status (Auto: Converted)' : 'Lead Status (Customer Only)' }}
-                                </legend>
-                                <StatusSelect
-                                    v-if="cartItems.length === 0 && !selectedCustomer"
-                                    v-model="leadStatus"
-                                    :options="LEAD_STATUS_LABELS"
-                                    :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
-                                    :dot-classes="LEAD_STATUS_DOT_CLASS"
-                                    variant="field"
-                                    size="sm"
-                                    aria-label="Lead status"
-                                />
-                                <div v-else class="input input-sm w-full bg-base-200 border-base-300 flex items-center text-xs font-semibold text-base-content/80">
-                                    {{ cartItems.length > 0 ? 'Converted (with order)' : (LEAD_STATUS_LABELS[selectedCustomer?.lead_status] ?? 'Existing') }}
-                                </div>
-                            </fieldset>
-                        </div>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Contact Number</legend>
+                            <input
+                                v-model="contactNo"
+                                type="text"
+                                placeholder="09XX XXX XXXX"
+                                class="input input-sm w-full bg-base-100 border-primary/30"
+                            />
+                        </fieldset>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">Address (Bicol town / province suggestions)</legend>
-                                <input
-                                    v-model="address"
-                                    type="text"
-                                    list="bicol-address-suggestions"
-                                    placeholder="e.g. Albay, Legazpi or Camarines Sur, Naga"
-                                    class="input input-sm w-full bg-base-100 border-primary/30"
-                                />
-                                <datalist id="bicol-address-suggestions">
-                                    <option v-for="addr in addressSuggestions" :key="addr" :value="addr" />
-                                </datalist>
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">Nearest Landmark (optional)</legend>
-                                <input
-                                    v-model="landmark"
-                                    type="text"
-                                    placeholder="e.g. Near SM Legazpi / Tapat ng 7-Eleven"
-                                    class="input input-sm w-full bg-base-100 border-primary/30"
-                                />
-                            </fieldset>
-                        </div>
+                        <BicolAddressInput v-model="address" compact />
+
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Nearest Landmark (optional)</legend>
+                            <input
+                                v-model="landmark"
+                                type="text"
+                                placeholder="e.g. Near SM Legazpi / Tapat ng 7-Eleven"
+                                class="input input-sm w-full bg-base-100 border-primary/30"
+                            />
+                        </fieldset>
 
                         <label v-if="selectedCustomer" class="flex items-center gap-2 text-xs text-base-content/75 cursor-pointer">
                             <input v-model="updateExistingCustomer" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
@@ -1083,6 +1068,7 @@ onBeforeUnmount(() => {
                                     variant="field"
                                     size="xs"
                                     aria-label="Order status"
+                                    @select="onOrderStatusChange"
                                 />
                             </fieldset>
 
@@ -1249,7 +1235,7 @@ onBeforeUnmount(() => {
                                               ? 'Save Customer + Order & Next'
                                               : willSaveEmptyOrder
                                                 ? (orderStatus === 'will_pickup' ? 'Save Pick-up & Next' : 'Save Will Order & Next')
-                                                : 'Save Customer Lead & Next'
+                                                : 'Save Customer & Next'
                                     }}
                                 </Button>
                             </div>
@@ -1288,7 +1274,7 @@ onBeforeUnmount(() => {
                                 <div class="text-base font-bold text-primary">{{ sessionTotals.ordersCount }}</div>
                             </div>
                             <div>
-                                <div class="text-[10px] uppercase text-base-content/65">Leads Only</div>
+                                <div class="text-[10px] uppercase text-base-content/65">Customers Only</div>
                                 <div class="text-base font-bold text-base-content">{{ sessionTotals.leadsCount }}</div>
                             </div>
                             <div>
@@ -1315,8 +1301,8 @@ onBeforeUnmount(() => {
                                                 {{ entry.customer_created ? 'New' : 'Returning' }}
                                             </Badge>
                                         </div>
-                                        <div v-if="entry.customer.fb_name" class="text-[11px] font-medium text-primary">
-                                            FB: {{ entry.customer.fb_name }}
+                                        <div v-if="entry.customer.secondary_name" class="text-[11px] text-base-content/65">
+                                            Name: {{ entry.customer.secondary_name }}
                                         </div>
                                         <div class="text-[11px] text-base-content/65">
                                             {{ entry.customer.contact_no || 'No phone' }} · {{ entry.customer.address || 'No address' }}
@@ -1335,7 +1321,7 @@ onBeforeUnmount(() => {
                                         <span class="font-bold text-base-content">{{ formatCurrency(entry.order.net_total) }}</span>
                                     </div>
                                     <div v-else class="text-base-content/75">
-                                        <Badge variant="default">{{ LEAD_STATUS_LABELS[entry.customer.lead_status] ?? 'Lead' }}</Badge>
+                                        <Badge variant="success">{{ LEAD_STATUS_LABELS[entry.customer.lead_status] ?? 'Converted' }}</Badge>
                                         <span class="ml-1">Customer profile only</span>
                                     </div>
 
@@ -1373,12 +1359,12 @@ onBeforeUnmount(() => {
                     <div class="text-[11px] text-base-content/70">{{ orderTotals.totalUnits }} plant(s) in cart</div>
                 </template>
                 <template v-else>
-                    <div class="font-semibold text-base-content truncate">{{ fullName.trim() || fbName.trim() || 'New Entry' }}</div>
+                    <div class="font-semibold text-base-content truncate">{{ fbName.trim() || fullName.trim() || 'New Entry' }}</div>
                     <div class="text-[11px] text-base-content/65">
                         {{
                             willSaveEmptyOrder
                                 ? (orderStatus === 'will_pickup' ? 'Will Pickup · No plants yet' : 'Will Order · No plants yet')
-                                : 'Customer Lead Only'
+                                : 'Customer Profile Only'
                         }}
                     </div>
                 </template>
@@ -1392,7 +1378,7 @@ onBeforeUnmount(() => {
                           ? 'Save Order'
                           : willSaveEmptyOrder
                             ? (orderStatus === 'will_pickup' ? 'Save Pick-up' : 'Save Will Order')
-                            : 'Save Lead'
+                            : 'Save Customer'
                 }}
             </Button>
         </div>

@@ -78,25 +78,25 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('order.net_total', 500)
             ->assertJsonPath('order.status', 'waiting_delivery');
 
-        // 2. Customer-only lead when items is empty
+        // 2. Customer-only Quick Entry when items is empty records customer as converted
         $res2 = $this->actingAs($user)->postJson('/orders/quick-entry', [
             'full_name' => 'Pedro Reyes',
             'contact_no' => '09181112222',
             'address' => 'Camarines Sur, Naga',
-            'lead_status' => 'new',
             'items' => [],
         ]);
 
         $res2->assertStatus(201)
             ->assertJsonPath('mode', 'customer_only')
             ->assertJsonPath('customer_created', true)
-            ->assertJsonPath('customer.lead_status', 'new')
+            ->assertJsonPath('customer.lead_status', 'converted')
             ->assertJsonPath('order', null);
 
         $this->assertSame(1, Order::count());
         $pedroId = $res2->json('customer.id');
 
-        // 3. Returning customer + order promotes 'new' -> 'converted' without duplicating customer & saves fb_name/landmark
+        // 3. Returning legacy 'new' customer + order promotes 'new' -> 'converted' without duplicating customer & saves fb_name/landmark
+        Customer::whereKey($pedroId)->update(['lead_status' => 'new']);
         $res3 = $this->actingAs($user)->postJson('/orders/quick-entry', [
             'customer_id' => $pedroId,
             'fb_name' => 'Pedro Plantito',
@@ -143,5 +143,46 @@ class QuickEntryTest extends TestCase
             ->postJson('/orders/quick-entry', ['items' => []])
             ->assertStatus(422)
             ->assertJsonValidationErrors('full_name');
+
+        // 5. Empty optional customer fields in Quick Entry default to 'N/A' and upgrade cleanly when real values are provided later
+        $naRes = $this->actingAs($user)->postJson('/orders/quick-entry', [
+            'full_name' => 'Karla Vega',
+            'fb_name' => '',
+            'contact_no' => '',
+            'address' => '',
+            'landmark' => '',
+            'items' => [],
+        ]);
+
+        $naRes->assertStatus(201)
+            ->assertJsonPath('customer.fb_name', 'N/A')
+            ->assertJsonPath('customer.contact_no', 'N/A')
+            ->assertJsonPath('customer.address', 'N/A')
+            ->assertJsonPath('customer.landmark', 'N/A')
+            ->assertJsonPath('customer.lead_status', 'converted');
+
+        $karlaId = $naRes->json('customer.id');
+
+        $this->actingAs($user)->postJson('/orders/quick-entry', [
+            'customer_id' => $karlaId,
+            'address' => 'Sorsogon, Gubat, Naagtan',
+            'contact_no' => '09195556666',
+            'items' => [],
+        ])->assertStatus(201)
+            ->assertJsonPath('customer.address', 'Sorsogon, Gubat, Naagtan')
+            ->assertJsonPath('customer.contact_no', '09195556666')
+            ->assertJsonPath('customer.fb_name', 'N/A');
+
+        // 6. Quick Entry with ONLY fb_name (empty first/last name) uses fb_name as primary full_name and defaults to converted
+        $this->actingAs($user)->postJson('/orders/quick-entry', [
+            'fb_name' => 'Gubat Gardener',
+            'full_name' => '',
+            'items' => [],
+        ])->assertStatus(201)
+            ->assertJsonPath('customer.fb_name', 'Gubat Gardener')
+            ->assertJsonPath('customer.first_name', '')
+            ->assertJsonPath('customer.last_name', '')
+            ->assertJsonPath('customer.full_name', 'Gubat Gardener')
+            ->assertJsonPath('customer.lead_status', 'converted');
     }
 }

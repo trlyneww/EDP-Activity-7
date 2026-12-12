@@ -105,8 +105,8 @@ class TelegramNotificationService
             'items.plant:id,name,price',
         ]);
 
-        $customerName = trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer';
-        $fbName = trim((string) ($order->customer?->fb_name ?? ''));
+        $customerName = $order->customer?->displayName() ?? 'Unknown Customer';
+        $realName = $order->customer?->secondaryName();
         $contact = trim((string) ($order->customer?->contact_no ?? ''));
         $address = trim((string) ($order->customer?->address ?? ''));
         $landmark = trim((string) ($order->customer?->landmark ?? ''));
@@ -118,8 +118,8 @@ class TelegramNotificationService
         $lines[] = '';
         $lines[] = '👤 <b>'.e($customerName).'</b>';
 
-        if ($fbName !== '' && strtoupper($fbName) !== 'N/A') {
-            $lines[] = '💬 FB: '.e($fbName);
+        if ($realName !== null) {
+            $lines[] = '🪪 Name: '.e($realName);
         }
         if ($contact !== '' && strtoupper($contact) !== 'N/A') {
             $lines[] = '📞 '.e($contact);

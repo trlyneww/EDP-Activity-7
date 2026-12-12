@@ -25,6 +25,7 @@ const props = defineProps({
     deliveryCandidates: { type: Array, default: () => [] },
     suppliers: { type: Array, default: () => [] },
     expenseCategories: { type: Array, default: () => [] },
+    initialOrderCustomerId: { type: Number, default: null },
     deliveryAreas: {
         type: Array,
         default: () => [
@@ -60,6 +61,7 @@ const { confirmAction } = useConfirm();
 
 const showOrderModal = ref(false);
 const editingOrder = ref(null);
+const preselectedCustomerId = ref(null);
 const receiptOrder = ref(null);
 const deliveringOrder = ref(null);
 const expandedOrderId = ref(null);
@@ -122,13 +124,38 @@ const closePartialOrder = async (order) => {
 
 const openCreate = () => {
     editingOrder.value = null;
+    preselectedCustomerId.value = null;
     showOrderModal.value = true;
 };
 
 const openEdit = (order) => {
     editingOrder.value = order;
+    preselectedCustomerId.value = null;
     showOrderModal.value = true;
 };
+
+watch(
+    () => props.initialOrderCustomerId,
+    (customerId) => {
+        if (!customerId) return;
+        const matched = props.customers.find((c) => Number(c.id) === Number(customerId));
+        if (!matched) return;
+
+        currentTab.value = 'orders';
+        editingOrder.value = null;
+        preselectedCustomerId.value = matched.id;
+        showOrderModal.value = true;
+
+        if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('new_order_customer_id')) {
+                url.searchParams.delete('new_order_customer_id');
+                window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+            }
+        }
+    },
+    { immediate: true },
+);
 
 const changeOrderStatus = async (order, nextStatus, event) => {
     if (nextStatus === order.status) return;
@@ -147,9 +174,11 @@ const changeOrderStatus = async (order, nextStatus, event) => {
                 ? 'Cancelled orders are excluded from active delivery schedules, pipeline, and realized sales. Any deducted stock and commissions will be restored automatically.'
                 : wasDelivered && nextStatus !== 'delivered' && nextStatus !== 'partially_delivered'
                   ? 'Reverting a delivered order restores plant stock, removes its realized revenue, profit, and staff commission, and unlinks it from any completed delivery trip so it can be rescheduled.'
-                  : nextStatus === 'delivered' || wasDelivered
-                    ? 'Delivered status updates realized revenue, profit, and staff commission totals.'
-                    : '',
+                  : nextStatus === 'will_pickup' && order.price_type !== 'pickup'
+                    ? 'Pricing tier will automatically switch to Pickup / Reseller and update plant unit prices accordingly.'
+                    : nextStatus === 'delivered' || wasDelivered
+                      ? 'Delivered status updates realized revenue, profit, and staff commission totals.'
+                      : '',
         confirmText: 'Proceed',
         cancelText: 'No',
         variant: nextStatus === 'cancelled' ? 'destructive' : 'warning',
@@ -342,7 +371,7 @@ const formatCurrency = (value) =>
                             </div>
                             <div v-else class="flex items-center gap-1 text-xs text-base-content/45 mt-0.5">
                                 <MapPin class="w-3 h-3 shrink-0" />
-                                <span>—</span>
+                                <span>N/A</span>
                             </div>
                         </div>
                         <div class="text-right shrink-0">
@@ -432,9 +461,9 @@ const formatCurrency = (value) =>
                                 Delivered: {{ order.delivered_at }}
                             </span>
                             <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
-                            <span v-if="order.customer_fb_name" class="text-primary font-medium">FB: {{ order.customer_fb_name }}</span>
+                            <span v-if="order.customer_real_name" class="text-base-content/75 font-medium">{{ order.customer_real_name }}</span>
                             <a
-                                v-if="order.customer_contact"
+                                v-if="order.customer_contact && order.customer_contact.toUpperCase() !== 'N/A'"
                                 :href="`tel:${order.customer_contact}`"
                                 class="inline-flex items-center gap-1 hover:text-primary"
                             >
@@ -507,8 +536,8 @@ const formatCurrency = (value) =>
                                 </td>
                                 <td>
                                     <div class="font-semibold text-base-content">{{ order.customer_name }}</div>
-                                    <div v-if="order.customer_fb_name" class="text-[11px] font-medium text-primary">FB: {{ order.customer_fb_name }}</div>
-                                    <div v-if="order.customer_contact" class="text-xs text-base-content/65">{{ order.customer_contact }}</div>
+                                    <div v-if="order.customer_real_name" class="text-[11px] text-base-content/65">{{ order.customer_real_name }}</div>
+                                    <div v-if="order.customer_contact && order.customer_contact.toUpperCase() !== 'N/A'" class="text-xs text-base-content/65">{{ order.customer_contact }}</div>
                                 </td>
                                 <td>
                                     <template v-if="formatAddressParts(order.customer_address)">
@@ -523,7 +552,7 @@ const formatCurrency = (value) =>
                                             {{ order.customer_landmark }}
                                         </div>
                                     </template>
-                                    <span v-else class="text-xs text-base-content/45">—</span>
+                                    <span v-else class="text-xs text-base-content/45">N/A</span>
                                 </td>
                                 <td class="text-xs">
                                     <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
@@ -658,10 +687,11 @@ const formatCurrency = (value) =>
         <OrderPosModal
             :open="showOrderModal"
             :editing-order="editingOrder"
+            :initial-customer-id="preselectedCustomerId"
             :customers="customers"
             :plants="plants"
             :personnel="personnel"
-            @close="showOrderModal = false"
+            @close="showOrderModal = false; preselectedCustomerId = null"
         />
 
         <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />

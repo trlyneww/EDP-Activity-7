@@ -11,6 +11,7 @@ import { Check, ChevronDown, Minus, Plus, Search, ShoppingBag, Trash2, User, X }
 const props = defineProps({
     open: { type: Boolean, default: false },
     editingOrder: { type: Object, default: null },
+    initialCustomerId: { type: [Number, String], default: null },
     customers: { type: Array, required: true },
     plants: { type: Array, required: true },
     personnel: { type: Array, required: true },
@@ -98,7 +99,10 @@ const resetForOpen = () => {
         selectedPlantId.value = form.items[0]?.plant_id ?? null;
     } else {
         form.reset();
-        form.customer_id = '';
+        const preselected = props.initialCustomerId
+            ? customersById.value.get(Number(props.initialCustomerId))
+            : null;
+        form.customer_id = preselected ? preselected.id : '';
         form.personnel_id = '';
         dateNa.value = false;
         form.ordered_at = new Date().toISOString().slice(0, 10);
@@ -108,13 +112,13 @@ const resetForOpen = () => {
         form.commission_rate = 0.1;
         form.commission_amount = '';
         form.items = [];
-        customerSearch.value = '';
+        customerSearch.value = preselected ? formatCustomerLabel(preselected) : '';
         selectedPlantId.value = null;
     }
 };
 
 watch(
-    () => [props.open, props.editingOrder],
+    () => [props.open, props.editingOrder, props.initialCustomerId],
     ([isOpen]) => {
         if (isOpen) {
             resetForOpen();
@@ -146,6 +150,7 @@ const filteredCustomers = computed(() => {
         : props.customers.filter(
               (c) =>
                   c.name.toLowerCase().includes(q) ||
+                  (c.real_name && c.real_name.toLowerCase().includes(q)) ||
                   (c.contact_no && c.contact_no.toLowerCase().includes(q)),
           );
     return list.slice(0, 12);
@@ -215,6 +220,13 @@ const incrementSelectedQty = () => {
 const onPriceTypeChange = () => {
     for (const item of form.items) {
         item.unit_price = resolvePlantPrice(item.plant_id, form.price_type);
+    }
+};
+
+const onStatusChange = (nextStatus) => {
+    if (nextStatus === 'will_pickup' && form.price_type !== 'pickup') {
+        form.price_type = 'pickup';
+        onPriceTypeChange();
     }
 };
 
@@ -477,7 +489,10 @@ const openMobileCustomerPicker = () => {
                                         class="w-full text-left px-3 py-2 text-xs hover:bg-primary/10 flex items-center justify-between gap-2 cursor-pointer"
                                         @mousedown.prevent="selectCustomer(c)"
                                     >
-                                        <span class="font-semibold text-base-content">{{ c.name }}</span>
+                                        <span class="font-semibold text-base-content truncate">
+                                            {{ c.name }}
+                                            <span v-if="c.real_name" class="font-normal text-[11px] text-base-content/60 ml-1">({{ c.real_name }})</span>
+                                        </span>
                                         <span v-if="c.contact_no" class="text-[11px] text-base-content/60">{{ c.contact_no }}</span>
                                     </button>
                                 </div>
@@ -496,6 +511,7 @@ const openMobileCustomerPicker = () => {
                                     variant="field"
                                     size="sm"
                                     aria-label="Order status"
+                                    @select="onStatusChange"
                                 />
                             </div>
 

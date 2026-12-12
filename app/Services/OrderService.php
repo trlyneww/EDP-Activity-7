@@ -408,6 +408,22 @@ class OrderService
                 $order->load('items.plant');
             }
 
+            $priceTypeChangedToPickup = false;
+            if ($status === 'will_pickup' && $order->price_type !== 'pickup') {
+                foreach ($order->items as $item) {
+                    if (! $item->plant) {
+                        continue;
+                    }
+                    $baseUnit = $this->resolveUnitPrice($item->plant, 'pickup');
+                    $itemDisc = max(0.0, (float) ($item->item_discount ?? 0));
+                    $item->update([
+                        'unit_price' => max(0.0, round($baseUnit - $itemDisc, 2)),
+                    ]);
+                }
+                $order->load('items.plant');
+                $priceTypeChangedToPickup = true;
+            }
+
             $gross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity);
             $totalCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity);
             $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
@@ -425,6 +441,9 @@ class OrderService
                 'stock_deducted' => $stockDeducted,
                 'commission_amount' => $commissionAmount,
             ];
+            if ($priceTypeChangedToPickup) {
+                $statusUpdates['price_type'] = 'pickup';
+            }
             if ($status === 'delivered') {
                 $effectiveDeliveredAt = trim((string) ($deliveredAt ?? '')) ?: ($order->delivered_at ?: now()->toDateString());
                 $statusUpdates['delivered_at'] = $effectiveDeliveredAt;

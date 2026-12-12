@@ -1404,7 +1404,8 @@ class DeliveryService
         return [
             'id' => $order->id,
             'customer_id' => $order->customer_id,
-            'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+            'customer_name' => $order->customer?->displayName() ?? 'Unknown Customer',
+            'customer_real_name' => $order->customer?->secondaryName(),
             'customer_fb_name' => $order->customer?->fb_name,
             'customer_contact' => $order->customer?->contact_no,
             'customer_address' => $order->customer?->address,
@@ -1475,7 +1476,8 @@ class DeliveryService
         return [
             'id' => $order->id,
             'customer_id' => $order->customer_id,
-            'customer_name' => trim(($order->customer?->first_name ?? '').' '.($order->customer?->last_name ?? '')) ?: 'Unknown Customer',
+            'customer_name' => $order->customer?->displayName() ?? 'Unknown Customer',
+            'customer_real_name' => $order->customer?->secondaryName(),
             'customer_fb_name' => $order->customer?->fb_name,
             'customer_contact' => $order->customer?->contact_no,
             'customer_address' => $order->customer?->address,

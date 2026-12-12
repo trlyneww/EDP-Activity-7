@@ -566,12 +566,13 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
 
     if (!matchedCustomer && fbName) {
         const targetFb = normalizeText(fbName);
-        matchedCustomer =
-            customers.find(
-                (c) =>
-                    (c.fb_name && normalizeText(c.fb_name) === targetFb) ||
-                    normalizeText(c.full_name) === targetFb,
-            ) ?? null;
+        if (targetFb && targetFb !== 'n/a') {
+            matchedCustomer =
+                customers.find((c) => {
+                    const cFb = normalizeText(c.fb_name);
+                    return (cFb && cFb !== 'n/a' && cFb === targetFb) || normalizeText(c.full_name) === targetFb;
+                }) ?? null;
+        }
     }
 
     if (!matchedCustomer && fullName) {

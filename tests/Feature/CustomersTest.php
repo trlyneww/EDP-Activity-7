@@ -25,7 +25,7 @@ class CustomersTest extends TestCase
             'status' => 'active',
         ]);
 
-        $this->actingAs($user)
+        $createResponse = $this->actingAs($user)
             ->post('/customers', [
                 'first_name' => 'Elena',
                 'last_name' => 'Santos',
@@ -33,11 +33,15 @@ class CustomersTest extends TestCase
                 'contact_no' => '09170001111',
                 'address' => 'Quezon City',
                 'landmark' => 'Near Circle',
-                'lead_status' => 'new',
             ])
             ->assertSessionHas('success');
 
         $customer = Customer::where('first_name', 'Elena')->firstOrFail();
+        $createResponse->assertSessionHas('created_customer', [
+            'id' => $customer->id,
+            'name' => 'Elena S. Bicol',
+        ]);
+        $this->assertSame('converted', $customer->lead_status);
         $this->assertSame('Elena S. Bicol', $customer->fb_name);
         $this->assertSame('Near Circle', $customer->landmark);
 
@@ -153,5 +157,85 @@ class CustomersTest extends TestCase
             ->assertSessionHasErrors('lead_status');
 
         $this->assertSame('converted', $customer->fresh()->lead_status);
+    }
+
+    public function test_blank_optional_customer_fields_default_to_na_on_store_and_update(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($user)
+            ->post('/customers', [
+                'first_name' => 'Joybel',
+                'last_name' => '',
+                'fb_name' => '',
+                'contact_no' => '',
+                'address' => '',
+                'landmark' => '',
+            ])
+            ->assertSessionHas('success');
+
+        $customer = Customer::where('first_name', 'Joybel')->firstOrFail();
+        $this->assertSame('converted', $customer->lead_status);
+        $this->assertSame('', $customer->last_name);
+        $this->assertSame('N/A', $customer->fb_name);
+        $this->assertSame('N/A', $customer->contact_no);
+        $this->assertSame('N/A', $customer->address);
+        $this->assertSame('N/A', $customer->landmark);
+
+        $this->actingAs($user)
+            ->put("/customers/{$customer->id}", [
+                'first_name' => 'Joybel',
+                'last_name' => 'Bugna',
+                'fb_name' => 'Joybel FB',
+                'contact_no' => '',
+                'address' => 'Sorsogon, Gubat',
+                'landmark' => '',
+                'lead_status' => 'converted',
+            ])
+            ->assertSessionHas('success');
+
+        $customer->refresh();
+        $this->assertSame('Bugna', $customer->last_name);
+        $this->assertSame('Joybel FB', $customer->fb_name);
+        $this->assertSame('Joybel FB', $customer->displayName());
+        $this->assertSame('Joybel Bugna', $customer->secondaryName());
+        $this->assertSame('N/A', $customer->contact_no);
+        $this->assertSame('Sorsogon, Gubat', $customer->address);
+        $this->assertSame('N/A', $customer->landmark);
+
+        // Creating a customer with ONLY FB Name and empty first_name + last_name is allowed and defaults to converted
+        $this->actingAs($user)
+            ->post('/customers', [
+                'fb_name' => 'Plantita Bicol',
+                'first_name' => '',
+                'last_name' => '',
+                'contact_no' => '',
+                'address' => '',
+                'landmark' => '',
+                'lead_status' => 'new',
+            ])
+            ->assertSessionHas('success');
+
+        $fbOnly = Customer::where('fb_name', 'Plantita Bicol')->firstOrFail();
+        $this->assertSame('converted', $fbOnly->lead_status);
+        $this->assertSame('', $fbOnly->first_name);
+        $this->assertSame('', $fbOnly->last_name);
+        $this->assertSame('Plantita Bicol', $fbOnly->displayName());
+        $this->assertNull($fbOnly->secondaryName());
+
+        $this->actingAs($user)
+            ->get('/customers')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('customers.data.0.id', $fbOnly->id)
+                ->where('customers.data.0.full_name', 'Plantita Bicol')
+                ->where('customers.data.0.secondary_name', null)
+            );
     }
 }
