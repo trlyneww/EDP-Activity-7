@@ -49,12 +49,15 @@ const customersById = computed(() => {
 const form = useForm({
     customer_id: '',
     personnel_id: '',
+    secondary_personnel_id: '',
     ordered_at: new Date().toISOString().slice(0, 10),
     status: 'will_order',
     price_type: 'retail',
     order_discount: 0,
     commission_rate: 0.1,
     commission_amount: '',
+    secondary_commission_rate: 0,
+    secondary_commission_amount: '',
     items: [],
 });
 
@@ -79,6 +82,7 @@ const resetForOpen = () => {
         const order = props.editingOrder;
         form.customer_id = order.customer_id;
         form.personnel_id = order.personnel_id ?? '';
+        form.secondary_personnel_id = order.secondary_personnel_id ?? '';
         const isNa = !order.ordered_at || order.ordered_at === 'N/A';
         dateNa.value = isNa;
         form.ordered_at = isNa ? '' : order.ordered_at;
@@ -87,6 +91,8 @@ const resetForOpen = () => {
         form.order_discount = Number(order.order_discount ?? 0);
         form.commission_rate = Number(order.commission_rate ?? 0.1);
         form.commission_amount = '';
+        form.secondary_commission_rate = Number(order.secondary_commission_rate ?? 0);
+        form.secondary_commission_amount = '';
         form.items = (order.items ?? []).map((item) => ({
             plant_id: item.plant_id,
             plant_name: item.plant_name ?? plantsById.value.get(item.plant_id)?.name ?? 'Plant',
@@ -104,6 +110,7 @@ const resetForOpen = () => {
             : null;
         form.customer_id = preselected ? preselected.id : '';
         form.personnel_id = '';
+        form.secondary_personnel_id = '';
         dateNa.value = false;
         form.ordered_at = new Date().toISOString().slice(0, 10);
         form.status = 'will_order';
@@ -111,6 +118,8 @@ const resetForOpen = () => {
         form.order_discount = 0;
         form.commission_rate = 0.1;
         form.commission_amount = '';
+        form.secondary_commission_rate = 0;
+        form.secondary_commission_amount = '';
         form.items = [];
         customerSearch.value = preselected ? formatCustomerLabel(preselected) : '';
         selectedPlantId.value = null;
@@ -259,22 +268,49 @@ const livePreview = computed(() => {
     const discount = Number(form.order_discount || 0);
     const net = Math.max(0, gross - discount);
     const rate = Number(form.commission_rate || 0);
+    const secondaryRate = Number(form.secondary_commission_rate || 0);
     const grossProfit = Math.max(0, net - cost);
-    const commission =
+    const primaryCommission =
         form.status === 'delivered' && form.personnel_id
             ? form.commission_amount !== '' && form.commission_amount !== null
                 ? Number(form.commission_amount)
                 : Number((grossProfit * rate).toFixed(2))
             : 0;
+    const secondaryCommission =
+        form.status === 'delivered' && form.secondary_personnel_id
+            ? form.secondary_commission_amount !== '' && form.secondary_commission_amount !== null
+                ? Number(form.secondary_commission_amount)
+                : Number((grossProfit * secondaryRate).toFixed(2))
+            : 0;
+    const commission = Number((primaryCommission + secondaryCommission).toFixed(2));
     const profit = net - cost - commission;
 
-    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, commission, profit };
+    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, primaryCommission, secondaryCommission, commission, profit };
 });
 
+const showSecondaryPersonnel = computed(
+    () => form.status === 'will_pickup' || form.price_type === 'pickup' || Boolean(form.secondary_personnel_id),
+);
+
 const onPersonnelChange = () => {
+    if (form.personnel_id && Number(form.personnel_id) === Number(form.secondary_personnel_id)) {
+        form.secondary_personnel_id = '';
+        form.secondary_commission_rate = 0;
+    }
     const person = props.personnel.find((p) => Number(p.id) === Number(form.personnel_id));
     if (person && person.default_commission_rate !== undefined && person.default_commission_rate !== null) {
         form.commission_rate = Number(person.default_commission_rate);
+    }
+};
+
+const onSecondaryPersonnelChange = () => {
+    if (!form.secondary_personnel_id) {
+        form.secondary_commission_rate = 0;
+        return;
+    }
+    const person = props.personnel.find((p) => Number(p.id) === Number(form.secondary_personnel_id));
+    if (person && person.default_commission_rate !== undefined && person.default_commission_rate !== null) {
+        form.secondary_commission_rate = Number(person.default_commission_rate);
     }
 };
 
@@ -319,12 +355,15 @@ const submitOrder = async () => {
     const payload = {
         customer_id: Number(form.customer_id),
         personnel_id: form.personnel_id || null,
+        secondary_personnel_id: form.secondary_personnel_id || null,
         ordered_at: dateNa.value ? 'N/A' : form.ordered_at || null,
         status: form.status,
         price_type: form.price_type,
         order_discount: Number(form.order_discount || 0),
         commission_rate: Number(form.commission_rate ?? 0.1),
         commission_amount: form.commission_amount === '' ? null : Number(form.commission_amount),
+        secondary_commission_rate: form.secondary_personnel_id ? Number(form.secondary_commission_rate ?? 0) : 0,
+        secondary_commission_amount: form.secondary_commission_amount === '' ? null : Number(form.secondary_commission_amount),
         items: form.items.map((item) => ({
             plant_id: Number(item.plant_id),
             quantity: Number(item.quantity),
@@ -715,29 +754,76 @@ const openMobileCustomerPicker = () => {
                     </button>
 
                     <!-- Order Discount / Personnel / Commission Strip -->
-                    <div class="grid grid-cols-3 gap-2 px-4 py-2.5 border-b border-primary/15 bg-slate-50 dark:bg-base-200/50 shrink-0">
-                        <div>
-                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
-                                Order Disc (₱)
-                            </label>
-                            <Input v-model.number="form.order_discount" type="number" step="0.01" min="0" class="input-xs bg-white dark:bg-base-100" />
+                    <div class="px-4 py-2.5 border-b border-primary/15 bg-slate-50 dark:bg-base-200/50 space-y-2 shrink-0">
+                        <div class="grid grid-cols-3 gap-2">
+                            <div>
+                                <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                    Order Disc (₱)
+                                </label>
+                                <Input v-model.number="form.order_discount" type="number" step="0.01" min="0" class="input-xs bg-white dark:bg-base-100" />
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                    {{ showSecondaryPersonnel ? 'Staff 1 (Selling)' : 'Sales Handler' }}
+                                </label>
+                                <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30" @change="onPersonnelChange">
+                                    <option value="">None</option>
+                                    <option
+                                        v-for="person in personnel"
+                                        :key="person.id"
+                                        :value="person.id"
+                                        :disabled="Boolean(form.secondary_personnel_id) && Number(form.secondary_personnel_id) === Number(person.id)"
+                                    >
+                                        {{ person.name }} ({{ PERSONNEL_ROLE_LABELS[person.role] ?? 'Staff' }})
+                                    </option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                    {{ showSecondaryPersonnel ? 'Rate 1' : 'Comm Rate' }}
+                                </label>
+                                <Input v-model.number="form.commission_rate" type="number" step="0.01" min="0" max="1" class="input-xs bg-white dark:bg-base-100" />
+                            </div>
                         </div>
-                        <div>
-                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
-                                Sales Handler
-                            </label>
-                            <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30" @change="onPersonnelChange">
-                                <option value="">None</option>
-                                <option v-for="person in personnel" :key="person.id" :value="person.id">
-                                    {{ person.name }} ({{ PERSONNEL_ROLE_LABELS[person.role] ?? 'Staff' }})
-                                </option>
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
-                                Comm Rate
-                            </label>
-                            <Input v-model.number="form.commission_rate" type="number" step="0.01" min="0" max="1" class="input-xs bg-white dark:bg-base-100" />
+
+                        <div
+                            v-if="showSecondaryPersonnel"
+                            class="grid grid-cols-3 gap-2 pt-2 border-t border-primary/15"
+                        >
+                            <div class="col-span-2">
+                                <label class="block text-[10px] font-semibold uppercase text-primary mb-0.5">
+                                    Staff 2 · Pick-up / Tending (optional)
+                                </label>
+                                <select
+                                    v-model="form.secondary_personnel_id"
+                                    class="select select-xs w-full bg-white dark:bg-base-100 border-primary/35"
+                                    @change="onSecondaryPersonnelChange"
+                                >
+                                    <option value="">None (1 staff only)</option>
+                                    <option
+                                        v-for="person in personnel"
+                                        :key="person.id"
+                                        :value="person.id"
+                                        :disabled="Boolean(form.personnel_id) && Number(form.personnel_id) === Number(person.id)"
+                                    >
+                                        {{ person.name }} ({{ PERSONNEL_ROLE_LABELS[person.role] ?? 'Staff' }})
+                                    </option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-semibold uppercase text-primary mb-0.5">
+                                    Rate 2
+                                </label>
+                                <Input
+                                    v-model.number="form.secondary_commission_rate"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    max="1"
+                                    :disabled="!form.secondary_personnel_id"
+                                    class="input-xs bg-white dark:bg-base-100"
+                                />
+                            </div>
                         </div>
                     </div>
 

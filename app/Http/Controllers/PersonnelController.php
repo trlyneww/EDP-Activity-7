@@ -34,7 +34,7 @@ class PersonnelController extends Controller
         $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
 
         $deliveredOrders = Order::query()
-            ->with(['items.plant:id,price,cost_price', 'delivery.orders.items.plant:id,price,cost_price'])
+            ->with(['items.plant:id,price,cost_price'])
             ->whereIn('status', ['delivered', 'partially_delivered'])
             ->when($dateFrom !== '' || $dateTo !== '', function ($q) use ($dateFrom, $dateTo): void {
                 $q->whereRaw("ordered_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
@@ -47,17 +47,30 @@ class PersonnelController extends Controller
             })
             ->get();
 
-        // Precompute trip gross profit per completed delivery so order profit-after-delivery matches commission logic
-        $tripGrossProfitMap = [];
         $orderStatsByPerson = [];
         $totalAssignedOrders = 0;
         $totalCommissions = 0.0;
 
+        $creditPerson = function (int $pid, float $net, float $orderProfit, float $comm) use (&$orderStatsByPerson, &$totalCommissions): void {
+            if (! isset($orderStatsByPerson[$pid])) {
+                $orderStatsByPerson[$pid] = [
+                    'orders_count' => 0,
+                    'net_sales' => 0.0,
+                    'eligible_profit' => 0.0,
+                    'commission_total' => 0.0,
+                ];
+            }
+            $orderStatsByPerson[$pid]['orders_count']++;
+            $orderStatsByPerson[$pid]['net_sales'] += $net;
+            $orderStatsByPerson[$pid]['eligible_profit'] += $orderProfit;
+            $orderStatsByPerson[$pid]['commission_total'] += $comm;
+            $totalCommissions += $comm;
+        };
+
         foreach ($deliveredOrders as $order) {
-            if (! $order->personnel_id) {
+            if (! $order->personnel_id && ! $order->secondary_personnel_id) {
                 continue;
             }
-            $pid = (int) $order->personnel_id;
             $isPartial = $order->status === 'partially_delivered';
 
             $fullGross = (float) $order->items->sum(
@@ -72,52 +85,16 @@ class PersonnelController extends Controller
             $disc = (float) ($order->order_discount ?? 0);
             $appliedDisc = $isPartial && $fullGross > 0 ? $disc * ($gross / $fullGross) : $disc;
             $net = max(0.0, $gross - $appliedDisc);
-            $gp = max(0.0, $net - $cost);
+            $orderProfit = max(0.0, $net - $cost);
 
-            $deliveryShare = 0.0;
-            if ($order->delivery_id && $order->delivery) {
-                $dId = (int) $order->delivery_id;
-                $tripDeliveryCost = max(0.0, (float) $order->delivery->driver_fee + (float) $order->delivery->other_expenses);
-                if ($tripDeliveryCost > 0.0) {
-                    if (! array_key_exists($dId, $tripGrossProfitMap)) {
-                        $tGp = 0.0;
-                        foreach ($order->delivery->orders as $dOrd) {
-                            $dG = (float) $dOrd->items->sum(
-                                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-                            );
-                            $dC = (float) $dOrd->items->sum(
-                                fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
-                            );
-                            $dN = max(0.0, $dG - (float) ($dOrd->order_discount ?? 0));
-                            $tGp += max(0.0, $dN - $dC);
-                        }
-                        $tripGrossProfitMap[$dId] = $tGp;
-                    }
-                    $tGp = $tripGrossProfitMap[$dId];
-                    if ($tGp > 0.0 && $gp > 0.0) {
-                        $deliveryShare = $tripDeliveryCost * ($gp / $tGp);
-                    }
-                }
+            if ($order->personnel_id) {
+                $creditPerson((int) $order->personnel_id, $net, $orderProfit, (float) ($order->commission_amount ?? 0));
             }
-
-            $eligibleProfit = max(0.0, $gp - $deliveryShare);
-            $comm = (float) ($order->commission_amount ?? 0);
-
-            if (! isset($orderStatsByPerson[$pid])) {
-                $orderStatsByPerson[$pid] = [
-                    'orders_count' => 0,
-                    'net_sales' => 0.0,
-                    'eligible_profit' => 0.0,
-                    'commission_total' => 0.0,
-                ];
+            if ($order->secondary_personnel_id && (int) $order->secondary_personnel_id !== (int) ($order->personnel_id ?? 0)) {
+                $creditPerson((int) $order->secondary_personnel_id, $net, $orderProfit, (float) ($order->secondary_commission_amount ?? 0));
             }
-            $orderStatsByPerson[$pid]['orders_count']++;
-            $orderStatsByPerson[$pid]['net_sales'] += $net;
-            $orderStatsByPerson[$pid]['eligible_profit'] += $eligibleProfit;
-            $orderStatsByPerson[$pid]['commission_total'] += $comm;
 
             $totalAssignedOrders++;
-            $totalCommissions += $comm;
         }
 
         $completedDeliveries = Delivery::query()

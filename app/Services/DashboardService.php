@@ -35,7 +35,7 @@ class DashboardService
         $orderTotals = (clone $orderQuery)
             ->selectRaw('COUNT(*) as total_orders')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as total_discounts")
-            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as total_commissions')
+            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as total_commissions')
             ->first();
 
         $itemTotals = DB::table('order_items')
@@ -146,23 +146,58 @@ class DashboardService
             ->values()
             ->all();
 
-        $topPersonnel = DB::table('orders')
-            ->join('personnel', 'personnel.id', '=', 'orders.personnel_id')
-            ->whereIn('orders.status', $effectiveStatuses)
-            ->selectRaw('personnel.id, personnel.first_name, personnel.last_name')
-            ->selectRaw('COUNT(orders.id) as order_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(orders.commission_amount, 0)), 0) as commission_total')
-            ->groupBy('personnel.id', 'personnel.first_name', 'personnel.last_name')
-            ->orderByDesc('commission_total')
-            ->orderByDesc('order_count')
-            ->limit(5)
-            ->get()
-            ->map(fn ($r) => [
-                'id' => (int) $r->id,
-                'full_name' => trim($r->first_name.' '.$r->last_name),
-                'order_count' => (int) $r->order_count,
-                'commission_total' => round((float) $r->commission_total, 2),
-            ])
+        $primaryPersonnelRows = DB::table('orders')
+            ->whereIn('status', $effectiveStatuses)
+            ->whereNotNull('personnel_id')
+            ->selectRaw('personnel_id as pid, COUNT(id) as order_count, COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commission_total')
+            ->groupBy('personnel_id')
+            ->get();
+
+        $secondaryPersonnelRows = DB::table('orders')
+            ->whereIn('status', $effectiveStatuses)
+            ->whereNotNull('secondary_personnel_id')
+            ->selectRaw('secondary_personnel_id as pid, COUNT(id) as order_count, COALESCE(SUM(COALESCE(secondary_commission_amount, 0)), 0) as commission_total')
+            ->groupBy('secondary_personnel_id')
+            ->get();
+
+        $personnelAgg = [];
+        foreach ($primaryPersonnelRows->concat($secondaryPersonnelRows) as $row) {
+            $pid = (int) $row->pid;
+            if (! isset($personnelAgg[$pid])) {
+                $personnelAgg[$pid] = ['order_count' => 0, 'commission_total' => 0.0];
+            }
+            $personnelAgg[$pid]['order_count'] += (int) $row->order_count;
+            $personnelAgg[$pid]['commission_total'] += (float) $row->commission_total;
+        }
+
+        $personnelNames = $personnelAgg !== []
+            ? DB::table('personnel')
+                ->whereIn('id', array_keys($personnelAgg))
+                ->get(['id', 'first_name', 'last_name'])
+                ->keyBy('id')
+            : collect();
+
+        $topPersonnel = collect($personnelAgg)
+            ->map(function (array $stats, int $pid) use ($personnelNames): ?array {
+                $person = $personnelNames->get($pid);
+                if (! $person) {
+                    return null;
+                }
+
+                return [
+                    'id' => $pid,
+                    'full_name' => trim($person->first_name.' '.$person->last_name),
+                    'order_count' => (int) $stats['order_count'],
+                    'commission_total' => round((float) $stats['commission_total'], 2),
+                ];
+            })
+            ->filter()
+            ->sort(function (array $a, array $b): int {
+                $commCmp = $b['commission_total'] <=> $a['commission_total'];
+
+                return $commCmp !== 0 ? $commCmp : ($b['order_count'] <=> $a['order_count']);
+            })
+            ->take(5)
             ->values()
             ->all();
 

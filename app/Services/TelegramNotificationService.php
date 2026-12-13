@@ -102,6 +102,7 @@ class TelegramNotificationService
         $order->loadMissing([
             'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
             'personnel:id,first_name,last_name',
+            'secondaryPersonnel:id,first_name,last_name',
             'items.plant:id,name,price',
         ]);
 
@@ -165,11 +166,12 @@ class TelegramNotificationService
             : '💰 <b>Total: ₱'.number_format($netTotal, 2).'</b> ('.$totalQty.' plant'.($totalQty === 1 ? '' : 's').')';
         $lines[] = '📅 Date: '.e((string) ($order->ordered_at ?: 'N/A'));
 
-        $handlerName = $order->personnel
-            ? trim($order->personnel->first_name.' '.$order->personnel->last_name)
-            : '';
-        if ($handlerName !== '') {
-            $lines[] = '🧑‍💼 Handler: '.e($handlerName);
+        $staffNames = array_values(array_filter([
+            $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : '',
+            $order->secondaryPersonnel ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name) : '',
+        ], fn (string $n) => $n !== ''));
+        if ($staffNames !== []) {
+            $lines[] = '🧑‍💼 Staff: '.e(implode(' & ', $staffNames));
         }
 
         return implode("\n", $lines);

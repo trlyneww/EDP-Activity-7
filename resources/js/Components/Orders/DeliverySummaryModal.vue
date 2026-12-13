@@ -246,7 +246,6 @@ const exportSummaryCsv = () => {
     lines.push(['Plant Subprofit', totals.total_subprofit.toFixed(2)].map(csvCell).join(','));
     lines.push(['Driver Fee', (-Number(t.driver_fee || 0)).toFixed(2)].map(csvCell).join(','));
     lines.push(['Other Trip Expenses', (-Number(t.other_expenses || 0)).toFixed(2)].map(csvCell).join(','));
-    lines.push(['Sales Handler Commissions', (-Number(t.total_commission || 0)).toFixed(2)].map(csvCell).join(','));
     lines.push(['Actual Net Profit', Number(t.total_profit || 0).toFixed(2)].map(csvCell).join(','));
 
     if (tripExpenses.value.length > 0) {
@@ -394,7 +393,7 @@ const printSummary = () => {
                                 {{ formatCurrency(trip.total_profit) }}
                             </span>
                             <span class="text-[11px] text-base-content/65">
-                                After trip costs &amp; comm
+                                After driver &amp; trip expenses
                             </span>
                         </div>
                     </div>
@@ -725,13 +724,6 @@ const printSummary = () => {
                                     ]"
                                 >
                                     {{ Number(trip.other_expenses || 0) > 0 ? `-${formatCurrency(trip.other_expenses)}` : formatCurrency(0) }}
-                                </span>
-                            </div>
-
-                            <div v-if="Number(trip.total_commission || 0) > 0" class="flex items-center justify-between gap-2">
-                                <span class="text-base-content/80">Sales Handler Commissions</span>
-                                <span class="font-semibold text-warning tabular-nums">
-                                    -{{ formatCurrency(trip.total_commission) }}
                                 </span>
                             </div>
 

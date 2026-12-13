@@ -403,7 +403,13 @@ class BackupService
                 ? (float) DB::table('orders')->selectRaw('COALESCE(SUM(COALESCE(order_discount, 0)), 0) as total')->value('total')
                 : 0.0,
             'order_commissions_total' => Schema::hasTable('orders')
-                ? (float) DB::table('orders')->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as total')->value('total')
+                ? (float) DB::table('orders')
+                    ->selectRaw(
+                        Schema::hasColumn('orders', 'secondary_commission_amount')
+                            ? 'COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as total'
+                            : 'COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as total'
+                    )
+                    ->value('total')
                 : 0.0,
             'plant_stock_total' => Schema::hasTable('plants')
                 ? (int) DB::table('plants')->selectRaw('COALESCE(SUM(stock_quantity), 0) as total')->value('total')

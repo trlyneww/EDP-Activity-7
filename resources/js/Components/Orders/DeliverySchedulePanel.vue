@@ -395,30 +395,6 @@ const loadSummary = computed(() => {
     const parsedOtherExpenses = Math.max(0, Number(otherExpenses.value || 0));
     const deliveryCosts = parsedDriverFee + parsedOtherExpenses;
 
-    // Estimate Sales Handler commissions on order profit after proportional delivery cost deduction
-    let tripGrossProfit = 0;
-    const ordGpMap = new Map();
-    for (const ord of selectedOrders.value) {
-        const ordPlantCost = ord.items.reduce((acc, item) => {
-            const row = loadList.find((r) => Number(r.plant_id) === Number(item.plant_id));
-            const unitCost = row && row.needed_qty > 0 ? row.total_plant_cost / row.needed_qty : Number(item.cost_price || 0);
-            return acc + unitCost * Number(item.remaining_quantity ?? item.quantity ?? 0);
-        }, 0);
-        const gp = Math.max(0, Number(ord.net_total || 0) - ordPlantCost);
-        ordGpMap.set(ord.id, gp);
-        tripGrossProfit += gp;
-    }
-
-    let estCommission = 0;
-    for (const ord of selectedOrders.value) {
-        if (!ord.personnel_id || ord.personnel_role === 'family_helper') continue;
-        const gp = ordGpMap.get(ord.id) ?? 0;
-        const share = tripGrossProfit > 0 ? deliveryCosts * (gp / tripGrossProfit) : 0;
-        const rate = Number(ord.personnel_default_rate ?? ord.commission_rate ?? 0.1);
-        estCommission += Math.max(0, gp - share) * rate;
-    }
-    estCommission = Number(estCommission.toFixed(2));
-
     return {
         loadList,
         shortageCount,
@@ -429,8 +405,7 @@ const loadSummary = computed(() => {
         driverFee: parsedDriverFee,
         otherExpenses: parsedOtherExpenses,
         deliveryCosts,
-        estCommission,
-        netProfit: totalRevenue - totalCost - deliveryCosts - estCommission,
+        netProfit: totalRevenue - totalCost - deliveryCosts,
         naDateCount,
     };
 });
@@ -793,7 +768,7 @@ const submitCompleteTrip = async () => {
             : `Mark all ${trip.orders_count} order(s) in ${trip.area} as Delivered?`,
         detail: forgotten > 0
             ? 'Forgotten plants will stay undelivered on each order (Partially Delivered) so they re-appear in your Delivery Planner for the next trip.'
-            : 'Own nursery stock will now be deducted (excluding supplier-bought units), blended profit computed, and commissions calculated.',
+            : 'Own nursery stock will now be deducted (excluding supplier-bought units) and trip totals finalized.',
         confirmText: 'Proceed',
         cancelText: 'No',
         variant: 'warning',
@@ -1166,14 +1141,11 @@ const formatCurrency = (value) =>
                                 </div>
                             </div>
                             <div
-                                v-if="loadSummary.deliveryCosts > 0 || loadSummary.estCommission > 0"
+                                v-if="loadSummary.deliveryCosts > 0"
                                 class="mt-2 pt-2 border-t border-primary-content/20 dark:border-primary/25 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90"
                             >
-                                <span v-if="loadSummary.deliveryCosts > 0">
+                                <span>
                                     Driver + Trip Exp: <strong>-{{ formatCurrency(loadSummary.deliveryCosts) }}</strong>
-                                </span>
-                                <span v-if="loadSummary.estCommission > 0">
-                                    Est. Handler Comm: <strong>-{{ formatCurrency(loadSummary.estCommission) }}</strong>
                                 </span>
                             </div>
                         </div>
@@ -1400,9 +1372,6 @@ const formatCurrency = (value) =>
                                 <div class="text-sm font-bold text-slate-900 dark:text-base-content">{{ formatCurrency(trip.total_revenue) }}</div>
                                 <div class="text-xs font-semibold text-emerald-700 dark:text-primary">
                                     Profit {{ formatCurrency(trip.total_profit) }}
-                                    <template v-if="trip.total_commission > 0">
-                                        · Comm {{ formatCurrency(trip.total_commission) }}
-                                    </template>
                                 </div>
                             </div>
 
@@ -1654,7 +1623,7 @@ const formatCurrency = (value) =>
                                       Delivery Revenue Sheet (Plant × Source)
                                   </div>
                                   <div class="text-[11px] text-base-content/70 mt-0.5">
-                                      Plant-level revenue &amp; sub-profit before trip driver fee &amp; commissions
+                                      Plant-level revenue &amp; sub-profit before driver fee &amp; trip expenses
                                   </div>
                               </div>
                               <Button
@@ -1745,9 +1714,6 @@ const formatCurrency = (value) =>
                                   <template v-if="trip.total_delivery_costs > 0">
                                       · Delivery -<strong class="text-warning">{{ formatCurrency(trip.total_delivery_costs) }}</strong>
                                   </template>
-                                  <template v-if="trip.total_commission > 0">
-                                      · Comm -<strong>{{ formatCurrency(trip.total_commission) }}</strong>
-                                  </template>
                                   = <strong class="text-primary">{{ formatCurrency(trip.total_profit) }}</strong>
                               </div>
                           </div>
@@ -1771,7 +1737,7 @@ const formatCurrency = (value) =>
 
                 <p class="text-xs text-base-content/75">
                     This will mark all <strong>{{ completeModalTrip.orders_count }}</strong> order(s) in
-                    <strong>{{ completeModalTrip.area }}</strong> as <strong>Delivered</strong>, deduct your own nursery stock, apply blended supplier costs, record the driver contract fee, and calculate Sales Handler commissions on remaining profit.
+                    <strong>{{ completeModalTrip.area }}</strong> as <strong>Delivered</strong>, deduct your own nursery stock, apply blended supplier costs, and record the driver contract fee and trip expenses.
                 </p>
 
                 <div class="space-y-3">

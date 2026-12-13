@@ -332,9 +332,14 @@ export function exportInvoicePng(order, mode = 'customer') {
             { label: 'TOTAL COST', value: fmtMoney(order.total_cost), color: '#475569' },
             { label: 'TOTAL PROFIT', value: fmtMoney(order.net_profit), color: Number(order.net_profit || 0) >= 0 ? '#075b3e' : '#b91c1c' },
         ];
-        if (order.personnel_name) {
-            metrics.push({ label: 'PERSONNEL', value: order.personnel_name, color: '#1e293b' });
-            metrics.push({ label: 'COMMISSION', value: fmtMoney(order.commission_amount), color: '#075b3e' });
+        const staffNames = [order.personnel_name, order.secondary_personnel_name].filter(Boolean);
+        if (staffNames.length > 0) {
+            const totalComm =
+                order.total_commission_amount !== undefined && order.total_commission_amount !== null
+                    ? Number(order.total_commission_amount)
+                    : Number(order.commission_amount || 0) + Number(order.secondary_commission_amount || 0);
+            metrics.push({ label: 'STAFF', value: staffNames.join(' & '), color: '#1e293b' });
+            metrics.push({ label: 'COMMISSION', value: fmtMoney(totalComm), color: '#075b3e' });
         }
 
         const colW = contentWidth / metrics.length;
@@ -348,7 +353,7 @@ export function exportInvoicePng(order, mode = 'customer') {
 
             ctx.font = 'bold 16px Arial, Helvetica, sans-serif';
             ctx.fillStyle = m.color;
-            ctx.fillText(m.value, mx, y + 60);
+            ctx.fillText(m.value, mx, y + 60, colW - 20);
         });
 
         y += boxH + 22;

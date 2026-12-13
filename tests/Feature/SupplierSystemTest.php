@@ -238,8 +238,8 @@ class SupplierSystemTest extends TestCase
         $this->assertTrue($order->stock_deducted);
         $this->assertSame($handler->id, $order->personnel_id);
         // Revenue = 5*250 + 4*300 = 2450, Blended Cost = 5*124 + 4*150 = 1220
-        // Gross Profit = 1230; after 230 driver_fee = 1000; 10% commission = 100.00
-        $this->assertEquals(100.0, (float) $order->commission_amount);
+        // Order Profit = 1230 (driver_fee does not reduce order commission); 10% commission = 123.00
+        $this->assertEquals(123.0, (float) $order->commission_amount);
 
         // Check Supplier A detail page shows Delivery Sourcing entry & exact spend (3 * 140 = 420)
         $this->actingAs($user)

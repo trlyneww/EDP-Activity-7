@@ -138,7 +138,7 @@ class ReportController extends Controller
             }
         } else {
             $ordersQuery = Order::query()
-                ->with(['customer', 'personnel', 'items.plant'])
+                ->with(['customer', 'personnel', 'secondaryPersonnel', 'items.plant'])
                 ->when($status !== '' && in_array($status, OrderController::STATUSES, true), fn ($q) => $q->where('status', $status))
                 ->when($dateFrom !== '' || $dateTo !== '', function ($q) use ($dateFrom, $dateTo): void {
                     $q->whereRaw("ordered_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
@@ -174,9 +174,14 @@ class ReportController extends Controller
                 fputcsv($handle, ['Order ID', 'Date', 'Customer', 'Personnel', 'Status', 'Price Type', 'Gross', 'Discount', 'Net', 'Commission']);
                 foreach ($ordersQuery->get() as $ord) {
                     $cust = $ord->customer?->displayName() ?? '';
-                    $staff = $ord->personnel ? trim($ord->personnel->first_name.' '.$ord->personnel->last_name) : '';
+                    $staffList = array_values(array_filter([
+                        $ord->personnel ? trim($ord->personnel->first_name.' '.$ord->personnel->last_name) : '',
+                        $ord->secondaryPersonnel ? trim($ord->secondaryPersonnel->first_name.' '.$ord->secondaryPersonnel->last_name) : '',
+                    ], fn (string $n) => $n !== ''));
+                    $staff = implode(' & ', $staffList);
                     $gross = (float) $ord->items->sum(fn ($i) => (float) ($i->unit_price ?? 0) * (int) $i->quantity);
                     $disc = (float) ($ord->order_discount ?? 0);
+                    $totalComm = round((float) ($ord->commission_amount ?? 0) + (float) ($ord->secondary_commission_amount ?? 0), 2);
                     fputcsv($handle, [
                         $ord->id,
                         $ord->ordered_at,
@@ -187,7 +192,7 @@ class ReportController extends Controller
                         $gross,
                         $disc,
                         max(0.0, $gross - $disc),
-                        (float) ($ord->commission_amount ?? 0),
+                        $totalComm,
                     ]);
                 }
             }
@@ -304,14 +309,13 @@ class ReportController extends Controller
         fputcsv($handle, [
             'Trip ID', 'Delivery Date', 'Area', 'Status', 'Driver',
             'Orders', 'Total Plants', 'Own Stock Plants', 'Supplier Sourced Plants',
-            'Net Revenue (PHP)', 'Driver Fee (PHP)', 'Other Expenses (PHP)', 'Commissions (PHP)', 'Net Profit (PHP)', 'Sourcing Spend (PHP)', 'Notes',
+            'Net Revenue (PHP)', 'Driver Fee (PHP)', 'Other Expenses (PHP)', 'Net Profit (PHP)', 'Sourcing Spend (PHP)', 'Notes',
         ]);
 
         foreach ($deliveries as $delivery) {
             $tripPlants = 0;
             $tripRev = 0.0;
             $tripCost = 0.0;
-            $tripComm = 0.0;
 
             foreach ($delivery->orders as $order) {
                 $gross = (float) $order->items->sum(
@@ -322,7 +326,6 @@ class ReportController extends Controller
                 );
                 $tripRev += max(0.0, $gross - (float) ($order->order_discount ?? 0));
                 $tripCost += $cost;
-                $tripComm += (float) ($order->commission_amount ?? 0);
                 $tripPlants += (int) $order->items->sum('quantity');
             }
 
@@ -345,8 +348,7 @@ class ReportController extends Controller
                 round($tripRev, 2),
                 $driverFee,
                 $otherExpenses,
-                round($tripComm, 2),
-                round($tripRev - $tripCost - $driverFee - $otherExpenses - $tripComm, 2),
+                round($tripRev - $tripCost - $driverFee - $otherExpenses, 2),
                 round($sourcingSpend, 2),
                 $delivery->notes ?? '',
             ]);

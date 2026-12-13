@@ -76,7 +76,7 @@ class ReportService
         $orderTotals = $orderTotalsQuery
             ->selectRaw('COUNT(*) as order_count')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
-            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
+            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as commissions')
             ->first();
 
         $itemTotalsQuery = DB::table('order_items')
@@ -381,7 +381,7 @@ class ReportService
             ->selectRaw("substr(ordered_at, 1, {$prefixLength}) as period_key")
             ->selectRaw('COUNT(*) as order_count')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
-            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0)), 0) as commissions')
+            ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as commissions')
             ->groupBy('period_key')
             ->orderBy('period_key')
             ->get()
@@ -790,7 +790,6 @@ class ReportService
         $totalPlants = 0;
         $totalRevenue = 0.0;
         $totalProfit = 0.0;
-        $totalCommissions = 0.0;
         $totalDriverFees = 0.0;
         $totalOtherExpenses = 0.0;
         $totalDeliveryCosts = 0.0;
@@ -819,14 +818,12 @@ class ReportService
                 $tripPlants = 0;
                 $tripRevenue = 0.0;
                 $tripCost = 0.0;
-                $tripCommissions = 0.0;
 
                 foreach ($grouped as $tripItems) {
                     $ord = $tripItems->first()->order;
                     $fullGross = $ord ? (float) $ord->items->sum(
                         fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
                     ) : 0.0;
-                    $fullQty = $ord ? (int) $ord->items->sum('quantity') : 0;
 
                     $subGross = 0.0;
                     $subCost = 0.0;
@@ -842,20 +839,12 @@ class ReportService
                     $tripRevenue += max(0.0, $subGross - $subDisc);
                     $tripCost += $subCost;
                     $tripPlants += $subQty;
-
-                    if ($ord) {
-                        $comm = $subQty >= $fullQty && (int) $ord->delivery_id === (int) $delivery->id
-                            ? (float) ($ord->commission_amount ?? 0)
-                            : ($fullGross > 0 ? (float) ($ord->commission_amount ?? 0) * ($subGross / $fullGross) : 0.0);
-                        $tripCommissions += $comm;
-                    }
                 }
             } else {
                 $ordersCount = $delivery->orders->count();
                 $tripPlants = 0;
                 $tripRevenue = 0.0;
                 $tripCost = 0.0;
-                $tripCommissions = 0.0;
 
                 foreach ($delivery->orders as $order) {
                     $fullGross = (float) $order->items->sum(
@@ -880,11 +869,9 @@ class ReportService
                         ? $disc * ($gross / $fullGross)
                         : $disc;
                     $net = max(0.0, $gross - $appliedDisc);
-                    $comm = (float) ($order->commission_amount ?? 0);
 
                     $tripRevenue += $net;
                     $tripCost += $cost;
-                    $tripCommissions += $comm;
                     $tripPlants += (int) $order->items->sum(fn (OrderItem $i) => $delivery->status !== 'completed' && $order->status !== 'delivered'
                         ? max(0, (int) $i->quantity - (int) $i->delivered_quantity)
                         : (int) $i->quantity);
@@ -894,7 +881,7 @@ class ReportService
             $tripDriverFee = round((float) ($delivery->driver_fee ?? 0), 2);
             $tripOtherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
             $tripDeliveryCosts = round($tripDriverFee + $tripOtherExpenses, 2);
-            $tripProfit = $tripRevenue - $tripCost - $tripDeliveryCosts - $tripCommissions;
+            $tripProfit = $tripRevenue - $tripCost - $tripDeliveryCosts;
             $tripSourcingSpend = (float) $delivery->sourcingItems->sum('line_total');
             $rawSourcedQty = (int) $delivery->sourcingItems->sum('quantity');
             $tripSourcedPlants = min($tripPlants, $rawSourcedQty);
@@ -904,7 +891,6 @@ class ReportService
             $totalPlants += $tripPlants;
             $totalRevenue += $tripRevenue;
             $totalProfit += $tripProfit;
-            $totalCommissions += $tripCommissions;
             $totalDriverFees += $tripDriverFee;
             $totalOtherExpenses += $tripOtherExpenses;
             $totalDeliveryCosts += $tripDeliveryCosts;
@@ -1199,7 +1185,6 @@ class ReportService
                 'avg_plants_per_trip' => $totalTrips > 0 ? round($totalPlants / $totalTrips, 1) : 0.0,
                 'total_revenue' => round($totalRevenue, 2),
                 'total_profit' => round($totalProfit, 2),
-                'total_commissions' => round($totalCommissions, 2),
                 'total_driver_fees' => round($totalDriverFees, 2),
                 'total_other_expenses' => round($totalOtherExpenses, 2),
                 'total_delivery_costs' => round($totalDeliveryCosts, 2),

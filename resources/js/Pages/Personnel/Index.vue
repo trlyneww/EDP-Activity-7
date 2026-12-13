@@ -244,7 +244,7 @@ const applyPreviewRateAsDefault = async () => {
     const pct = Math.max(0, Math.min(100, Number(previewRatePct.value || 0)));
     const ok = await confirmAction({
         title: `Set ${pct}% Default Rate for ${previewHandler.value.full_name}?`,
-        message: `New orders assigned to ${previewHandler.value.full_name} will default to ${pct}% of profit after delivery costs.`,
+        message: `New orders assigned to ${previewHandler.value.full_name} will default to ${pct}% of order profit (sales minus plant costs).`,
         detail: 'Existing completed orders will keep their recorded amounts unless edited.',
         confirmText: 'Proceed',
         cancelText: 'Cancel',
@@ -355,7 +355,7 @@ const personnelStats = computed(() => [
                         <h2 class="text-sm font-bold text-base-content">Sales Handler Rate Preview</h2>
                     </div>
                     <span class="text-xs text-base-content/65">
-                        Test percentages against eligible profit (after plant costs &amp; delivery fees)
+                        Test percentages against order profit (sales minus plant costs)
                     </span>
                 </div>
             </template>

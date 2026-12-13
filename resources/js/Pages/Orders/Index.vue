@@ -473,6 +473,9 @@ const formatCurrency = (value) =>
                             <span v-if="order.personnel_name">
                                 {{ order.personnel_name }} ({{ formatCurrency(order.commission_amount) }})
                             </span>
+                            <span v-if="order.secondary_personnel_name">
+                                + {{ order.secondary_personnel_name }} ({{ formatCurrency(order.secondary_commission_amount) }})
+                            </span>
                             <button
                                 v-if="order.delivery"
                                 type="button"
@@ -558,6 +561,9 @@ const formatCurrency = (value) =>
                                     <Badge variant="outline">{{ PRICE_TYPE_LABELS[order.price_type] ?? order.price_type }}</Badge>
                                     <div v-if="order.personnel_name" class="mt-1 text-base-content/75">
                                         {{ order.personnel_name }} ({{ formatCurrency(order.commission_amount) }})
+                                    </div>
+                                    <div v-if="order.secondary_personnel_name" class="text-base-content/75">
+                                        + {{ order.secondary_personnel_name }} ({{ formatCurrency(order.secondary_commission_amount) }})
                                     </div>
                                     <div v-if="order.delivery" class="mt-1">
                                         <button

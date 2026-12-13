@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { router } from '@inertiajs/vue3';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
-import { AlertTriangle, Calendar, ChevronDown, MapPin, Package, Store, Truck, UserCheck, X } from 'lucide-vue-next';
+import { PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
+import { AlertTriangle, Calendar, ChevronDown, MapPin, Package, Store, Truck, UserCheck, Users, X } from 'lucide-vue-next';
 
 const props = defineProps({
     order: { type: Object, default: null },
@@ -22,6 +23,10 @@ const personnelId = ref('');
 const driverFee = ref('');
 const otherExpenses = ref('');
 const notes = ref('');
+const pickupPrimaryId = ref('');
+const pickupPrimaryRatePct = ref(10);
+const pickupSecondaryId = ref('');
+const pickupSecondaryRatePct = ref(0);
 const showSourcing = ref(false);
 const sourcingDraft = ref({});
 const submitting = ref(false);
@@ -29,6 +34,40 @@ const errorMessage = ref('');
 
 const driverPersonnel = computed(() => props.personnel.filter((p) => p.role === 'driver'));
 const otherPersonnel = computed(() => props.personnel.filter((p) => p.role !== 'driver'));
+
+const resolvePersonCommissionPct = (personId) => {
+    if (!personId) return 0;
+    const person = props.personnel.find((p) => Number(p.id) === Number(personId));
+    if (!person) return 0;
+    return Number((Number(person.default_commission_rate ?? 0) * 100).toFixed(2));
+};
+
+const onPickupPrimaryChange = () => {
+    if (pickupPrimaryId.value && pickupPrimaryId.value === pickupSecondaryId.value) {
+        pickupSecondaryId.value = '';
+        pickupSecondaryRatePct.value = 0;
+    }
+    pickupPrimaryRatePct.value = pickupPrimaryId.value ? resolvePersonCommissionPct(pickupPrimaryId.value) : 0;
+};
+
+const onPickupSecondaryChange = () => {
+    pickupSecondaryRatePct.value = pickupSecondaryId.value ? resolvePersonCommissionPct(pickupSecondaryId.value) : 0;
+};
+
+const pickupCommissionPreview = computed(() => {
+    if (!props.order) return { orderProfit: 0, primaryComm: 0, secondaryComm: 0, totalComm: 0 };
+    const orderProfit = Math.max(0, Number(props.order.net_total || 0) - Number(props.order.total_cost || 0));
+    const pRate = Math.max(0, Math.min(100, Number(pickupPrimaryRatePct.value || 0))) / 100;
+    const sRate = Math.max(0, Math.min(100, Number(pickupSecondaryRatePct.value || 0))) / 100;
+    const primaryComm = pickupPrimaryId.value ? Number((orderProfit * pRate).toFixed(2)) : 0;
+    const secondaryComm = pickupSecondaryId.value ? Number((orderProfit * sRate).toFixed(2)) : 0;
+    return {
+        orderProfit,
+        primaryComm,
+        secondaryComm,
+        totalComm: Number((primaryComm + secondaryComm).toFixed(2)),
+    };
+});
 
 const resolvePersonTripFee = (personId) => {
     if (!personId) return 0;
@@ -69,7 +108,7 @@ watch(
         errorMessage.value = '';
         if (!ord) return;
         const today = new Date().toISOString().slice(0, 10);
-        mode.value = ord.status === 'will_pickup' ? 'pickup' : 'delivery';
+        mode.value = ord.status === 'will_pickup' || ord.price_type === 'pickup' ? 'pickup' : 'delivery';
         deliveryDate.value = ord.delivery?.delivery_date || today;
         const initialArea = ord.delivery?.area || ord.resolved_area || 'Other';
         area.value = availableAreas.value.includes(initialArea) ? initialArea : 'Other';
@@ -78,6 +117,14 @@ watch(
         driverFee.value = Number(ord.delivery?.driver_fee || 0) > 0 ? String(ord.delivery.driver_fee) : '';
         otherExpenses.value = Number(ord.delivery?.other_expenses || 0) > 0 ? String(ord.delivery.other_expenses) : '';
         notes.value = ord.delivery?.notes || '';
+        pickupPrimaryId.value = ord.personnel_id ? String(ord.personnel_id) : '';
+        pickupPrimaryRatePct.value = ord.personnel_id
+            ? Number((Number(ord.commission_rate ?? 0.1) * 100).toFixed(2))
+            : 0;
+        pickupSecondaryId.value = ord.secondary_personnel_id ? String(ord.secondary_personnel_id) : '';
+        pickupSecondaryRatePct.value = ord.secondary_personnel_id
+            ? Number((Number(ord.secondary_commission_rate ?? 0) * 100).toFixed(2))
+            : 0;
 
         const draft = {};
         let shortageFound = false;
@@ -151,7 +198,16 @@ const submit = () => {
                   notes: notes.value.trim() || null,
                   sourcing,
               }
-            : {}),
+            : {
+                  primary_personnel_id: pickupPrimaryId.value ? Number(pickupPrimaryId.value) : null,
+                  primary_commission_rate: pickupPrimaryId.value
+                      ? Number((Math.max(0, Math.min(100, Number(pickupPrimaryRatePct.value || 0))) / 100).toFixed(4))
+                      : 0,
+                  secondary_personnel_id: pickupSecondaryId.value ? Number(pickupSecondaryId.value) : null,
+                  secondary_commission_rate: pickupSecondaryId.value
+                      ? Number((Math.max(0, Math.min(100, Number(pickupSecondaryRatePct.value || 0))) / 100).toFixed(4))
+                      : 0,
+              }),
     };
 
     router.patch(`/orders/${props.order.id}/status`, payload, {
@@ -423,8 +479,95 @@ const submit = () => {
                     </div>
                 </template>
 
-                <div v-else class="rounded-lg bg-base-200/70 border border-base-300 px-3 py-2 text-xs text-base-content/80">
-                    Nursery pick-up deducts plant stock, records the pick-up date, and updates realized sales &amp; commission without creating a road delivery trip.
+                <div v-else class="space-y-3">
+                    <div class="rounded-box border border-primary/20 bg-base-200/50 p-3 space-y-2.5">
+                        <div class="flex items-center gap-1.5 text-xs font-semibold text-base-content">
+                            <Users class="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span>Pick-up Staff (up to 2 · selling &amp; tending)</span>
+                        </div>
+
+                        <div class="grid grid-cols-12 gap-2 items-end">
+                            <fieldset class="fieldset col-span-8">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Staff 1 (Selling / Handler)</legend>
+                                <select
+                                    v-model="pickupPrimaryId"
+                                    class="select select-xs sm:select-sm w-full bg-base-100 border-primary/30"
+                                    @change="onPickupPrimaryChange"
+                                >
+                                    <option value="">None</option>
+                                    <option
+                                        v-for="s in personnel"
+                                        :key="s.id"
+                                        :value="String(s.id)"
+                                        :disabled="Boolean(pickupSecondaryId) && Number(pickupSecondaryId) === Number(s.id)"
+                                    >
+                                        {{ s.name }} ({{ PERSONNEL_ROLE_LABELS[s.role] ?? 'Staff' }})
+                                    </option>
+                                </select>
+                            </fieldset>
+                            <fieldset class="fieldset col-span-4">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Rate (%)</legend>
+                                <input
+                                    v-model.number="pickupPrimaryRatePct"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.5"
+                                    :disabled="!pickupPrimaryId"
+                                    class="input input-xs sm:input-sm w-full bg-base-100 border-primary/30 text-right"
+                                />
+                            </fieldset>
+                        </div>
+
+                        <div class="grid grid-cols-12 gap-2 items-end">
+                            <fieldset class="fieldset col-span-8">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Staff 2 (Tending / Assisting — optional)</legend>
+                                <select
+                                    v-model="pickupSecondaryId"
+                                    class="select select-xs sm:select-sm w-full bg-base-100 border-primary/30"
+                                    @change="onPickupSecondaryChange"
+                                >
+                                    <option value="">None (1 staff only)</option>
+                                    <option
+                                        v-for="s in personnel"
+                                        :key="s.id"
+                                        :value="String(s.id)"
+                                        :disabled="Boolean(pickupPrimaryId) && Number(pickupPrimaryId) === Number(s.id)"
+                                    >
+                                        {{ s.name }} ({{ PERSONNEL_ROLE_LABELS[s.role] ?? 'Staff' }})
+                                    </option>
+                                </select>
+                            </fieldset>
+                            <fieldset class="fieldset col-span-4">
+                                <legend class="fieldset-legend text-[11px] font-semibold">Rate (%)</legend>
+                                <input
+                                    v-model.number="pickupSecondaryRatePct"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.5"
+                                    :disabled="!pickupSecondaryId"
+                                    class="input input-xs sm:input-sm w-full bg-base-100 border-primary/30 text-right"
+                                />
+                            </fieldset>
+                        </div>
+
+                        <div
+                            v-if="pickupPrimaryId || pickupSecondaryId"
+                            class="pt-2 border-t border-base-300 flex flex-wrap items-center justify-between gap-2 text-[11px] text-base-content/75"
+                        >
+                            <span>Order Profit: <strong class="text-base-content">{{ formatCurrency(pickupCommissionPreview.orderProfit) }}</strong></span>
+                            <span>
+                                <template v-if="pickupPrimaryId">Staff 1: <strong class="text-primary">{{ formatCurrency(pickupCommissionPreview.primaryComm) }}</strong></template>
+                                <template v-if="pickupPrimaryId && pickupSecondaryId"> · </template>
+                                <template v-if="pickupSecondaryId">Staff 2: <strong class="text-primary">{{ formatCurrency(pickupCommissionPreview.secondaryComm) }}</strong></template>
+                            </span>
+                        </div>
+                    </div>
+
+                    <div class="rounded-lg bg-base-200/70 border border-base-300 px-3 py-2 text-xs text-base-content/80">
+                        Nursery pick-up deducts plant stock, records the pick-up date, and updates realized sales &amp; order commission without creating a road delivery trip.
+                    </div>
                 </div>
 
                 <div class="modal-action">

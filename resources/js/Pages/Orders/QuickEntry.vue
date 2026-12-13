@@ -82,10 +82,25 @@ const orderStatus = ref('waiting_delivery');
 const priceType = ref('retail');
 const orderDiscount = ref(0);
 const personnelId = ref(defaultSalesHandlerId);
+const secondaryPersonnelId = ref('');
 
 const selectedHandler = computed(() =>
     props.personnel.find((p) => Number(p.id) === Number(personnelId.value)) ?? null,
 );
+
+const selectedSecondaryHandler = computed(() =>
+    props.personnel.find((p) => Number(p.id) === Number(secondaryPersonnelId.value)) ?? null,
+);
+
+const isPickupContext = computed(
+    () => orderStatus.value === 'will_pickup' || priceType.value === 'pickup' || Boolean(secondaryPersonnelId.value),
+);
+
+const onPrimaryHandlerChange = () => {
+    if (personnelId.value && Number(personnelId.value) === Number(secondaryPersonnelId.value)) {
+        secondaryPersonnelId.value = '';
+    }
+};
 
 const cartItems = ref([]);
 const plantSearch = ref('');
@@ -414,6 +429,7 @@ const clearEntryForm = () => {
     landmark.value = '';
     showNameDropdown.value = false;
     orderDiscount.value = 0;
+    secondaryPersonnelId.value = '';
     cartItems.value = [];
     plantSearch.value = '';
     parseSummary.value = null;
@@ -474,6 +490,10 @@ const saveAndNext = async () => {
                 order_discount: Number(orderDiscount.value || 0),
                 personnel_id: personnelId.value ? Number(personnelId.value) : null,
                 commission_rate: selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0.1) : null,
+                secondary_personnel_id: secondaryPersonnelId.value ? Number(secondaryPersonnelId.value) : null,
+                secondary_commission_rate: selectedSecondaryHandler.value
+                    ? Number(selectedSecondaryHandler.value.default_commission_rate ?? 0)
+                    : null,
                 items: cartItems.value.map((item) => ({
                     plant_id: item.plant_id,
                     quantity: Math.max(1, Number(item.quantity || 1)),
@@ -1179,7 +1199,10 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div v-if="cartItems.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div
+                            v-if="cartItems.length > 0 || willSaveEmptyOrder"
+                            :class="['grid grid-cols-1 gap-3 pt-1', isPickupContext ? 'sm:grid-cols-3' : 'sm:grid-cols-2']"
+                        >
                             <fieldset class="fieldset">
                                 <legend class="fieldset-legend text-xs font-semibold">Order Discount (₱ optional)</legend>
                                 <input
@@ -1191,10 +1214,37 @@ onBeforeUnmount(() => {
                                 />
                             </fieldset>
                             <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">Sales Handler (optional)</legend>
-                                <select v-model="personnelId" class="select select-xs w-full bg-base-100 border-primary/30">
+                                <legend class="fieldset-legend text-xs font-semibold">
+                                    {{ isPickupContext ? 'Staff 1 · Selling (optional)' : 'Sales Handler (optional)' }}
+                                </legend>
+                                <select
+                                    v-model="personnelId"
+                                    class="select select-xs w-full bg-base-100 border-primary/30"
+                                    @change="onPrimaryHandlerChange"
+                                >
                                     <option value="">None (Assign later)</option>
-                                    <option v-for="person in personnel" :key="person.id" :value="person.id">
+                                    <option
+                                        v-for="person in personnel"
+                                        :key="person.id"
+                                        :value="person.id"
+                                        :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
+                                    >
+                                        {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
+                                    </option>
+                                </select>
+                            </fieldset>
+                            <fieldset v-if="isPickupContext" class="fieldset">
+                                <legend class="fieldset-legend text-xs font-semibold text-primary">
+                                    Staff 2 · Pick-up / Tending (optional)
+                                </legend>
+                                <select v-model="secondaryPersonnelId" class="select select-xs w-full bg-base-100 border-primary/35">
+                                    <option value="">None (1 staff only)</option>
+                                    <option
+                                        v-for="person in personnel"
+                                        :key="person.id"
+                                        :value="person.id"
+                                        :disabled="Boolean(personnelId) && Number(personnelId) === Number(person.id)"
+                                    >
                                         {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
                                     </option>
                                 </select>

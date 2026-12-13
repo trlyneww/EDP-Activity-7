@@ -42,13 +42,20 @@ class OrderController extends Controller
             ->with([
                 'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'personnel:id,first_name,last_name',
+                'secondaryPersonnel:id,first_name,last_name',
                 'delivery:id,delivery_date,area,status,personnel_id,driver_fee,other_expenses,notes',
                 'items.plant:id,name,price,pickup_price,discounted_price,cost_price,stock_quantity',
                 'items.lotAllocations.supplier:id,name',
             ])
             ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('orders.status', $status))
             ->when($priceType !== '' && in_array($priceType, self::PRICE_TYPES, true), fn ($q) => $q->where('orders.price_type', $priceType))
-            ->when($personnelId !== null && $personnelId !== '', fn ($q) => $q->where('orders.personnel_id', (int) $personnelId))
+            ->when($personnelId !== null && $personnelId !== '', function ($q) use ($personnelId): void {
+                $pid = (int) $personnelId;
+                $q->where(function ($sub) use ($pid): void {
+                    $sub->where('orders.personnel_id', $pid)
+                        ->orWhere('orders.secondary_personnel_id', $pid);
+                });
+            })
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($sub) use ($like, $search): void {
@@ -104,6 +111,8 @@ class OrderController extends Controller
             $cost = $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
             $discount = (float) ($order->order_discount ?? 0);
             $commission = (float) ($order->commission_amount ?? 0);
+            $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
+            $totalCommission = round($commission + $secondaryCommission, 2);
             $netTotal = max(0.0, $gross - $discount);
 
             $totalQty = (int) $order->items->sum('quantity');
@@ -130,6 +139,10 @@ class OrderController extends Controller
                 'customer_landmark' => $order->customer?->landmark,
                 'personnel_id' => $order->personnel_id,
                 'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+                'secondary_personnel_id' => $order->secondary_personnel_id,
+                'secondary_personnel_name' => $order->secondaryPersonnel
+                    ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name)
+                    : null,
                 'delivery' => $order->delivery ? [
                     'id' => $order->delivery->id,
                     'delivery_date' => $order->delivery->delivery_date,
@@ -148,6 +161,9 @@ class OrderController extends Controller
                 'order_discount' => round($discount, 2),
                 'commission_rate' => (float) $order->commission_rate,
                 'commission_amount' => round($commission, 2),
+                'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0),
+                'secondary_commission_amount' => round($secondaryCommission, 2),
+                'total_commission_amount' => $totalCommission,
                 'gross_total' => round($gross, 2),
                 'net_total' => round($netTotal, 2),
                 'delivered_net_total' => round($deliveredNetTotal, 2),
@@ -155,7 +171,7 @@ class OrderController extends Controller
                 'delivered_qty' => $deliveredQty,
                 'remaining_qty' => $remainingQty,
                 'total_cost' => round($cost, 2),
-                'net_profit' => round($netTotal - $cost - $commission, 2),
+                'net_profit' => round($netTotal - $cost - $totalCommission, 2),
                 'items' => $order->items->map(function ($item) use ($order): array {
                     $finalUnit = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
                     $itemDisc = (float) ($item->item_discount ?? 0);
@@ -281,12 +297,26 @@ class OrderController extends Controller
         OrderService $orderService,
         DeliveryService $deliveryService,
     ): RedirectResponse {
+        $primaryStaffId = $request->input('primary_personnel_id');
         $validated = $request->validate([
             'status' => ['required', Rule::in(self::STATUSES)],
             'record_delivery' => ['nullable', 'boolean'],
             'delivery_date' => ['nullable', 'date'],
             'area' => ['nullable', 'string', 'max:120'],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'primary_personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'primary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
+            'secondary_personnel_id' => [
+                'nullable',
+                'integer',
+                'exists:personnel,id',
+                function (string $attribute, mixed $value, \Closure $fail) use ($primaryStaffId): void {
+                    if ($value !== null && $value !== '' && $primaryStaffId !== null && $primaryStaffId !== '' && (int) $value === (int) $primaryStaffId) {
+                        $fail('Choose two different staff members for this pick-up order.');
+                    }
+                },
+            ],
+            'secondary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],
             'notes' => ['nullable', 'string', 'max:500'],
@@ -304,7 +334,21 @@ class OrderController extends Controller
             return back()->with('success', "Order #{$order->id} marked Delivered (Trip #{$trip->id} · {$trip->delivery_date}).");
         }
 
-        $orderService->updateStatus($order, $validated['status'], $validated['delivery_date'] ?? null);
+        $staffOverrides = [];
+        if ($request->exists('primary_personnel_id')) {
+            $staffOverrides['personnel_id'] = $validated['primary_personnel_id'] ?? null;
+        }
+        if ($request->exists('primary_commission_rate')) {
+            $staffOverrides['commission_rate'] = $validated['primary_commission_rate'] ?? null;
+        }
+        if ($request->exists('secondary_personnel_id')) {
+            $staffOverrides['secondary_personnel_id'] = $validated['secondary_personnel_id'] ?? null;
+        }
+        if ($request->exists('secondary_commission_rate')) {
+            $staffOverrides['secondary_commission_rate'] = $validated['secondary_commission_rate'] ?? null;
+        }
+
+        $orderService->updateStatus($order, $validated['status'], $validated['delivery_date'] ?? null, $staffOverrides);
 
         return back()->with('success', "Order #{$order->id} status updated.");
     }

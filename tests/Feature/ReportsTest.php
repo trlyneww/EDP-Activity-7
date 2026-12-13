@@ -366,7 +366,8 @@ class ReportsTest extends TestCase
         $deliveryExport = ExportHistory::orderByDesc('id')->firstOrFail();
         $deliveryCsv = $this->actingAs($user)->get("/reports/exports/{$deliveryExport->id}/download")->getContent();
         $this->assertStringContainsString('"Trip ID","Delivery Date",Area,Status,Driver', $deliveryCsv);
-        $this->assertStringContainsString('"Driver Fee (PHP)","Other Expenses (PHP)"', $deliveryCsv);
+        $this->assertStringContainsString('"Driver Fee (PHP)","Other Expenses (PHP)","Net Profit (PHP)"', $deliveryCsv);
+        $this->assertStringNotContainsString('Commissions (PHP)', $deliveryCsv);
         $this->assertStringContainsString('Albay', $deliveryCsv);
         $this->assertStringContainsString('Camarines Sur', $deliveryCsv);
     }

@@ -210,11 +210,15 @@ class DeliveryScheduleTest extends TestCase
         $this->assertSame('2026-12-01', $followOrder->ordered_at);  // Already dated preserved
         $this->assertSame('delivered', $waitingOrder->status);
         $this->assertSame('delivered', $followOrder->status);
-        // Gross profits: waitingOrder = 800, followOrder = 400 -> Total trip GP = 1200; deliveryCosts = 600 (500 + 100)
-        // Allocated delivery shares: waitingOrder = 600 * (800/1200) = 400 -> remaining 400 -> 10% = 40.0
-        // followOrder = 600 * (400/1200) = 200 -> remaining 200 -> 10% = 20.0
-        $this->assertEquals(40.0, (float) $waitingOrder->commission_amount);
-        $this->assertEquals(20.0, (float) $followOrder->commission_amount);
+        // Commissions stay tied strictly to order profit (independent of driver fees and trip expenses):
+        // waitingOrder GP = 800 -> 10% = 80.0; followOrder GP = 400 -> 10% = 40.0
+        $this->assertEquals(80.0, (float) $waitingOrder->commission_amount);
+        $this->assertEquals(40.0, (float) $followOrder->commission_amount);
+        // Delivery trip profit excludes order commissions: 1200 GP - 500 driver_fee - 100 other_expenses = 600.0
+        $listedTrips = collect(app(DeliveryService::class)->listDeliveries());
+        $completedTripData = $listedTrips->firstWhere('id', $scheduled->id);
+        $this->assertEquals(600.0, (float) $completedTripData['total_profit']);
+        $this->assertArrayNotHasKey('total_commission', $completedTripData);
         // Completing the delivery deducts available nursery stock (5 needed >= 5 available -> 0 remaining)
         $this->assertSame(0, $plant->fresh()->stock_quantity);
 

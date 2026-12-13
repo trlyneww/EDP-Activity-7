@@ -912,8 +912,8 @@ class OrdersTest extends TestCase
         $this->assertEquals(100.0, (float) $trip1->other_expenses);
         // Only 2 own-stock plants deducted (5 -> 3); sourced 2 @ 130
         $this->assertSame(3, $plant->fresh()->stock_quantity);
-        // Cost: 2*100 + 2*130 = 460. Net: 1200. Trip cost: 500 -> profit before comm = 1200 - 460 - 500 = 240 -> comm = 24.0
-        $this->assertEquals(24.0, (float) $order1->commission_amount);
+        // Cost: 2*100 + 2*130 = 460. Net: 1200. Order profit = 1200 - 460 = 740 (trip costs do not reduce commission) -> comm = 74.0
+        $this->assertEquals(74.0, (float) $order1->commission_amount);
         $this->assertSame(1, Expense::where('delivery_id', $trip1->id)->count());
 
         // Appears in Delivery Schedules & Personnel driver stats
@@ -1144,5 +1144,176 @@ class OrdersTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->where('initialOrderCustomerId', null)
             );
+    }
+
+    public function test_pickup_orders_support_two_personnel_with_independent_order_profit_commissions_across_app(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Guimaras Mango',
+            'price' => 300,
+            'pickup_price' => 250,
+            'cost_price' => 100,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Liza',
+            'last_name' => 'Reyes',
+            'address' => 'Albay, Guinobatan',
+            'lead_status' => 'converted',
+        ]);
+        $seller = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $attendant = Personnel::create([
+            'first_name' => 'Nena',
+            'last_name' => 'Cruz',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.05,
+            'status' => 'active',
+        ]);
+
+        // Duplicate personnel in both slots is rejected
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $seller->id,
+                'secondary_personnel_id' => $seller->id,
+                'ordered_at' => '2026-12-14',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 4]],
+            ])
+            ->assertSessionHasErrors('secondary_personnel_id');
+
+        // Create a Will Pickup order with 2 personnel -> pending earns 0 commission until picked up
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $seller->id,
+                'commission_rate' => 0.10,
+                'secondary_personnel_id' => $attendant->id,
+                'secondary_commission_rate' => 0.05,
+                'ordered_at' => '2026-12-14',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 4]],
+            ])
+            ->assertSessionHas('success');
+
+        $order = Order::firstOrFail();
+        $this->assertSame($seller->id, $order->personnel_id);
+        $this->assertSame($attendant->id, $order->secondary_personnel_id);
+        $this->assertEquals(0.0, (float) $order->commission_amount);
+        $this->assertEquals(0.0, (float) $order->secondary_commission_amount);
+
+        // Complete as Nursery Pick-up -> net = 4 * 250 = 1000, cost = 400, order profit = 600
+        // Seller (10%) = 60.00, Attendant (8% override on completion) = 48.00 -> total comm = 108.00, net profit = 492.00
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => false,
+                'delivery_date' => '2026-12-14',
+                'primary_personnel_id' => $seller->id,
+                'primary_commission_rate' => 0.10,
+                'secondary_personnel_id' => $attendant->id,
+                'secondary_commission_rate' => 0.08,
+            ])
+            ->assertSessionHas('success');
+
+        $order->refresh();
+        $this->assertSame('delivered', $order->status);
+        $this->assertEquals(60.0, (float) $order->commission_amount);
+        $this->assertEquals(48.0, (float) $order->secondary_commission_amount);
+        $this->assertEquals(108.0, $order->totalCommissionAmount());
+
+        // Orders List reflects both staff members and net profit after both commissions
+        $this->actingAs($user)
+            ->get('/orders')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('orders.data.0.personnel_name', 'Blanidel Tuazon')
+                ->where('orders.data.0.secondary_personnel_name', 'Nena Cruz')
+                ->where('orders.data.0.commission_amount', 60)
+                ->where('orders.data.0.secondary_commission_amount', 48)
+                ->where('orders.data.0.total_commission_amount', 108)
+                ->where('orders.data.0.net_profit', 492)
+            );
+
+        // Personnel page credits both staff independently on full order profit (600)
+        $this->actingAs($user)
+            ->get('/personnel?date_from=2026-12-14&date_to=2026-12-14')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.total_assigned_orders', 1)
+                ->where('summary.total_commissions', 108)
+                ->where('personnel.0.full_name', 'Blanidel Tuazon')
+                ->where('personnel.0.eligible_profit', 600)
+                ->where('personnel.0.commission_total', 60)
+                ->where('personnel.1.full_name', 'Nena Cruz')
+                ->where('personnel.1.eligible_profit', 600)
+                ->where('personnel.1.commission_total', 48)
+            );
+
+        // Dashboard reflects both commissions in KPIs and Top Personnel leaderboard
+        $this->actingAs($user)
+            ->get('/')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('analytics.kpis.total_commissions', 108)
+                ->where('analytics.kpis.net_profit', 492)
+                ->has('analytics.top_personnel', 2)
+                ->where('analytics.top_personnel.0.full_name', 'Blanidel Tuazon')
+                ->where('analytics.top_personnel.0.commission_total', 60)
+                ->where('analytics.top_personnel.1.full_name', 'Nena Cruz')
+                ->where('analytics.top_personnel.1.commission_total', 48)
+            );
+
+        // Reports reflects combined commissions in Sales summary and daily trend
+        $this->actingAs($user)
+            ->get('/reports?date_from=2026-12-14&date_to=2026-12-14')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.commissions', 108)
+                ->where('summary.net_profit', 492)
+                ->where('dailyTrend.0.profit', 492)
+            );
+
+        // Quick Entry supports 2 personnel on a pick-up order (including 0-item Will Pickup)
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Walk-in Guest',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'personnel_id' => $seller->id,
+                'commission_rate' => 0.10,
+                'secondary_personnel_id' => $attendant->id,
+                'secondary_commission_rate' => 0.05,
+                'items' => [],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('order.personnel_name', 'Blanidel Tuazon')
+            ->assertJsonPath('order.secondary_personnel_name', 'Nena Cruz');
+
+        // Reverting a delivered dual-staff pick-up order resets BOTH commissions to 0
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", ['status' => 'will_pickup'])
+            ->assertSessionHas('success');
+
+        $order->refresh();
+        $this->assertEquals(0.0, (float) $order->commission_amount);
+        $this->assertEquals(0.0, (float) $order->secondary_commission_amount);
     }
 }

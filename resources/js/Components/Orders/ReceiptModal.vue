@@ -375,13 +375,23 @@ const handleExportPng = async (mode) => {
                         {{ formatCurrency(order.net_profit) }}
                     </div>
                 </div>
-                <div v-if="order.personnel_name">
-                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Delivered By</div>
-                    <div class="mt-1 text-sm font-extrabold text-slate-900">{{ order.personnel_name }}</div>
+                <div v-if="order.personnel_name || order.secondary_personnel_name">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Staff</div>
+                    <div class="mt-1 text-sm font-extrabold text-slate-900">
+                        {{ [order.personnel_name, order.secondary_personnel_name].filter(Boolean).join(' & ') }}
+                    </div>
                 </div>
-                <div v-if="order.personnel_name">
+                <div v-if="order.personnel_name || order.secondary_personnel_name">
                     <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Commission</div>
-                    <div class="mt-1 text-base font-extrabold text-[#075b3e]">{{ formatCurrency(order.commission_amount) }}</div>
+                    <div class="mt-1 text-base font-extrabold text-[#075b3e]">
+                        {{ formatCurrency(order.total_commission_amount ?? (Number(order.commission_amount || 0) + Number(order.secondary_commission_amount || 0))) }}
+                    </div>
+                    <div
+                        v-if="order.personnel_name && order.secondary_personnel_name"
+                        class="text-[11px] text-slate-600"
+                    >
+                        {{ formatCurrency(order.commission_amount) }} + {{ formatCurrency(order.secondary_commission_amount) }}
+                    </div>
                 </div>
             </div>
 

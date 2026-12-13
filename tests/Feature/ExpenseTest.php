@@ -182,8 +182,8 @@ class ExpenseTest extends TestCase
         $delivery = Delivery::firstOrFail();
         $order->refresh();
 
-        // Plant GP = (250 - 100) * 4 = 600; delivery costs = 200 + 100 = 300; commission = 10% * (600 - 300) = 30
-        $this->assertEquals(30.0, (float) $order->commission_amount);
+        // Plant GP = (250 - 100) * 4 = 600; commission is tied strictly to order profit (ignores delivery costs): 10% * 600 = 60
+        $this->assertEquals(60.0, (float) $order->commission_amount);
         $this->assertEquals(100.0, (float) $delivery->other_expenses);
 
         // Flat other_expenses recorded on trip creation is automatically preserved in expenses history
@@ -205,14 +205,14 @@ class ExpenseTest extends TestCase
         $delivery->refresh();
         $order->refresh();
 
-        // other_expenses updated to 100 + 150 = 250, total_profit updated, commission stayed locked at 30
+        // other_expenses updated to 100 + 150 = 250, total_profit updated, commission stayed tied to order at 60
         $this->assertEquals(250.0, (float) $delivery->other_expenses);
-        $this->assertEquals(30.0, (float) $order->commission_amount);
+        $this->assertEquals(60.0, (float) $order->commission_amount);
 
         $trips = app(DeliveryService::class)->listDeliveries();
         $this->assertCount(2, $trips[0]['expenses']);
-        // 600 GP - 200 driver_fee - 250 other_expenses - 30 commission = 120
-        $this->assertEquals(120.0, $trips[0]['total_profit']);
+        // 600 GP - 200 driver_fee - 250 other_expenses = 150 (commissions are kept out of delivery trip summaries)
+        $this->assertEquals(150.0, $trips[0]['total_profit']);
 
         // Edit the added fuel expense from 150 -> 200
         $fuelExpense = Expense::where('description', 'Diesel top-up')->firstOrFail();
@@ -227,7 +227,7 @@ class ExpenseTest extends TestCase
             ->assertSessionHas('success');
 
         $this->assertEquals(300.0, (float) $delivery->fresh()->other_expenses);
-        $this->assertEquals(30.0, (float) $order->fresh()->commission_amount);
+        $this->assertEquals(60.0, (float) $order->fresh()->commission_amount);
 
         // Delete the fuel expense -> syncs back to 100
         $this->actingAs($user)

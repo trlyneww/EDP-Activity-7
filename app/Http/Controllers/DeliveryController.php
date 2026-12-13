@@ -78,7 +78,7 @@ class DeliveryController extends Controller
 
         return redirect()
             ->to('/orders?tab=deliveries')
-            ->with('success', "Delivery #{$completed->id} marked delivered and commissions calculated.");
+            ->with('success', "Delivery #{$completed->id} marked delivered.");
     }
 
     public function destroy(Delivery $delivery, DeliveryService $service): RedirectResponse

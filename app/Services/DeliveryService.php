@@ -209,6 +209,7 @@ class DeliveryService
             ->with([
                 'customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'personnel:id,first_name,last_name,role,default_commission_rate',
+                'secondaryPersonnel:id,first_name,last_name,role,default_commission_rate',
                 'items.plant:id,name,price,cost_price,stock_quantity',
             ])
             ->orderByDesc('id')
@@ -233,9 +234,11 @@ class DeliveryService
                 'sourcingItems.plant:id,name',
                 'orders.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'orders.personnel:id,first_name,last_name,role,default_commission_rate',
+                'orders.secondaryPersonnel:id,first_name,last_name,role,default_commission_rate',
                 'orders.items.plant:id,name,price,cost_price,stock_quantity',
                 'deliveryOrderItems.order.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'deliveryOrderItems.order.personnel:id,first_name,last_name,role,default_commission_rate',
+                'deliveryOrderItems.order.secondaryPersonnel:id,first_name,last_name,role,default_commission_rate',
                 'deliveryOrderItems.order.items.plant:id,name,price,cost_price,stock_quantity',
                 'deliveryOrderItems.plant:id,name,price,cost_price,stock_quantity',
                 'expenses.category:id,name',
@@ -290,12 +293,10 @@ class DeliveryService
                 $totalPlants = 0;
                 $totalRevenue = 0.0;
                 $totalPlantCost = 0.0;
-                $totalCommission = 0.0;
 
                 foreach ($orders as $ord) {
                     $totalRevenue += (float) $ord['net_total'];
                     $totalPlantCost += (float) $ord['total_cost'];
-                    $totalCommission += (float) $ord['commission_amount'];
                     foreach ($ord['items'] as $item) {
                         $qty = $useTripItems
                             ? (int) $item['quantity']
@@ -338,7 +339,7 @@ class DeliveryService
                 $otherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
                 $totalDeliveryCosts = round($driverFee + $otherExpenses, 2);
                 $grossProfitBeforeDelivery = round($totalRevenue - $totalPlantCost, 2);
-                $totalProfit = round($totalRevenue - $totalPlantCost - $totalDeliveryCosts - $totalCommission, 2);
+                $totalProfit = round($totalRevenue - $totalPlantCost - $totalDeliveryCosts, 2);
 
                 return [
                     'id' => $delivery->id,
@@ -360,7 +361,6 @@ class DeliveryService
                     'total_revenue' => round($totalRevenue, 2),
                     'gross_profit_before_delivery' => $grossProfitBeforeDelivery,
                     'total_profit' => $totalProfit,
-                    'total_commission' => round($totalCommission, 2),
                     'total_sourcing_cost' => round($totalSourcingCost, 2),
                     'sourcing_items' => $sourcingList,
                     'load_sheet' => $loadSheet,
@@ -1101,7 +1101,7 @@ class DeliveryService
 
     private function finalizeAndCompleteDelivery(Delivery $delivery, array $deliveredMap = []): void
     {
-        $delivery->refresh()->load(['orders.items.plant', 'orders.personnel', 'sourcingItems']);
+        $delivery->refresh()->load(['orders.items.plant', 'orders.personnel', 'orders.secondaryPersonnel', 'sourcingItems']);
 
         $sourcedQtyByPlant = [];
         $sourcedCostByPlant = [];
@@ -1249,15 +1249,13 @@ class DeliveryService
             }
         }
 
-        // Record exact per-trip line items + compute proportional trip delivery cost share for Sales Handler pay
-        $tripDeliveryCost = max(0.0, (float) $delivery->driver_fee + (float) $delivery->other_expenses);
+        // Record exact per-trip line items + settle order commissions strictly from order profit (independent of delivery costs)
         $hasSourcing = $delivery->sourcingItems->isNotEmpty();
 
         $orderMetrics = [];
-        $tripGrossProfit = 0.0;
 
         foreach ($activeOrders as $order) {
-            $order->refresh()->load('items.plant', 'personnel');
+            $order->refresh()->load('items.plant', 'personnel', 'secondaryPersonnel');
 
             $fullGross = (float) $order->items->sum(
                 fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
@@ -1289,14 +1287,11 @@ class DeliveryService
             $orderDiscount = (float) ($order->order_discount ?? 0);
             $tripDiscount = $fullGross > 0 ? $orderDiscount * ($tripGross / $fullGross) : 0.0;
             $tripNet = max(0.0, $tripGross - $tripDiscount);
-            $tripGp = max(0.0, $tripNet - $tripCost);
 
             $orderMetrics[$order->id] = [
                 'net_total' => $tripNet,
                 'total_cost' => $tripCost,
-                'gross_profit' => $tripGp,
             ];
-            $tripGrossProfit += $tripGp;
         }
 
         foreach ($activeOrders as $order) {
@@ -1306,18 +1301,18 @@ class DeliveryService
                 ? $delivery->delivery_date
                 : $order->ordered_at;
 
-            $deliveryShare = ($tripGrossProfit > 0.0 && $tripDeliveryCost > 0.0 && $m['gross_profit'] > 0.0)
-                ? $tripDeliveryCost * ($m['gross_profit'] / $tripGrossProfit)
-                : 0.0;
-
             $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
                 ? 0.0
                 : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
+            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
+                ? 0.0
+                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
 
             $wasHistorical = $isHistoricalOrder[$order->id] ?? false;
             $hasExistingCommission = (float) ($order->commission_amount ?? 0) > 0;
+            $hasExistingSecondaryCommission = (float) ($order->secondary_commission_amount ?? 0) > 0;
 
-            if ($wasHistorical && ! $hasSourcing && $tripDeliveryCost <= 0.0 && $hasExistingCommission) {
+            if ($wasHistorical && ! $hasSourcing && $hasExistingCommission) {
                 $commissionAmount = (float) $order->commission_amount;
             } else {
                 $tripCommission = $this->orderService->computeCommissionAmount(
@@ -1327,11 +1322,26 @@ class DeliveryService
                     $m['total_cost'],
                     $commissionRate,
                     null,
-                    $deliveryShare,
                 );
                 $commissionAmount = $wasHistorical
                     ? $tripCommission
                     : round((float) ($order->commission_amount ?? 0) + $tripCommission, 2);
+            }
+
+            if ($wasHistorical && ! $hasSourcing && $hasExistingSecondaryCommission) {
+                $secondaryCommissionAmount = (float) $order->secondary_commission_amount;
+            } else {
+                $tripSecondaryCommission = $this->orderService->computeCommissionAmount(
+                    'delivered',
+                    $order->secondary_personnel_id,
+                    $m['net_total'],
+                    $m['total_cost'],
+                    $secondaryCommissionRate,
+                    null,
+                );
+                $secondaryCommissionAmount = $wasHistorical
+                    ? $tripSecondaryCommission
+                    : round((float) ($order->secondary_commission_amount ?? 0) + $tripSecondaryCommission, 2);
             }
 
             $allFulfilled = $order->items->every(
@@ -1345,6 +1355,7 @@ class DeliveryService
                 'status' => $allFulfilled ? 'delivered' : 'partially_delivered',
                 'stock_deducted' => true,
                 'commission_amount' => $commissionAmount,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ]);
         }
     }
@@ -1395,9 +1406,6 @@ class DeliveryService
 
         $fullOrderSummary = $this->summarizeOrder($order, false);
         $fullQty = (int) $order->items->sum('quantity');
-        $commission = $tripQty >= $fullQty && $order->delivery_id === $delivery->id
-            ? (float) ($order->commission_amount ?? 0)
-            : round((float) ($order->commission_amount ?? 0) * ($fullGross > 0 ? ($tripGross / $fullGross) : 0.0), 2);
 
         $location = $this->resolveLocation($order->customer?->address);
 
@@ -1415,18 +1423,20 @@ class DeliveryService
             'is_na_address' => $location['is_na'],
             'personnel_id' => $order->personnel_id,
             'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+            'secondary_personnel_id' => $order->secondary_personnel_id,
+            'secondary_personnel_name' => $order->secondaryPersonnel
+                ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name)
+                : null,
             'personnel_role' => $order->personnel?->role,
             'personnel_default_rate' => $order->personnel ? (float) $order->personnel->default_commission_rate : null,
             'ordered_at' => $order->ordered_at,
             'status' => $order->status,
             'price_type' => $order->price_type,
             'order_discount' => round($tripDiscount, 2),
-            'commission_rate' => (float) ($order->commission_rate ?? 0.10),
-            'commission_amount' => round($commission, 2),
             'gross_total' => round($tripGross, 2),
             'net_total' => round($tripNet, 2),
             'total_cost' => round($tripCost, 2),
-            'net_profit' => round($tripNet - $tripCost - $commission, 2),
+            'net_profit' => round($tripNet - $tripCost, 2),
             'total_qty' => $fullQty,
             'delivered_qty' => (int) $order->items->sum('delivered_quantity'),
             'remaining_qty' => max(0, $fullQty - (int) $order->items->sum('delivered_quantity')),
@@ -1465,6 +1475,8 @@ class DeliveryService
             ? $fullDiscount * ($gross / $fullGross)
             : $fullDiscount;
         $commission = (float) ($order->commission_amount ?? 0);
+        $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
+        $totalCommission = round($commission + $secondaryCommission, 2);
         $netTotal = max(0.0, $gross - $discount);
         $location = $this->resolveLocation($order->customer?->address);
 
@@ -1487,6 +1499,10 @@ class DeliveryService
             'is_na_address' => $location['is_na'],
             'personnel_id' => $order->personnel_id,
             'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+            'secondary_personnel_id' => $order->secondary_personnel_id,
+            'secondary_personnel_name' => $order->secondaryPersonnel
+                ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name)
+                : null,
             'personnel_role' => $order->personnel?->role,
             'personnel_default_rate' => $order->personnel ? (float) $order->personnel->default_commission_rate : null,
             'ordered_at' => $order->ordered_at,
@@ -1495,10 +1511,13 @@ class DeliveryService
             'order_discount' => round($discount, 2),
             'commission_rate' => (float) ($order->commission_rate ?? 0.10),
             'commission_amount' => round($commission, 2),
+            'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0.0),
+            'secondary_commission_amount' => round($secondaryCommission, 2),
+            'total_commission_amount' => $totalCommission,
             'gross_total' => round($gross, 2),
             'net_total' => round($netTotal, 2),
             'total_cost' => round($cost, 2),
-            'net_profit' => round($netTotal - $cost - $commission, 2),
+            'net_profit' => round($netTotal - $cost - ($useRemainingForTotals ? 0.0 : $totalCommission), 2),
             'total_qty' => $totalQty,
             'delivered_qty' => $deliveredQty,
             'remaining_qty' => max(0, $totalQty - $deliveredQty),

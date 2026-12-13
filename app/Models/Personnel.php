@@ -38,6 +38,11 @@ class Personnel extends Model
         return $this->hasMany(Order::class);
     }
 
+    public function secondaryOrders(): HasMany
+    {
+        return $this->hasMany(Order::class, 'secondary_personnel_id');
+    }
+
     public function deliveries(): HasMany
     {
         return $this->hasMany(Delivery::class, 'personnel_id');

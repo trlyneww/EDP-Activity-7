@@ -34,6 +34,13 @@ class OrderService
             $discount = (float) ($data['order_discount'] ?? 0);
             $personnelId = ! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null;
             $commissionRate = $this->resolvePersonnelCommissionRate($personnelId, $data['commission_rate'] ?? null);
+            $secondaryPersonnelId = ! empty($data['secondary_personnel_id']) ? (int) $data['secondary_personnel_id'] : null;
+            if ($secondaryPersonnelId !== null && $secondaryPersonnelId === $personnelId) {
+                $secondaryPersonnelId = null;
+            }
+            $secondaryCommissionRate = $secondaryPersonnelId !== null
+                ? $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate'] ?? null)
+                : 0.0;
             $status = (string) ($data['status'] ?? 'will_order');
             $shouldDeductStock = $status === 'delivered';
 
@@ -93,6 +100,14 @@ class OrderService
                 $commissionRate,
                 $data['commission_amount'] ?? null
             );
+            $secondaryCommissionAmount = $this->computeCommissionAmount(
+                $status,
+                $secondaryPersonnelId,
+                $netTotal,
+                $totalCost,
+                $secondaryCommissionRate,
+                $data['secondary_commission_amount'] ?? null
+            );
 
             $orderedAt = $data['ordered_at'] ?: now()->toDateString();
             $deliveredAt = $status === 'delivered'
@@ -102,6 +117,7 @@ class OrderService
             $order = Order::create([
                 'customer_id' => (int) $data['customer_id'],
                 'personnel_id' => $personnelId,
+                'secondary_personnel_id' => $secondaryPersonnelId,
                 'ordered_at' => $orderedAt,
                 'delivered_at' => $deliveredAt,
                 'status' => $status,
@@ -110,6 +126,8 @@ class OrderService
                 'price_type' => $priceType,
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
+                'secondary_commission_rate' => $secondaryCommissionRate,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ]);
 
             foreach ($preparedItems as $item) {
@@ -136,7 +154,7 @@ class OrderService
                 }
             }
 
-            return $order->load(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
+            return $order->load(['customer', 'personnel', 'secondaryPersonnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
 
         if (DB::transactionLevel() === 0) {
@@ -153,7 +171,7 @@ class OrderService
     public function updateOrder(Order $order, array $data): Order
     {
         return DB::transaction(function () use ($order, $data): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'delivery');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'delivery', 'personnel', 'secondaryPersonnel');
 
             $priceType = (string) ($data['price_type'] ?? $order->price_type ?? 'retail');
             $discount = (float) ($data['order_discount'] ?? $order->order_discount ?? 0);
@@ -165,6 +183,21 @@ class OrderService
                 : ($personnelId !== $order->personnel_id
                     ? $this->resolvePersonnelCommissionRate($personnelId, null)
                     : (float) ($order->commission_rate ?? 0.10));
+            $secondaryPersonnelId = array_key_exists('secondary_personnel_id', $data)
+                ? (! empty($data['secondary_personnel_id']) ? (int) $data['secondary_personnel_id'] : null)
+                : $order->secondary_personnel_id;
+            if ($secondaryPersonnelId !== null && $secondaryPersonnelId === $personnelId) {
+                $secondaryPersonnelId = null;
+            }
+            if ($secondaryPersonnelId === null) {
+                $secondaryCommissionRate = 0.0;
+            } elseif (array_key_exists('secondary_commission_rate', $data) && $data['secondary_commission_rate'] !== null && $data['secondary_commission_rate'] !== '') {
+                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate']);
+            } elseif ($secondaryPersonnelId !== $order->secondary_personnel_id) {
+                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null);
+            } else {
+                $secondaryCommissionRate = (float) ($order->secondary_commission_rate ?? 0.0);
+            }
             $status = (string) ($data['status'] ?? $order->status);
             $shouldDeductStock = $status === 'delivered';
             $hasNewItems = isset($data['items']) && is_array($data['items']);
@@ -293,16 +326,34 @@ class OrderService
                 $totalCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity);
             }
 
-            $netTotal = max(0.0, $gross - $discount);
-            $deliveryCostShare = $this->computeDeliveryCostShare($order);
+            if ($status === 'partially_delivered' && ! $hasNewItems) {
+                $deliveredGross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? 0) * (int) $i->delivered_quantity);
+                $deliveredCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->delivered_quantity);
+                $appliedDiscount = $gross > 0 ? $discount * ($deliveredGross / $gross) : 0.0;
+                $effectiveNet = max(0.0, $deliveredGross - $appliedDiscount);
+                $effectiveCost = $deliveredCost;
+                $commStatus = $deliveredGross > 0 ? 'delivered' : $status;
+            } else {
+                $effectiveNet = max(0.0, $gross - $discount);
+                $effectiveCost = $totalCost;
+                $commStatus = $status;
+            }
+
             $commissionAmount = $this->computeCommissionAmount(
-                $status,
+                $commStatus,
                 $personnelId,
-                $netTotal,
-                $totalCost,
+                $effectiveNet,
+                $effectiveCost,
                 $commissionRate,
-                $data['commission_amount'] ?? null,
-                $deliveryCostShare
+                $data['commission_amount'] ?? null
+            );
+            $secondaryCommissionAmount = $this->computeCommissionAmount(
+                $commStatus,
+                $secondaryPersonnelId,
+                $effectiveNet,
+                $effectiveCost,
+                $secondaryCommissionRate,
+                $data['secondary_commission_amount'] ?? null
             );
 
             $affectedDeliveryIds = [];
@@ -310,6 +361,7 @@ class OrderService
             $orderUpdates = [
                 'customer_id' => (int) ($data['customer_id'] ?? $order->customer_id),
                 'personnel_id' => $personnelId,
+                'secondary_personnel_id' => $secondaryPersonnelId,
                 'ordered_at' => $orderedAtValue,
                 'status' => $status,
                 'stock_deducted' => $stockDeducted,
@@ -317,6 +369,8 @@ class OrderService
                 'price_type' => $priceType,
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
+                'secondary_commission_rate' => $secondaryCommissionRate,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ];
             if ($status === 'delivered') {
                 $fallbackOrdered = trim((string) $orderedAtValue) !== '' && strtoupper((string) $orderedAtValue) !== 'N/A'
@@ -340,14 +394,14 @@ class OrderService
                 $this->reconcileRevertedDeliveries($affectedDeliveryIds);
             }
 
-            return $order->fresh(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
+            return $order->fresh(['customer', 'personnel', 'secondaryPersonnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
     }
 
-    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null): Order
+    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null, array $staffOverrides = []): Order
     {
-        return DB::transaction(function () use ($order, $status, $deliveredAt): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'delivery');
+        return DB::transaction(function () use ($order, $status, $deliveredAt, $staffOverrides): Order {
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel', 'delivery');
 
             $stockDeducted = (bool) $order->stock_deducted;
             $affectedDeliveryIds = [];
@@ -427,19 +481,94 @@ class OrderService
             $gross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity);
             $totalCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity);
             $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
-            $commissionRate = (float) ($order->commission_rate ?? 0.10);
-            $deliveryCostShare = $this->computeDeliveryCostShare($order);
 
-            $commissionAmount = in_array($status, ['delivered', 'partially_delivered'], true)
-                ? ($order->personnel_id !== null
-                    ? ($order->commission_amount > 0 ? (float) $order->commission_amount : $this->computeCommissionAmount('delivered', $order->personnel_id, $netTotal, $totalCost, $commissionRate, null, $deliveryCostShare))
-                    : (float) ($order->commission_amount ?? 0))
-                : 0.0;
+            $primaryStaffOverridden = false;
+            $personnelId = $order->personnel_id;
+            $commissionRate = (float) ($order->commission_rate ?? 0.10);
+            if (array_key_exists('personnel_id', $staffOverrides)) {
+                $nextPid = ! empty($staffOverrides['personnel_id']) ? (int) $staffOverrides['personnel_id'] : null;
+                if ($nextPid !== $personnelId) {
+                    $primaryStaffOverridden = true;
+                }
+                $personnelId = $nextPid;
+                if (array_key_exists('commission_rate', $staffOverrides) && $staffOverrides['commission_rate'] !== null && $staffOverrides['commission_rate'] !== '') {
+                    $nextRate = $this->resolvePersonnelCommissionRate($personnelId, $staffOverrides['commission_rate']);
+                    if (abs($nextRate - $commissionRate) > 0.00001) {
+                        $primaryStaffOverridden = true;
+                    }
+                    $commissionRate = $nextRate;
+                } elseif ($primaryStaffOverridden) {
+                    $commissionRate = $this->resolvePersonnelCommissionRate($personnelId, null);
+                }
+            } elseif (array_key_exists('commission_rate', $staffOverrides) && $staffOverrides['commission_rate'] !== null && $staffOverrides['commission_rate'] !== '') {
+                $nextRate = $this->resolvePersonnelCommissionRate($personnelId, $staffOverrides['commission_rate']);
+                if (abs($nextRate - $commissionRate) > 0.00001) {
+                    $primaryStaffOverridden = true;
+                }
+                $commissionRate = $nextRate;
+            }
+
+            $secondaryStaffOverridden = false;
+            $secondaryPersonnelId = $order->secondary_personnel_id;
+            $secondaryCommissionRate = (float) ($order->secondary_commission_rate ?? 0.0);
+            if (array_key_exists('secondary_personnel_id', $staffOverrides)) {
+                $nextSpid = ! empty($staffOverrides['secondary_personnel_id']) ? (int) $staffOverrides['secondary_personnel_id'] : null;
+                if ($nextSpid !== null && $nextSpid === $personnelId) {
+                    $nextSpid = null;
+                }
+                if ($nextSpid !== $secondaryPersonnelId) {
+                    $secondaryStaffOverridden = true;
+                }
+                $secondaryPersonnelId = $nextSpid;
+                if ($secondaryPersonnelId === null) {
+                    $secondaryCommissionRate = 0.0;
+                } elseif (array_key_exists('secondary_commission_rate', $staffOverrides) && $staffOverrides['secondary_commission_rate'] !== null && $staffOverrides['secondary_commission_rate'] !== '') {
+                    $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate']);
+                    if (abs($nextSRate - $secondaryCommissionRate) > 0.00001) {
+                        $secondaryStaffOverridden = true;
+                    }
+                    $secondaryCommissionRate = $nextSRate;
+                } elseif ($secondaryStaffOverridden) {
+                    $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null);
+                }
+            } elseif (array_key_exists('secondary_commission_rate', $staffOverrides) && $staffOverrides['secondary_commission_rate'] !== null && $staffOverrides['secondary_commission_rate'] !== '' && $secondaryPersonnelId !== null) {
+                $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate']);
+                if (abs($nextSRate - $secondaryCommissionRate) > 0.00001) {
+                    $secondaryStaffOverridden = true;
+                }
+                $secondaryCommissionRate = $nextSRate;
+            }
+
+            if (in_array($status, ['delivered', 'partially_delivered'], true)) {
+                if ($personnelId !== null) {
+                    $commissionAmount = (! $primaryStaffOverridden && $order->status === 'delivered' && (float) $order->commission_amount > 0)
+                        ? (float) $order->commission_amount
+                        : $this->computeCommissionAmount('delivered', $personnelId, $netTotal, $totalCost, $commissionRate, null);
+                } else {
+                    $commissionAmount = $primaryStaffOverridden ? 0.0 : (float) ($order->commission_amount ?? 0);
+                }
+
+                if ($secondaryPersonnelId !== null) {
+                    $secondaryCommissionAmount = (! $secondaryStaffOverridden && $order->status === 'delivered' && (float) $order->secondary_commission_amount > 0)
+                        ? (float) $order->secondary_commission_amount
+                        : $this->computeCommissionAmount('delivered', $secondaryPersonnelId, $netTotal, $totalCost, $secondaryCommissionRate, null);
+                } else {
+                    $secondaryCommissionAmount = 0.0;
+                }
+            } else {
+                $commissionAmount = 0.0;
+                $secondaryCommissionAmount = 0.0;
+            }
 
             $statusUpdates = [
                 'status' => $status,
                 'stock_deducted' => $stockDeducted,
+                'personnel_id' => $personnelId,
+                'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
+                'secondary_personnel_id' => $secondaryPersonnelId,
+                'secondary_commission_rate' => $secondaryCommissionRate,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ];
             if ($priceTypeChangedToPickup) {
                 $statusUpdates['price_type'] = 'pickup';
@@ -471,7 +600,7 @@ class OrderService
     public function recordPartialDelivery(Order $order, array $deliveredByItemId): Order
     {
         return DB::transaction(function () use ($order, $deliveredByItemId): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'delivery');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel', 'delivery');
             $affectedDeliveryIds = [];
 
             foreach ($order->items as $item) {
@@ -517,7 +646,7 @@ class OrderService
                 }
             }
 
-            $order->refresh()->load('items.plant', 'personnel');
+            $order->refresh()->load('items.plant', 'personnel', 'secondaryPersonnel');
 
             $totalOrdered = (int) $order->items->sum('quantity');
             $totalDelivered = (int) $order->items->sum('delivered_quantity');
@@ -549,16 +678,22 @@ class OrderService
             $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
                 ? 0.0
                 : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
-            $deliveryCostShare = $this->computeDeliveryCostShare($order);
+            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
+                ? 0.0
+                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
 
             $commissionAmount = $totalDelivered > 0
-                ? $this->computeCommissionAmount('delivered', $order->personnel_id, $deliveredNet, $deliveredCost, $commissionRate, null, $deliveryCostShare)
+                ? $this->computeCommissionAmount('delivered', $order->personnel_id, $deliveredNet, $deliveredCost, $commissionRate, null)
+                : 0.0;
+            $secondaryCommissionAmount = $totalDelivered > 0
+                ? $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $deliveredNet, $deliveredCost, $secondaryCommissionRate, null)
                 : 0.0;
 
             $updates = [
                 'status' => $nextStatus,
                 'stock_deducted' => $stockDeducted,
                 'commission_amount' => $commissionAmount,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ];
 
             if ($nextStatus === 'delivered') {
@@ -586,14 +721,14 @@ class OrderService
                 $this->reconcileRevertedDeliveries($affectedDeliveryIds);
             }
 
-            return $order->fresh(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
+            return $order->fresh(['customer', 'personnel', 'secondaryPersonnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
     }
 
     public function closePartialOrder(Order $order): Order
     {
         return DB::transaction(function () use ($order): Order {
-            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel');
+            $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel');
 
             $totalDelivered = (int) $order->items->sum('delivered_quantity');
             if ($totalDelivered <= 0) {
@@ -614,7 +749,7 @@ class OrderService
                 }
             }
 
-            $order->refresh()->load('items.plant', 'personnel');
+            $order->refresh()->load('items.plant', 'personnel', 'secondaryPersonnel');
 
             $gross = (float) $order->items->sum(
                 fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
@@ -626,20 +761,26 @@ class OrderService
             $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
                 ? 0.0
                 : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
-            $deliveryCostShare = $this->computeDeliveryCostShare($order);
+            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
+                ? 0.0
+                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
 
             $commissionAmount = $order->commission_amount > 0
                 ? (float) $order->commission_amount
-                : $this->computeCommissionAmount('delivered', $order->personnel_id, $netTotal, $totalCost, $commissionRate, null, $deliveryCostShare);
+                : $this->computeCommissionAmount('delivered', $order->personnel_id, $netTotal, $totalCost, $commissionRate, null);
+            $secondaryCommissionAmount = $order->secondary_commission_amount > 0
+                ? (float) $order->secondary_commission_amount
+                : $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $netTotal, $totalCost, $secondaryCommissionRate, null);
 
             $order->update([
                 'status' => 'delivered',
                 'delivered_at' => $order->delivered_at ?: now()->toDateString(),
                 'stock_deducted' => true,
                 'commission_amount' => $commissionAmount,
+                'secondary_commission_amount' => $secondaryCommissionAmount,
             ]);
 
-            return $order->fresh(['customer', 'personnel', 'items.plant', 'items.lotAllocations.supplier']);
+            return $order->fresh(['customer', 'personnel', 'secondaryPersonnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
     }
 
@@ -659,59 +800,13 @@ class OrderService
         return 0.10;
     }
 
-    public function computeDeliveryCostShare(Order $order): float
-    {
-        if (! $order->delivery_id) {
-            return 0.0;
-        }
-
-        $delivery = Delivery::query()
-            ->with('orders.items.plant')
-            ->find($order->delivery_id);
-
-        if (! $delivery) {
-            return 0.0;
-        }
-
-        $tripDeliveryCost = max(0.0, (float) $delivery->driver_fee + (float) $delivery->other_expenses);
-        if ($tripDeliveryCost <= 0.0) {
-            return 0.0;
-        }
-
-        $tripGrossProfit = 0.0;
-        $orderGrossProfit = 0.0;
-
-        foreach ($delivery->orders as $dOrder) {
-            $gross = (float) $dOrder->items->sum(
-                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-            );
-            $cost = (float) $dOrder->items->sum(
-                fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
-            );
-            $net = max(0.0, $gross - (float) ($dOrder->order_discount ?? 0));
-            $gp = max(0.0, $net - $cost);
-            $tripGrossProfit += $gp;
-
-            if ((int) $dOrder->id === (int) $order->id) {
-                $orderGrossProfit = $gp;
-            }
-        }
-
-        if ($tripGrossProfit <= 0.0 || $orderGrossProfit <= 0.0) {
-            return 0.0;
-        }
-
-        return $tripDeliveryCost * ($orderGrossProfit / $tripGrossProfit);
-    }
-
     public function computeCommissionAmount(
         string $status,
         ?int $personnelId,
         float $netTotal,
         float $totalCost,
         float $commissionRate,
-        mixed $explicitAmount,
-        float $deliveryCostShare = 0.0,
+        mixed $explicitAmount = null,
     ): float {
         if ($status !== 'delivered') {
             return 0.0;
@@ -725,9 +820,9 @@ class OrderService
             return 0.0;
         }
 
-        $profitBeforeComm = max(0.0, $netTotal - $totalCost - max(0.0, $deliveryCostShare));
+        $orderProfit = max(0.0, $netTotal - $totalCost);
 
-        return round($profitBeforeComm * $commissionRate, 2);
+        return round($orderProfit * $commissionRate, 2);
     }
 
     public function deleteOrder(Order $order): void

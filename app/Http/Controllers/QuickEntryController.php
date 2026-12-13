@@ -172,6 +172,18 @@ class QuickEntryController extends Controller
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
             'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
+            'secondary_personnel_id' => [
+                'nullable',
+                'integer',
+                'exists:personnel,id',
+                function (string $attribute, mixed $value, \Closure $fail) use ($request): void {
+                    $primaryId = $request->input('personnel_id');
+                    if ($value !== null && $value !== '' && $primaryId !== null && $primaryId !== '' && (int) $value === (int) $primaryId) {
+                        $fail('Choose two different staff members for this pick-up order.');
+                    }
+                },
+            ],
+            'secondary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
         ]);
 
         $result = DB::transaction(function () use ($validated, $orderService): array {
@@ -292,19 +304,23 @@ class QuickEntryController extends Controller
             $order = $orderService->createOrder([
                 'customer_id' => $customer->id,
                 'personnel_id' => $validated['personnel_id'] ?? null,
+                'secondary_personnel_id' => $validated['secondary_personnel_id'] ?? null,
                 'ordered_at' => $rawDate !== '' ? $rawDate : 'N/A',
                 'status' => $orderStatus,
                 'price_type' => $validated['price_type'] ?? 'retail',
                 'order_discount' => $validated['order_discount'] ?? 0,
                 'commission_rate' => $validated['commission_rate'] ?? null,
+                'secondary_commission_rate' => $validated['secondary_commission_rate'] ?? null,
                 'items' => $items,
             ]);
 
-            $order->load(['customer', 'personnel', 'items.plant']);
+            $order->load(['customer', 'personnel', 'secondaryPersonnel', 'items.plant']);
             $gross = (float) $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
             $cost = (float) $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
             $discount = (float) ($order->order_discount ?? 0);
             $commission = (float) ($order->commission_amount ?? 0);
+            $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
+            $totalCommission = round($commission + $secondaryCommission, 2);
             $netTotal = max(0.0, $gross - $discount);
 
             $orderPayload = [
@@ -318,16 +334,23 @@ class QuickEntryController extends Controller
                 'customer_landmark' => $customer->landmark,
                 'personnel_id' => $order->personnel_id,
                 'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
+                'secondary_personnel_id' => $order->secondary_personnel_id,
+                'secondary_personnel_name' => $order->secondaryPersonnel
+                    ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name)
+                    : null,
                 'ordered_at' => $order->ordered_at,
                 'status' => $order->status,
                 'price_type' => $order->price_type,
                 'order_discount' => round($discount, 2),
                 'commission_rate' => (float) $order->commission_rate,
                 'commission_amount' => round($commission, 2),
+                'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0),
+                'secondary_commission_amount' => round($secondaryCommission, 2),
+                'total_commission_amount' => $totalCommission,
                 'gross_total' => round($gross, 2),
                 'net_total' => round($netTotal, 2),
                 'total_cost' => round($cost, 2),
-                'net_profit' => round($netTotal - $cost - $commission, 2),
+                'net_profit' => round($netTotal - $cost - $totalCommission, 2),
                 'items' => $order->items->map(function ($item): array {
                     $finalUnit = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
                     $itemDisc = (float) ($item->item_discount ?? 0);
