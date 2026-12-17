@@ -4,7 +4,7 @@ import { router } from '@inertiajs/vue3';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import { PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
-import { AlertTriangle, Calendar, ChevronDown, MapPin, Package, Store, Truck, UserCheck, Users, X } from 'lucide-vue-next';
+import { AlertTriangle, Calendar, ChevronDown, MapPin, Package, Plus, Store, Truck, UserCheck, Users, X } from 'lucide-vue-next';
 
 const props = defineProps({
     order: { type: Object, default: null },
@@ -54,9 +54,117 @@ const onPickupSecondaryChange = () => {
     pickupSecondaryRatePct.value = pickupSecondaryId.value ? resolvePersonCommissionPct(pickupSecondaryId.value) : 0;
 };
 
+const pendingItems = computed(() => {
+    if (!props.order?.items) return [];
+    const byPlant = new Map();
+    for (const item of props.order.items) {
+        const needed = Number(item.remaining_quantity ?? item.quantity ?? 0);
+        if (needed <= 0) continue;
+        const pid = Number(item.plant_id);
+        const existing = byPlant.get(pid);
+        if (existing) {
+            existing.needed_qty += needed;
+        } else {
+            byPlant.set(pid, {
+                ...item,
+                plant_id: pid,
+                needed_qty: needed,
+                stock_quantity: Number(item.stock_quantity ?? 0),
+            });
+        }
+    }
+    return Array.from(byPlant.values());
+});
+
+const getPlantSourcedQty = (plantId, maxNeed) => {
+    const splits = sourcingDraft.value[plantId];
+    if (!Array.isArray(splits)) return 0;
+    let total = 0;
+    for (const row of splits) {
+        if (row.supplier_id && Number(row.quantity) > 0) {
+            total += Number(row.quantity);
+        }
+    }
+    return Math.min(Number(maxNeed || 0), total);
+};
+
+const getPlantSourcedCost = (plantId, maxNeed) => {
+    const splits = sourcingDraft.value[plantId];
+    if (!Array.isArray(splits)) return 0;
+    let remaining = Number(maxNeed || 0);
+    let cost = 0;
+    for (const row of splits) {
+        if (!row.supplier_id || remaining <= 0) continue;
+        const rawQty = Math.max(0, Number(row.quantity || 0));
+        if (rawQty <= 0) continue;
+        const take = Math.min(remaining, rawQty);
+        cost += take * Math.max(0, Number(row.unit_cost || 0));
+        remaining -= take;
+    }
+    return cost;
+};
+
+const unresolvedShortages = computed(() => {
+    const list = [];
+    for (const item of pendingItems.value) {
+        const stock = Math.max(0, Number(item.stock_quantity ?? 0));
+        const sourced = getPlantSourcedQty(item.plant_id, item.needed_qty);
+        const unresolved = Math.max(0, item.needed_qty - stock - sourced);
+        if (unresolved > 0) {
+            list.push({
+                plant_id: item.plant_id,
+                plant_name: item.plant_name,
+                needed_qty: item.needed_qty,
+                stock_quantity: stock,
+                sourced_qty: sourced,
+                unresolved_qty: unresolved,
+            });
+        }
+    }
+    return list;
+});
+
+const hasShortage = computed(() =>
+    pendingItems.value.some((item) => Number(item.stock_quantity ?? 0) < item.needed_qty),
+);
+
+const adjustedOrderProfit = computed(() => {
+    if (!props.order) return 0;
+    let adjustedCost = 0;
+    const remainingSourcedByPlant = new Map();
+    const remainingSourcedCostByPlant = new Map();
+
+    for (const p of pendingItems.value) {
+        remainingSourcedByPlant.set(p.plant_id, getPlantSourcedQty(p.plant_id, p.needed_qty));
+        remainingSourcedCostByPlant.set(p.plant_id, getPlantSourcedCost(p.plant_id, p.needed_qty));
+    }
+
+    for (const item of props.order.items ?? []) {
+        const pid = Number(item.plant_id);
+        const qty = Number(item.quantity || 0);
+        const alreadyDelivered = Number(item.delivered_quantity || 0);
+        const remaining = Math.max(0, qty - alreadyDelivered);
+        const baseUnitCost = Number(item.cost_price || 0);
+
+        const availQty = remainingSourcedByPlant.get(pid) ?? 0;
+        const takeQty = Math.min(remaining, availQty);
+        let takeCost = 0;
+        if (takeQty > 0 && availQty > 0) {
+            const availCost = remainingSourcedCostByPlant.get(pid) ?? 0;
+            takeCost = takeQty >= availQty ? availCost : availCost * (takeQty / availQty);
+            remainingSourcedByPlant.set(pid, availQty - takeQty);
+            remainingSourcedCostByPlant.set(pid, Math.max(0, availCost - takeCost));
+        }
+        const ownQty = Math.max(0, qty - takeQty);
+        adjustedCost += ownQty * baseUnitCost + takeCost;
+    }
+
+    return Number(Math.max(0, Number(props.order.net_total || 0) - adjustedCost).toFixed(2));
+});
+
 const pickupCommissionPreview = computed(() => {
     if (!props.order) return { orderProfit: 0, primaryComm: 0, secondaryComm: 0, totalComm: 0 };
-    const orderProfit = Math.max(0, Number(props.order.net_total || 0) - Number(props.order.total_cost || 0));
+    const orderProfit = adjustedOrderProfit.value;
     const pRate = Math.max(0, Math.min(100, Number(pickupPrimaryRatePct.value || 0))) / 100;
     const sRate = Math.max(0, Math.min(100, Number(pickupSecondaryRatePct.value || 0))) / 100;
     const primaryComm = pickupPrimaryId.value ? Number((orderProfit * pRate).toFixed(2)) : 0;
@@ -69,6 +177,34 @@ const pickupCommissionPreview = computed(() => {
     };
 });
 
+const deliveryCommissionPreview = computed(() => {
+    if (!props.order) return null;
+    if (!props.order.personnel_id && !props.order.secondary_personnel_id) return null;
+
+    const orderProfit = adjustedOrderProfit.value;
+    const pRate = Number(props.order.commission_rate ?? 0);
+    const sRate = Number(props.order.secondary_commission_rate ?? 0);
+    const primaryComm = props.order.personnel_id ? Number((orderProfit * pRate).toFixed(2)) : 0;
+    const secondaryComm = props.order.secondary_personnel_id ? Number((orderProfit * sRate).toFixed(2)) : 0;
+
+    return {
+        orderProfit,
+        primaryName: props.order.personnel_name,
+        primaryRatePct: Number((pRate * 100).toFixed(1)),
+        primaryComm,
+        secondaryName: props.order.secondary_personnel_name,
+        secondaryRatePct: Number((sRate * 100).toFixed(1)),
+        secondaryComm,
+    };
+});
+
+const canSubmit = computed(() => {
+    if (!props.order || props.order.items.length === 0 || submitting.value) return false;
+    if (unresolvedShortages.value.length > 0) return false;
+    if (mode.value === 'pickup' && !pickupPrimaryId.value) return false;
+    return true;
+});
+
 const resolvePersonTripFee = (personId) => {
     if (!personId) return 0;
     const person = props.personnel.find((p) => Number(p.id) === Number(personId));
@@ -79,20 +215,6 @@ const resolvePersonTripFee = (personId) => {
 };
 
 const selectedDefaultFee = computed(() => resolvePersonTripFee(personnelId.value));
-
-const pendingItems = computed(() => {
-    if (!props.order?.items) return [];
-    return props.order.items
-        .map((item) => ({
-            ...item,
-            needed_qty: Number(item.remaining_quantity ?? item.quantity ?? 0),
-        }))
-        .filter((item) => item.needed_qty > 0);
-});
-
-const hasShortage = computed(() =>
-    pendingItems.value.some((item) => Number(item.stock_quantity ?? 0) < item.needed_qty),
-);
 
 const availableAreas = computed(() => {
     const base = new Set(props.areas ?? []);
@@ -128,15 +250,29 @@ watch(
 
         const draft = {};
         let shortageFound = false;
+        const neededByPlant = new Map();
+        const stockByPlant = new Map();
+        const costByPlant = new Map();
         for (const item of ord.items ?? []) {
             const needed = Number(item.remaining_quantity ?? item.quantity ?? 0);
-            const stock = Number(item.stock_quantity ?? 0);
-            if (needed > stock) shortageFound = true;
-            draft[item.plant_id] = {
-                supplier_id: '',
-                quantity: Math.max(0, needed - stock),
-                unit_cost: '',
-            };
+            if (needed <= 0) continue;
+            const pid = Number(item.plant_id);
+            neededByPlant.set(pid, (neededByPlant.get(pid) ?? 0) + needed);
+            stockByPlant.set(pid, Number(item.stock_quantity ?? 0));
+            costByPlant.set(pid, Number(item.cost_price ?? 0));
+        }
+        for (const [pid, needed] of neededByPlant.entries()) {
+            const stock = stockByPlant.get(pid) ?? 0;
+            const ownCost = costByPlant.get(pid) ?? 0;
+            const short = Math.max(0, needed - stock);
+            if (short > 0) shortageFound = true;
+            draft[pid] = [
+                {
+                    supplier_id: '',
+                    quantity: short > 0 ? short : needed,
+                    unit_cost: ownCost > 0 ? String(ownCost) : '',
+                },
+            ];
         }
         sourcingDraft.value = draft;
         showSourcing.value = shortageFound;
@@ -144,25 +280,49 @@ watch(
     { immediate: true },
 );
 
-const onSourcingSupplierChange = (plantId) => {
-    const row = sourcingDraft.value[plantId];
+const onSourcingSupplierChange = (plantId, splitIdx) => {
+    const splits = sourcingDraft.value[plantId];
+    const row = Array.isArray(splits) ? splits[splitIdx] : null;
     if (!row) return;
+    const item = pendingItems.value.find((i) => Number(i.plant_id) === Number(plantId));
+    const fallbackCost = Number(item?.cost_price ?? 0);
     if (!row.supplier_id) {
-        row.unit_cost = '';
+        row.unit_cost = fallbackCost > 0 ? String(fallbackCost) : '';
         return;
     }
     const supplier = props.suppliers.find((s) => Number(s.id) === Number(row.supplier_id));
     const priced = supplier?.prices?.[String(plantId)];
     if (priced !== undefined && priced !== null) {
         row.unit_cost = String(priced);
+    } else if (row.unit_cost === '' && fallbackCost > 0) {
+        row.unit_cost = String(fallbackCost);
     }
+};
+
+const addSourcingSplit = (item) => {
+    const splits = sourcingDraft.value[item.plant_id];
+    if (!Array.isArray(splits)) return;
+    const currentSourced = getPlantSourcedQty(item.plant_id, item.needed_qty);
+    const remainingShort = Math.max(1, item.needed_qty - Number(item.stock_quantity ?? 0) - currentSourced);
+    const fallbackCost = Number(item.cost_price ?? 0);
+    splits.push({
+        supplier_id: '',
+        quantity: Math.min(item.needed_qty, remainingShort),
+        unit_cost: fallbackCost > 0 ? String(fallbackCost) : '',
+    });
+};
+
+const removeSourcingSplit = (plantId, splitIdx) => {
+    const splits = sourcingDraft.value[plantId];
+    if (!Array.isArray(splits) || splits.length <= 1) return;
+    splits.splice(splitIdx, 1);
 };
 
 const formatCurrency = (value) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0));
 
 const submit = () => {
-    if (!props.order || props.order.items.length === 0) return;
+    if (!canSubmit.value) return;
 
     submitting.value = true;
     errorMessage.value = '';
@@ -171,17 +331,22 @@ const submit = () => {
     const effectiveArea = customArea.value.trim() || area.value || 'Other';
 
     const sourcing = [];
-    if (isDeliveryMode) {
-        for (const item of pendingItems.value) {
-            const row = sourcingDraft.value[item.plant_id];
-            if (row && row.supplier_id && Number(row.quantity) > 0) {
-                sourcing.push({
-                    plant_id: Number(item.plant_id),
-                    supplier_id: Number(row.supplier_id),
-                    quantity: Math.min(item.needed_qty, Number(row.quantity)),
-                    unit_cost: Number(row.unit_cost || 0),
-                });
-            }
+    for (const item of pendingItems.value) {
+        const splits = sourcingDraft.value[item.plant_id];
+        if (!Array.isArray(splits)) continue;
+        let remaining = Number(item.needed_qty || 0);
+        for (const row of splits) {
+            if (!row.supplier_id || remaining <= 0) continue;
+            const rawQty = Math.max(0, Number(row.quantity || 0));
+            if (rawQty <= 0) continue;
+            const take = Math.min(remaining, rawQty);
+            sourcing.push({
+                plant_id: Number(item.plant_id),
+                supplier_id: Number(row.supplier_id),
+                quantity: take,
+                unit_cost: Number(row.unit_cost || 0),
+            });
+            remaining -= take;
         }
     }
 
@@ -189,6 +354,7 @@ const submit = () => {
         status: 'delivered',
         record_delivery: isDeliveryMode,
         delivery_date: deliveryDate.value || new Date().toISOString().slice(0, 10),
+        sourcing,
         ...(isDeliveryMode
             ? {
                   area: effectiveArea,
@@ -196,7 +362,6 @@ const submit = () => {
                   driver_fee: driverFee.value !== '' ? Number(driverFee.value) : 0,
                   other_expenses: otherExpenses.value !== '' ? Number(otherExpenses.value) : 0,
                   notes: notes.value.trim() || null,
-                  sourcing,
               }
             : {
                   primary_personnel_id: pickupPrimaryId.value ? Number(pickupPrimaryId.value) : null,
@@ -401,82 +566,6 @@ const submit = () => {
                         />
                     </fieldset>
 
-                    <!-- Plant Stock & Optional Supplier Sourcing -->
-                    <div class="rounded-box border border-primary/20 bg-base-200/50 overflow-hidden">
-                        <button
-                            type="button"
-                            class="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-base-content hover:bg-base-200/80 transition cursor-pointer"
-                            @click="showSourcing = !showSourcing"
-                        >
-                            <span class="flex items-center gap-1.5">
-                                <Store class="w-3.5 h-3.5 text-primary shrink-0" />
-                                <span>Plant Stock &amp; Supplier Sourcing</span>
-                                <Badge v-if="hasShortage" variant="warning">Stock Short</Badge>
-                            </span>
-                            <ChevronDown :class="['w-4 h-4 transition-transform', showSourcing ? 'rotate-180' : '']" />
-                        </button>
-
-                        <div v-if="showSourcing" class="px-3 pb-3 pt-1.5 border-t border-base-300 space-y-2.5">
-                            <p class="text-[11px] text-base-content/70">
-                                Leave supplier blank to deduct from own nursery stock, or pick a supplier if plants were sourced externally.
-                            </p>
-
-                            <div
-                                v-for="item in pendingItems"
-                                :key="item.plant_id"
-                                class="rounded-lg border border-base-300 bg-base-100 p-2.5 space-y-2 text-xs"
-                            >
-                                <div class="flex items-center justify-between gap-2">
-                                    <div class="flex items-center gap-1.5 font-semibold text-base-content min-w-0">
-                                        <Package class="w-3.5 h-3.5 text-primary shrink-0" />
-                                        <span class="truncate">{{ item.plant_name }}</span>
-                                    </div>
-                                    <div class="text-[11px] shrink-0">
-                                        <span class="font-semibold">Need {{ item.needed_qty }}</span>
-                                        <span
-                                            :class="[
-                                                'ml-1.5',
-                                                Number(item.stock_quantity ?? 0) < item.needed_qty ? 'text-warning font-semibold' : 'text-base-content/65',
-                                            ]"
-                                        >
-                                            (Stock: {{ item.stock_quantity ?? 0 }})
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div v-if="suppliers.length && sourcingDraft[item.plant_id]" class="grid grid-cols-12 gap-2">
-                                    <select
-                                        v-model="sourcingDraft[item.plant_id].supplier_id"
-                                        class="select select-xs col-span-6 bg-base-100 border-primary/30"
-                                        @change="onSourcingSupplierChange(item.plant_id)"
-                                    >
-                                        <option value="">Own Nursery Stock</option>
-                                        <option v-for="sup in suppliers" :key="sup.id" :value="String(sup.id)">
-                                            {{ sup.name }}
-                                        </option>
-                                    </select>
-                                    <input
-                                        v-model.number="sourcingDraft[item.plant_id].quantity"
-                                        type="number"
-                                        min="0"
-                                        :max="item.needed_qty"
-                                        :disabled="!sourcingDraft[item.plant_id].supplier_id"
-                                        placeholder="Qty"
-                                        class="input input-xs col-span-3 bg-base-100 border-primary/30 text-center"
-                                    />
-                                    <input
-                                        v-model="sourcingDraft[item.plant_id].unit_cost"
-                                        type="number"
-                                        min="0"
-                                        step="0.01"
-                                        :disabled="!sourcingDraft[item.plant_id].supplier_id"
-                                        placeholder="Cost"
-                                        class="input input-xs col-span-3 bg-base-100 border-primary/30 text-right"
-                                    />
-                                </div>
-                            </div>
-                        </div>
-                    </div>
                 </template>
 
                 <div v-else class="space-y-3">
@@ -488,13 +577,19 @@ const submit = () => {
 
                         <div class="grid grid-cols-12 gap-2 items-end">
                             <fieldset class="fieldset col-span-8">
-                                <legend class="fieldset-legend text-[11px] font-semibold">Staff 1 (Selling / Handler)</legend>
+                                <legend class="fieldset-legend text-[11px] font-semibold">
+                                    Staff 1 (Selling / Handler) <span class="text-error">*</span>
+                                </legend>
                                 <select
                                     v-model="pickupPrimaryId"
-                                    class="select select-xs sm:select-sm w-full bg-base-100 border-primary/30"
+                                    required
+                                    :class="[
+                                        'select select-xs sm:select-sm w-full bg-base-100',
+                                        pickupPrimaryId ? 'border-primary/30' : 'border-warning/80',
+                                    ]"
                                     @change="onPickupPrimaryChange"
                                 >
-                                    <option value="">None</option>
+                                    <option value="">Select staff...</option>
                                     <option
                                         v-for="s in personnel"
                                         :key="s.id"
@@ -565,14 +660,205 @@ const submit = () => {
                         </div>
                     </div>
 
+                    <div
+                        v-if="!pickupPrimaryId"
+                        class="rounded-box bg-warning/15 border border-warning/40 px-3 py-1.5 text-[11px] font-medium text-base-content"
+                    >
+                        Please select a sales handler before marking this pick-up delivered.
+                    </div>
+
                     <div class="rounded-lg bg-base-200/70 border border-base-300 px-3 py-2 text-xs text-base-content/80">
-                        Nursery pick-up deducts plant stock, records the pick-up date, and updates realized sales &amp; order commission without creating a road delivery trip.
+                        Nursery pick-up deducts plant stock, records the pick-up date, and updates realized sales &amp; profit-based order commission without creating a road delivery trip.
+                    </div>
+                </div>
+
+                <!-- Plant Stock & Supplier Sourcing (shared by Delivery Trip and Nursery Pick-up) -->
+                <div
+                    :class="[
+                        'rounded-box border overflow-hidden',
+                        unresolvedShortages.length > 0 ? 'border-error/50 bg-error/5' : 'border-primary/20 bg-base-200/50',
+                    ]"
+                >
+                    <button
+                        type="button"
+                        class="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-base-content hover:bg-base-200/80 transition cursor-pointer"
+                        @click="showSourcing = !showSourcing"
+                    >
+                        <span class="flex items-center gap-1.5 min-w-0">
+                            <Store :class="['w-3.5 h-3.5 shrink-0', unresolvedShortages.length > 0 ? 'text-error' : 'text-primary']" />
+                            <span class="truncate">Plant Stock &amp; Supplier Sourcing</span>
+                            <Badge v-if="unresolvedShortages.length > 0" variant="destructive">
+                                {{ unresolvedShortages.length }} Unresolved
+                            </Badge>
+                            <Badge v-else-if="hasShortage" variant="success">Suppliers Resolved</Badge>
+                        </span>
+                        <ChevronDown :class="['w-4 h-4 shrink-0 transition-transform', showSourcing ? 'rotate-180' : '']" />
+                    </button>
+
+                    <div v-if="showSourcing" class="px-3 pb-3 pt-1.5 border-t border-base-300 space-y-2.5">
+                        <p class="text-[11px] text-base-content/70">
+                            Plants with 0 or insufficient nursery stock must have external supplier(s) assigned for the missing units (or be restocked first) before completing.
+                        </p>
+
+                        <div
+                            v-if="suppliers.length === 0 && hasShortage"
+                            role="alert"
+                            class="alert alert-error alert-soft py-2 text-xs"
+                        >
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <span>No active suppliers found. Add a supplier under Suppliers or restock these plants in Inventory first.</span>
+                        </div>
+
+                        <div
+                            v-for="item in pendingItems"
+                            :key="item.plant_id"
+                            :class="[
+                                'rounded-lg border bg-base-100 p-2.5 space-y-2 text-xs',
+                                Math.max(0, item.needed_qty - item.stock_quantity - getPlantSourcedQty(item.plant_id, item.needed_qty)) > 0
+                                    ? 'border-error/45'
+                                    : 'border-base-300',
+                            ]"
+                        >
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-1.5 font-semibold text-base-content min-w-0">
+                                    <Package class="w-3.5 h-3.5 text-primary shrink-0" />
+                                    <span class="truncate">{{ item.plant_name }}</span>
+                                </div>
+                                <div class="text-[11px] shrink-0 flex items-center gap-1.5">
+                                    <span class="font-semibold">Need {{ item.needed_qty }}</span>
+                                    <span :class="item.stock_quantity < item.needed_qty ? 'text-error font-semibold' : 'text-base-content/65'">
+                                        (Stock: {{ item.stock_quantity }})
+                                    </span>
+                                    <span
+                                        v-if="Math.max(0, item.needed_qty - item.stock_quantity - getPlantSourcedQty(item.plant_id, item.needed_qty)) > 0"
+                                        class="badge badge-error badge-xs font-bold"
+                                    >
+                                        Need {{ Math.max(0, item.needed_qty - item.stock_quantity - getPlantSourcedQty(item.plant_id, item.needed_qty)) }} more
+                                    </span>
+                                    <span
+                                        v-else-if="item.stock_quantity < item.needed_qty"
+                                        class="badge badge-success badge-xs font-bold"
+                                    >
+                                        Resolved
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div v-if="suppliers.length && Array.isArray(sourcingDraft[item.plant_id])" class="space-y-1.5">
+                                <div
+                                    v-for="(row, sIdx) in sourcingDraft[item.plant_id]"
+                                    :key="sIdx"
+                                    class="grid grid-cols-12 gap-1.5 items-center"
+                                >
+                                    <select
+                                        v-model="row.supplier_id"
+                                        :class="[
+                                            'select select-xs bg-base-100 border-primary/30',
+                                            sourcingDraft[item.plant_id].length > 1 ? 'col-span-5' : 'col-span-6',
+                                        ]"
+                                        @change="onSourcingSupplierChange(item.plant_id, sIdx)"
+                                    >
+                                        <option value="">Own Nursery Stock</option>
+                                        <option v-for="sup in suppliers" :key="sup.id" :value="String(sup.id)">
+                                            {{ sup.name }}
+                                        </option>
+                                    </select>
+                                    <input
+                                        v-model.number="row.quantity"
+                                        type="number"
+                                        min="0"
+                                        :max="item.needed_qty"
+                                        :disabled="!row.supplier_id"
+                                        placeholder="Qty"
+                                        class="input input-xs col-span-3 bg-base-100 border-primary/30 text-center"
+                                    />
+                                    <input
+                                        v-model.number="row.unit_cost"
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        :disabled="!row.supplier_id"
+                                        placeholder="Cost"
+                                        class="input input-xs col-span-3 bg-base-100 border-primary/30 text-right"
+                                    />
+                                    <div v-if="sourcingDraft[item.plant_id].length > 1" class="col-span-1 flex justify-end">
+                                        <button
+                                            type="button"
+                                            class="btn btn-ghost btn-xs btn-square text-error"
+                                            title="Remove supplier"
+                                            @click="removeSourcingSplit(item.plant_id, sIdx)"
+                                        >
+                                            <X class="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-center justify-between text-[11px] text-base-content/65 pt-0.5">
+                                    <span>
+                                        Own: <strong>{{ Math.max(0, item.needed_qty - getPlantSourcedQty(item.plant_id, item.needed_qty)) }}</strong>
+                                        · Sourced: <strong class="text-warning">{{ getPlantSourcedQty(item.plant_id, item.needed_qty) }}</strong> / {{ item.needed_qty }}
+                                    </span>
+                                    <button
+                                        v-if="getPlantSourcedQty(item.plant_id, item.needed_qty) < item.needed_qty"
+                                        type="button"
+                                        class="btn btn-ghost btn-xs text-primary gap-1 h-6 min-h-6 px-1.5"
+                                        @click="addSourcingSplit(item)"
+                                    >
+                                        <Plus class="w-3 h-3" />
+                                        Split supplier
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Profit-Based Staff Commission Preview (Delivery Trip mode) -->
+                <div
+                    v-if="mode === 'delivery' && deliveryCommissionPreview"
+                    class="rounded-box border border-primary/20 bg-base-200/50 px-3 py-2 text-[11px] text-base-content/80 space-y-1"
+                >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                            Order Profit:
+                            <strong class="text-base-content">{{ formatCurrency(deliveryCommissionPreview.orderProfit) }}</strong>
+                        </span>
+                        <span>
+                            <template v-if="deliveryCommissionPreview.primaryName">
+                                {{ deliveryCommissionPreview.primaryName }} ({{ deliveryCommissionPreview.primaryRatePct }}%):
+                                <strong class="text-primary">{{ formatCurrency(deliveryCommissionPreview.primaryComm) }}</strong>
+                            </template>
+                            <template v-if="deliveryCommissionPreview.primaryName && deliveryCommissionPreview.secondaryName"> · </template>
+                            <template v-if="deliveryCommissionPreview.secondaryName">
+                                {{ deliveryCommissionPreview.secondaryName }} ({{ deliveryCommissionPreview.secondaryRatePct }}%):
+                                <strong class="text-primary">{{ formatCurrency(deliveryCommissionPreview.secondaryComm) }}</strong>
+                            </template>
+                        </span>
+                    </div>
+                    <div class="text-[10px] text-base-content/60">
+                        Commission is calculated from order profit (sales minus plant costs) and is registered upon delivery.
+                    </div>
+                </div>
+
+                <div
+                    v-if="unresolvedShortages.length > 0"
+                    role="alert"
+                    class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2"
+                >
+                    <AlertTriangle class="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                        <div class="font-bold">Resolve short-stock supplier(s) before marking delivered</div>
+                        <div class="text-[11px] text-base-content/80 mt-0.5">
+                            Still unresolved:
+                            {{ unresolvedShortages.map((s) => `${s.plant_name} (${s.unresolved_qty} short)`).join(', ') }}.
+                            Assign supplier(s) above or restock first.
+                        </div>
                     </div>
                 </div>
 
                 <div class="modal-action">
                     <Button variant="outline" size="sm" @click="emit('close')">Cancel</Button>
-                    <Button size="sm" :disabled="submitting" @click="submit">
+                    <Button size="sm" :disabled="!canSubmit" @click="submit">
                         {{ submitting ? 'Saving...' : mode === 'delivery' ? 'Complete & Record Delivery' : 'Mark Picked Up / Delivered' }}
                     </Button>
                 </div>

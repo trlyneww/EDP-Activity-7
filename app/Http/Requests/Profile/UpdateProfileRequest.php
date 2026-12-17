@@ -2,8 +2,8 @@
 
 namespace App\Http\Requests\Profile;
 
+use App\Services\DuplicateCheckService;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class UpdateProfileRequest extends FormRequest
 {
@@ -14,6 +14,8 @@ class UpdateProfileRequest extends FormRequest
 
     public function rules(): array
     {
+        $userId = $this->user()?->id;
+
         return [
             'first_name' => ['nullable', 'string', 'max:100'],
             'last_name' => ['nullable', 'string', 'max:100'],
@@ -21,7 +23,11 @@ class UpdateProfileRequest extends FormRequest
                 'required',
                 'email',
                 'max:255',
-                Rule::unique('users', 'email')->ignore($this->user()?->id),
+                function (string $attribute, mixed $value, \Closure $fail) use ($userId): void {
+                    if (app(DuplicateCheckService::class)->findDuplicateUserEmail((string) $value, $userId) !== null) {
+                        $fail('That email address is already used by another account.');
+                    }
+                },
             ],
             'phone_number' => ['nullable', 'string', 'max:50'],
             'address' => ['nullable', 'string', 'max:255'],

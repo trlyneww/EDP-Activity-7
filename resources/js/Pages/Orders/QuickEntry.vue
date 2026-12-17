@@ -70,10 +70,9 @@ const address = ref('');
 const landmark = ref('');
 const showNameDropdown = ref(false);
 
-const defaultSalesHandlerId =
-    props.personnel.find((p) => p.role === 'sales_handler' && p.status === 'active')?.id ??
-    props.personnel.find((p) => p.role === 'sales_handler')?.id ??
-    '';
+const activePersonnel = computed(() =>
+    props.personnel.filter((p) => p.status === 'active'),
+);
 
 // Sticky defaults preserved across entries
 const orderedAt = ref(getTodayLocal());
@@ -81,7 +80,7 @@ const dateNa = ref(false);
 const orderStatus = ref('waiting_delivery');
 const priceType = ref('retail');
 const orderDiscount = ref(0);
-const personnelId = ref(defaultSalesHandlerId);
+const personnelId = ref('');
 const secondaryPersonnelId = ref('');
 
 const selectedHandler = computed(() =>
@@ -170,19 +169,39 @@ const duplicatePhoneMatch = computed(() => {
 
 const duplicateFbMatch = computed(() => {
     if (selectedCustomerId.value) return null;
-    const needle = fbName.value.trim().toLowerCase();
-    if (needle.length < 3 || needle === 'n/a') return null;
+    const needle = fbName.value.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (needle.length < 2 || needle === 'n/a') return null;
 
     const match =
         customersList.value.find((c) => {
-            const cFb = (c.fb_name ?? '').trim().toLowerCase();
-            return cFb !== '' && cFb !== 'n/a' && cFb === needle;
+            const cFb = (c.fb_name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const cReal = (c.real_name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+            return (cFb !== '' && cFb !== 'n/a' && cFb === needle) || (cReal !== '' && cReal !== 'n/a' && cReal === needle);
         }) ?? null;
     if (match && duplicatePhoneMatch.value && Number(match.id) === Number(duplicatePhoneMatch.value.id)) {
         return null;
     }
     return match;
 });
+
+const duplicateNameMatch = computed(() => {
+    if (selectedCustomerId.value) return null;
+    const needle = fullName.value.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (needle.length < 2 || needle === 'n/a') return null;
+
+    const match =
+        customersList.value.find((c) => {
+            const cReal = (c.real_name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const cFb = (c.fb_name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+            return (cReal !== '' && cReal !== 'n/a' && cReal === needle) || (cFb !== '' && cFb !== 'n/a' && cFb === needle);
+        }) ?? null;
+    if (!match) return null;
+    if (duplicatePhoneMatch.value && Number(match.id) === Number(duplicatePhoneMatch.value.id)) return null;
+    if (duplicateFbMatch.value && Number(match.id) === Number(duplicateFbMatch.value.id)) return null;
+    return match;
+});
+
+const duplicatePrompt = ref(null); // { type: 'customer' | 'order', message: string, matches: [] }
 
 const isNaOrBlank = (v) => {
     const t = String(v ?? '').trim();
@@ -287,8 +306,12 @@ const orderTotals = computed(() => {
     const discount = Math.max(0, Number(orderDiscount.value || 0));
     const netTotal = Math.max(0, gross - discount);
     const estProfit = netTotal - cost;
+    const positiveProfit = Math.max(0, estProfit);
+    const pRate = selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0) : 0;
+    const sRate = selectedSecondaryHandler.value ? Number(selectedSecondaryHandler.value.default_commission_rate ?? 0) : 0;
+    const estCommission = Number((positiveProfit * pRate + positiveProfit * sRate).toFixed(2));
 
-    return { totalUnits, gross, netTotal, cost, estProfit };
+    return { totalUnits, gross, netTotal, cost, estProfit, estCommission };
 });
 
 const runMessengerAutoFill = () => {
@@ -435,6 +458,7 @@ const clearEntryForm = () => {
     parseSummary.value = null;
     unmatchedLines.value = [];
     submitError.value = '';
+    duplicatePrompt.value = null;
 };
 
 const readXsrfHeaders = () => {
@@ -462,14 +486,28 @@ const willSaveEmptyOrder = computed(
     () => cartItems.value.length === 0 && (orderStatus.value === 'will_pickup' || orderStatus.value === 'will_order'),
 );
 
+const willCreateOrder = computed(() => cartItems.value.length > 0 || willSaveEmptyOrder.value);
+const needsSalesHandler = computed(() => willCreateOrder.value && !personnelId.value);
+
 const canSubmit = computed(() =>
-    Boolean(selectedCustomerId.value || fullName.value.trim().length > 0 || fbName.value.trim().length > 0) && !saving.value,
+    Boolean(selectedCustomerId.value || fullName.value.trim().length > 0 || fbName.value.trim().length > 0) &&
+    !needsSalesHandler.value &&
+    !saving.value,
 );
 
-const saveAndNext = async () => {
+const useDuplicatePromptCustomer = (match) => {
+    const localMatch = customersList.value.find((c) => Number(c.id) === Number(match.id)) ?? match;
+    selectExistingCustomer(localMatch);
+    duplicatePrompt.value = null;
+};
+
+const saveAndNext = async (options = {}) => {
+    const confirmDuplicate = Boolean(options?.confirmDuplicate);
+    const confirmDuplicateOrder = Boolean(options?.confirmDuplicateOrder);
     if (!canSubmit.value) return;
     saving.value = true;
     submitError.value = '';
+    duplicatePrompt.value = null;
     lastSavedBanner.value = '';
 
     try {
@@ -484,6 +522,8 @@ const saveAndNext = async () => {
                 address: address.value.trim() || null,
                 landmark: landmark.value.trim() || null,
                 update_existing_customer: Boolean(updateExistingCustomer.value),
+                confirm_duplicate: confirmDuplicate,
+                confirm_duplicate_order: confirmDuplicateOrder,
                 ordered_at: dateNa.value ? 'N/A' : (orderedAt.value || getTodayLocal()),
                 status: orderStatus.value,
                 price_type: priceType.value,
@@ -504,6 +544,14 @@ const saveAndNext = async () => {
         });
 
         const data = await res.json();
+        if (res.status === 409 && data?.duplicate_type) {
+            duplicatePrompt.value = {
+                type: data.duplicate_type,
+                message: data.message || 'Possible duplicate detected.',
+                matches: Array.isArray(data.matches) ? data.matches : [],
+            };
+            return;
+        }
         if (!res.ok) {
             const firstErr = data?.errors ? Object.values(data.errors).flat()[0] : null;
             submitError.value = firstErr || data?.message || 'Unable to save entry. Check fields and try again.';
@@ -1009,6 +1057,17 @@ onBeforeUnmount(() => {
                             </Button>
                         </div>
 
+                        <div v-if="duplicateNameMatch" role="alert" class="alert alert-warning alert-soft py-2 text-xs">
+                            <AlertTriangle class="w-4 h-4 shrink-0" />
+                            <div class="flex-1">
+                                Matching customer name found: <strong>{{ duplicateNameMatch.full_name }}</strong>
+                                ({{ duplicateNameMatch.contact_no || 'No phone' }} · {{ duplicateNameMatch.address || 'No address' }})
+                            </div>
+                            <Button size="xs" variant="outline" @click="selectExistingCustomer(duplicateNameMatch)">
+                                Use Existing
+                            </Button>
+                        </div>
+
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Contact Number</legend>
                             <input
@@ -1215,16 +1274,19 @@ onBeforeUnmount(() => {
                             </fieldset>
                             <fieldset class="fieldset">
                                 <legend class="fieldset-legend text-xs font-semibold">
-                                    {{ isPickupContext ? 'Staff 1 · Selling (optional)' : 'Sales Handler (optional)' }}
+                                    {{ isPickupContext ? 'Staff 1 · Selling' : 'Sales Handler' }} <span class="text-error">*</span>
                                 </legend>
                                 <select
                                     v-model="personnelId"
-                                    class="select select-xs w-full bg-base-100 border-primary/30"
+                                    :class="[
+                                        'select select-xs w-full bg-base-100',
+                                        personnelId ? 'border-primary/30' : 'border-warning/80',
+                                    ]"
                                     @change="onPrimaryHandlerChange"
                                 >
-                                    <option value="">None (Assign later)</option>
+                                    <option value="">Select sales handler...</option>
                                     <option
-                                        v-for="person in personnel"
+                                        v-for="person in activePersonnel"
                                         :key="person.id"
                                         :value="person.id"
                                         :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
@@ -1240,7 +1302,7 @@ onBeforeUnmount(() => {
                                 <select v-model="secondaryPersonnelId" class="select select-xs w-full bg-base-100 border-primary/35">
                                     <option value="">None (1 staff only)</option>
                                     <option
-                                        v-for="person in personnel"
+                                        v-for="person in activePersonnel"
                                         :key="person.id"
                                         :value="person.id"
                                         :disabled="Boolean(personnelId) && Number(personnelId) === Number(person.id)"
@@ -1251,6 +1313,13 @@ onBeforeUnmount(() => {
                             </fieldset>
                         </div>
 
+                        <div
+                            v-if="needsSalesHandler"
+                            class="rounded-box bg-warning/15 border border-warning/40 px-3 py-2 text-xs font-medium text-base-content"
+                        >
+                            Please select a sales handler before saving this order.
+                        </div>
+
                         <div class="rounded-box border border-base-300 bg-base-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
                             <div v-if="cartItems.length > 0" class="text-xs space-y-0.5">
                                 <div class="text-base-content/75">
@@ -1259,6 +1328,12 @@ onBeforeUnmount(() => {
                                 </div>
                                 <div class="text-base-content/65">
                                     Est. Profit (before comm): <strong>{{ formatCurrency(orderTotals.estProfit) }}</strong>
+                                    <template v-if="orderTotals.estCommission > 0 && orderStatus === 'delivered'">
+                                        · Comm (from profit): <strong class="text-primary">{{ formatCurrency(orderTotals.estCommission) }}</strong>
+                                    </template>
+                                    <template v-else-if="orderTotals.estCommission > 0 && orderStatus !== 'cancelled'">
+                                        · Est. comm on delivery: <strong>{{ formatCurrency(orderTotals.estCommission) }}</strong>
+                                    </template>
                                 </div>
                             </div>
                             <div v-else class="text-xs text-base-content/70">
@@ -1404,7 +1479,17 @@ onBeforeUnmount(() => {
 
         <div class="lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-base-100/95 backdrop-blur border-t border-primary/20 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-lg flex items-center justify-between gap-2">
             <div class="min-w-0 text-xs">
-                <template v-if="cartItems.length > 0">
+                <template v-if="needsSalesHandler">
+                    <button
+                        type="button"
+                        class="text-left text-warning font-semibold truncate block w-full"
+                        @click="openSections.order = true"
+                    >
+                        Select sales handler first
+                    </button>
+                    <div class="text-[11px] text-base-content/65">Tap to open Order section</div>
+                </template>
+                <template v-else-if="cartItems.length > 0">
                     <div class="font-bold text-primary truncate">{{ formatCurrency(orderTotals.netTotal) }}</div>
                     <div class="text-[11px] text-base-content/70">{{ orderTotals.totalUnits }} plant(s) in cart</div>
                 </template>
@@ -1431,6 +1516,98 @@ onBeforeUnmount(() => {
                             : 'Save Customer'
                 }}
             </Button>
+        </div>
+
+        <!-- Duplicate Customer / Order Warning Dialog -->
+        <div v-if="duplicatePrompt" class="modal modal-open modal-bottom sm:modal-middle">
+            <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-warning/40 space-y-4">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                        <AlertTriangle class="w-5 h-5 text-warning shrink-0 mt-0.5" />
+                        <div>
+                            <h3 class="font-display text-sm sm:text-base uppercase text-warning">
+                                {{ duplicatePrompt.type === 'customer' ? 'Possible Duplicate Customer' : 'Possible Duplicate Order' }}
+                            </h3>
+                            <p class="text-xs text-base-content/75 mt-0.5">{{ duplicatePrompt.message }}</p>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-xs btn-square shrink-0" @click="duplicatePrompt = null">
+                        <X class="w-4 h-4" />
+                    </button>
+                </div>
+
+                <div v-if="duplicatePrompt.type === 'customer'" class="space-y-2">
+                    <div
+                        v-for="match in duplicatePrompt.matches"
+                        :key="match.id"
+                        class="rounded-box border border-base-300 bg-base-200/70 p-2.5 flex items-center justify-between gap-2 text-xs"
+                    >
+                        <div class="min-w-0">
+                            <div class="font-semibold text-base-content truncate">
+                                {{ match.full_name }}
+                                <span v-if="match.secondary_name" class="font-normal text-base-content/65">
+                                    ({{ match.secondary_name }})
+                                </span>
+                            </div>
+                            <div class="text-[11px] text-base-content/70 truncate">
+                                {{ isNaOrBlank(match.contact_no) ? 'No phone' : match.contact_no }}
+                                · {{ isNaOrBlank(match.address) ? 'No address' : match.address }}
+                                · {{ match.orders_count }} order(s)
+                            </div>
+                            <div class="flex flex-wrap gap-1 mt-1">
+                                <span
+                                    v-for="reason in match.reasons"
+                                    :key="reason"
+                                    class="badge badge-warning badge-xs font-medium"
+                                >
+                                    {{ reason }}
+                                </span>
+                            </div>
+                        </div>
+                        <Button size="xs" variant="primary" class="shrink-0" @click="useDuplicatePromptCustomer(match)">
+                            Use Existing
+                        </Button>
+                    </div>
+                </div>
+
+                <div v-else class="space-y-2">
+                    <div
+                        v-for="ord in duplicatePrompt.matches"
+                        :key="ord.id"
+                        class="rounded-box border border-base-300 bg-base-200/70 p-2.5 text-xs space-y-0.5"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-bold text-primary">Order #{{ ord.id }}</span>
+                            <span class="font-semibold text-base-content">{{ formatCurrency(ord.net_total) }}</span>
+                        </div>
+                        <div class="text-base-content/80">{{ ord.items_summary }}</div>
+                        <div class="text-[11px] text-base-content/65">Saved {{ ord.created_at_human }}</div>
+                    </div>
+                </div>
+
+                <div class="modal-action flex-wrap">
+                    <Button size="sm" variant="outline" @click="duplicatePrompt = null">Cancel</Button>
+                    <Button
+                        v-if="duplicatePrompt.type === 'customer'"
+                        size="sm"
+                        variant="secondary"
+                        :disabled="saving"
+                        @click="saveAndNext({ confirmDuplicate: true })"
+                    >
+                        Save as New Anyway
+                    </Button>
+                    <Button
+                        v-else
+                        size="sm"
+                        variant="secondary"
+                        :disabled="saving"
+                        @click="saveAndNext({ confirmDuplicateOrder: true })"
+                    >
+                        Save Order Anyway
+                    </Button>
+                </div>
+            </div>
+            <div class="modal-backdrop bg-black/45" @click="duplicatePrompt = null" />
         </div>
 
         <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />

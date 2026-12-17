@@ -636,9 +636,11 @@ class DeliveryService
             if ($delivery->status !== 'completed' && $delivery->sourcingItems->isNotEmpty()) {
                 foreach ($delivery->orders as $order) {
                     foreach ($order->items as $item) {
-                        $item->update([
-                            'cost_price' => $item->plant?->cost_price,
-                        ]);
+                        if ((int) $item->delivered_quantity === 0) {
+                            $item->update([
+                                'cost_price' => $item->plant?->cost_price,
+                            ]);
+                        }
                     }
                 }
             }
@@ -1070,7 +1072,7 @@ class DeliveryService
         foreach ($delivery->orders as $order) {
             foreach ($order->items as $item) {
                 $pid = (int) $item->plant_id;
-                if (array_key_exists($pid, $blendedCostByPlant)) {
+                if ((int) $item->delivered_quantity === 0 && array_key_exists($pid, $blendedCostByPlant)) {
                     $item->update(['cost_price' => $blendedCostByPlant[$pid]]);
                 }
             }
@@ -1116,11 +1118,13 @@ class DeliveryService
         $isHistoricalOrder = [];
         $totalThisTripByPlant = [];
         $unfulfilledQtyByPlant = [];
+        $freshDeliveryNeedByPlant = [];
         $unfulfilledItemsByPlant = [];
         $historicalItemsByPlant = [];
 
         foreach ($delivery->orders as $order) {
             $wasAlreadyDelivered = $order->status === 'delivered' && (bool) $order->stock_deducted;
+            $isPreviouslyDelivered = $order->status === 'delivered';
             $orderTripTotalQty = 0;
 
             foreach ($order->items as $item) {
@@ -1147,6 +1151,9 @@ class DeliveryService
                     if (! $isHistorical) {
                         $unfulfilledQtyByPlant[$pid] = ($unfulfilledQtyByPlant[$pid] ?? 0) + $qtyThisTrip;
                         $unfulfilledItemsByPlant[$pid][] = $item;
+                        if (! $isPreviouslyDelivered) {
+                            $freshDeliveryNeedByPlant[$pid] = ($freshDeliveryNeedByPlant[$pid] ?? 0) + $qtyThisTrip;
+                        }
                     } else {
                         $historicalItemsByPlant[$pid][] = $item;
                     }
@@ -1165,6 +1172,15 @@ class DeliveryService
 
         if ($activeOrders === []) {
             return;
+        }
+
+        // Block completion if any plant being newly delivered exceeds available own stock + external supplier sourcing
+        if ($freshDeliveryNeedByPlant !== []) {
+            $this->orderService->assertStockResolvedForPlants(
+                $freshDeliveryNeedByPlant,
+                $sourcedQtyByPlant,
+                'Assign external supplier(s), restock first, or reduce the delivered quantity for undelivered plants.'
+            );
         }
 
         // Consume FIFO & allocate blended external supplier costs strictly for units delivered on this trip
@@ -1249,19 +1265,11 @@ class DeliveryService
             }
         }
 
-        // Record exact per-trip line items + settle order commissions strictly from order profit (independent of delivery costs)
+        // Record exact per-trip line items + settle cumulative order commissions strictly from delivered order profit
         $hasSourcing = $delivery->sourcingItems->isNotEmpty();
-
-        $orderMetrics = [];
 
         foreach ($activeOrders as $order) {
             $order->refresh()->load('items.plant', 'personnel', 'secondaryPersonnel');
-
-            $fullGross = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-            );
-            $tripGross = 0.0;
-            $tripCost = 0.0;
 
             foreach ($order->items as $item) {
                 $qTrip = (int) ($qtyThisTripByItem[$item->id] ?? 0);
@@ -1270,8 +1278,6 @@ class DeliveryService
                 }
                 $uPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
                 $uCost = (float) ($tripItemCostById[$item->id] ?? $item->cost_price ?? $item->plant?->cost_price ?? 0);
-                $tripGross += $uPrice * $qTrip;
-                $tripCost += $uCost * $qTrip;
 
                 DeliveryOrderItem::create([
                     'delivery_id' => $delivery->id,
@@ -1284,64 +1290,44 @@ class DeliveryService
                 ]);
             }
 
-            $orderDiscount = (float) ($order->order_discount ?? 0);
-            $tripDiscount = $fullGross > 0 ? $orderDiscount * ($tripGross / $fullGross) : 0.0;
-            $tripNet = max(0.0, $tripGross - $tripDiscount);
-
-            $orderMetrics[$order->id] = [
-                'net_total' => $tripNet,
-                'total_cost' => $tripCost,
-            ];
-        }
-
-        foreach ($activeOrders as $order) {
-            $m = $orderMetrics[$order->id];
             $rawOrderedAt = trim((string) $order->ordered_at);
             $orderedAt = ($rawOrderedAt === '' || strtoupper($rawOrderedAt) === 'N/A')
                 ? $delivery->delivery_date
                 : $order->ordered_at;
 
-            $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
-            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
+            $commissionRate = $this->orderService->resolveOrderCommissionRate($order, false);
+            $secondaryCommissionRate = $this->orderService->resolveOrderCommissionRate($order, true);
 
             $wasHistorical = $isHistoricalOrder[$order->id] ?? false;
             $hasExistingCommission = (float) ($order->commission_amount ?? 0) > 0;
             $hasExistingSecondaryCommission = (float) ($order->secondary_commission_amount ?? 0) > 0;
 
-            if ($wasHistorical && ! $hasSourcing && $hasExistingCommission) {
+            $realized = $this->orderService->computeRealizedProfitMetrics($order, true);
+
+            if (($wasHistorical || ($order->status === 'delivered' && $order->personnel_id === null)) && ! $hasSourcing && $hasExistingCommission) {
                 $commissionAmount = (float) $order->commission_amount;
             } else {
-                $tripCommission = $this->orderService->computeCommissionAmount(
+                $commissionAmount = $this->orderService->computeCommissionAmount(
                     'delivered',
                     $order->personnel_id,
-                    $m['net_total'],
-                    $m['total_cost'],
+                    $realized['net_total'],
+                    $realized['total_cost'],
                     $commissionRate,
                     null,
                 );
-                $commissionAmount = $wasHistorical
-                    ? $tripCommission
-                    : round((float) ($order->commission_amount ?? 0) + $tripCommission, 2);
             }
 
             if ($wasHistorical && ! $hasSourcing && $hasExistingSecondaryCommission) {
                 $secondaryCommissionAmount = (float) $order->secondary_commission_amount;
             } else {
-                $tripSecondaryCommission = $this->orderService->computeCommissionAmount(
+                $secondaryCommissionAmount = $this->orderService->computeCommissionAmount(
                     'delivered',
                     $order->secondary_personnel_id,
-                    $m['net_total'],
-                    $m['total_cost'],
+                    $realized['net_total'],
+                    $realized['total_cost'],
                     $secondaryCommissionRate,
                     null,
                 );
-                $secondaryCommissionAmount = $wasHistorical
-                    ? $tripSecondaryCommission
-                    : round((float) ($order->secondary_commission_amount ?? 0) + $tripSecondaryCommission, 2);
             }
 
             $allFulfilled = $order->items->every(

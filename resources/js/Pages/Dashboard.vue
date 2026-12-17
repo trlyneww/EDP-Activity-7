@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { Head, router } from '@inertiajs/vue3';
+import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Badge from '@/Components/ui/Badge.vue';
@@ -18,6 +18,7 @@ import {
     AlertTriangle,
     Users,
     Award,
+    ChevronRight,
 } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -334,20 +335,24 @@ const selectStatus = (status) => {
                 <div v-if="analytics.top_personnel.length === 0" class="text-sm text-base-content/65">
                     No personnel assigned to orders yet.
                 </div>
-                <div v-else class="space-y-3">
-                    <div
+                <div v-else class="space-y-1">
+                    <Link
                         v-for="person in analytics.top_personnel"
                         :key="person.id"
-                        class="flex items-center justify-between text-sm border-b border-primary/10 pb-2.5 last:border-0 last:pb-0"
+                        :href="`/personnel/${person.id}`"
+                        class="flex items-center justify-between text-sm rounded-box px-2 py-2 -mx-2 border-b border-primary/10 last:border-0 hover:bg-base-200/70 transition-colors group"
                     >
                         <div class="min-w-0 pr-3">
-                            <div class="font-semibold text-base-content truncate">{{ person.full_name }}</div>
+                            <div class="font-semibold text-base-content group-hover:text-primary truncate">{{ person.full_name }}</div>
                             <div class="text-xs text-base-content/65">{{ person.order_count }} assigned orders</div>
                         </div>
-                        <div class="font-semibold text-primary shrink-0">
-                            {{ formatCurrency(person.commission_total) }}
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <span class="font-semibold text-primary">
+                                {{ formatCurrency(person.commission_total) }}
+                            </span>
+                            <ChevronRight class="w-3.5 h-3.5 text-base-content/40 group-hover:text-primary transition-colors" />
                         </div>
-                    </div>
+                    </Link>
                 </div>
             </Card>
 

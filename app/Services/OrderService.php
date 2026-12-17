@@ -48,6 +48,19 @@ class OrderService
             $plantIds = collect($rawItems)->pluck('plant_id')->unique()->all();
             $plants = Plant::query()->whereIn('id', $plantIds)->get()->keyBy('id');
 
+            if ($shouldDeductStock && $rawItems !== []) {
+                $needByPlant = [];
+                foreach ($rawItems as $item) {
+                    $pid = (int) $item['plant_id'];
+                    $needByPlant[$pid] = ($needByPlant[$pid] ?? 0) + (int) $item['quantity'];
+                }
+                $this->assertStockResolvedForPlants(
+                    $needByPlant,
+                    [],
+                    'Save as Waiting Delivery or Will Pickup first, then use Mark Delivered or Delivery Schedules to assign external supplier(s) (or restock first).'
+                );
+            }
+
             $gross = 0.0;
             $totalCost = 0.0;
             $preparedItems = [];
@@ -109,7 +122,7 @@ class OrderService
                 $data['secondary_commission_amount'] ?? null
             );
 
-            $orderedAt = $data['ordered_at'] ?: now()->toDateString();
+            $orderedAt = ! empty($data['ordered_at']) ? $data['ordered_at'] : now()->toDateString();
             $deliveredAt = $status === 'delivered'
                 ? ($data['delivered_at'] ?? (trim((string) $orderedAt) !== '' && strtoupper((string) $orderedAt) !== 'N/A' ? $orderedAt : now()->toDateString()))
                 : null;
@@ -232,6 +245,19 @@ class OrderService
                 $plantIds = collect($rawItems)->pluck('plant_id')->unique()->all();
                 $plants = Plant::query()->whereIn('id', $plantIds)->get()->keyBy('id');
 
+                if ($shouldDeductStock && $order->status !== 'delivered' && $rawItems !== []) {
+                    $needByPlant = [];
+                    foreach ($rawItems as $item) {
+                        $pid = (int) $item['plant_id'];
+                        $needByPlant[$pid] = ($needByPlant[$pid] ?? 0) + (int) $item['quantity'];
+                    }
+                    $this->assertStockResolvedForPlants(
+                        $needByPlant,
+                        [],
+                        'Keep as Waiting Delivery or Will Pickup, then use Mark Delivered or Delivery Schedules to assign external supplier(s) (or restock first).'
+                    );
+                }
+
                 $gross = 0.0;
                 $totalCost = 0.0;
                 foreach ($rawItems as $item) {
@@ -288,6 +314,18 @@ class OrderService
             } else {
                 $order->load('items.plant');
                 if (! $currentlyDeducted && $shouldDeductStock) {
+                    if ($order->status !== 'delivered') {
+                        $needByPlant = [];
+                        foreach ($order->items as $existingItem) {
+                            $pid = (int) $existingItem->plant_id;
+                            $needByPlant[$pid] = ($needByPlant[$pid] ?? 0) + (int) $existingItem->quantity;
+                        }
+                        $this->assertStockResolvedForPlants(
+                            $needByPlant,
+                            [],
+                            'Use Mark Delivered or Delivery Schedules to assign external supplier(s) (or restock first).'
+                        );
+                    }
                     foreach ($order->items as $existingItem) {
                         if (! $existingItem->plant) {
                             continue;
@@ -398,15 +436,61 @@ class OrderService
         });
     }
 
-    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null, array $staffOverrides = []): Order
+    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null, array $staffOverrides = [], array $sourcingRows = []): Order
     {
-        return DB::transaction(function () use ($order, $status, $deliveredAt, $staffOverrides): Order {
+        return DB::transaction(function () use ($order, $status, $deliveredAt, $staffOverrides, $sourcingRows): Order {
             $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel', 'delivery');
 
             $stockDeducted = (bool) $order->stock_deducted;
             $affectedDeliveryIds = [];
 
             if ($status === 'delivered') {
+                $needByPlant = [];
+                foreach ($order->items as $item) {
+                    if (! $item->plant) {
+                        continue;
+                    }
+                    $qty = (int) $item->quantity;
+                    $alreadyDelivered = $stockDeducted ? (int) $item->delivered_quantity : 0;
+                    $remaining = max(0, $qty - $alreadyDelivered);
+                    if ($remaining > 0) {
+                        $pid = (int) $item->plant_id;
+                        $needByPlant[$pid] = ($needByPlant[$pid] ?? 0) + $remaining;
+                    }
+                }
+
+                $sourcedQtyByPlant = [];
+                $sourcedCostByPlant = [];
+                foreach ($sourcingRows as $row) {
+                    $pid = (int) ($row['plant_id'] ?? 0);
+                    $sid = (int) ($row['supplier_id'] ?? 0);
+                    $sQty = (int) ($row['quantity'] ?? 0);
+                    $sUnitCost = round(max(0.0, (float) ($row['unit_cost'] ?? 0)), 2);
+                    if ($pid <= 0 || $sid <= 0 || $sQty <= 0) {
+                        continue;
+                    }
+                    $sourcedQtyByPlant[$pid] = ($sourcedQtyByPlant[$pid] ?? 0) + $sQty;
+                    $sourcedCostByPlant[$pid] = ($sourcedCostByPlant[$pid] ?? 0.0) + round($sQty * $sUnitCost, 2);
+
+                    $maxNeeded = $needByPlant[$pid] ?? 0;
+                    if ($maxNeeded <= 0 || $sourcedQtyByPlant[$pid] > $maxNeeded) {
+                        throw ValidationException::withMessages([
+                            'sourcing' => 'Total sourced quantity across suppliers cannot exceed the plant quantity needed for this order.',
+                        ]);
+                    }
+                }
+
+                if ($order->status !== 'delivered' && $needByPlant !== []) {
+                    $this->assertStockResolvedForPlants(
+                        $needByPlant,
+                        $sourcedQtyByPlant,
+                        'Assign external supplier(s) below or restock first before marking this order delivered.'
+                    );
+                }
+
+                $remainingSourcedQtyByPlant = $sourcedQtyByPlant;
+                $remainingSourcedCostByPlant = $sourcedCostByPlant;
+
                 foreach ($order->items as $item) {
                     if (! $item->plant) {
                         continue;
@@ -416,10 +500,26 @@ class OrderService
                     $remaining = max(0, $qty - $alreadyDelivered);
 
                     if ($remaining > 0) {
+                        $pid = (int) $item->plant_id;
+                        $availSourcedQty = (int) ($remainingSourcedQtyByPlant[$pid] ?? 0);
+                        $sourcedForItem = min($remaining, $availSourcedQty);
+                        $sourcedCostForItem = 0.0;
+                        if ($sourcedForItem > 0 && $availSourcedQty > 0) {
+                            $availSourcedCost = (float) ($remainingSourcedCostByPlant[$pid] ?? 0.0);
+                            $sourcedCostForItem = $sourcedForItem >= $availSourcedQty
+                                ? $availSourcedCost
+                                : round($availSourcedCost * ($sourcedForItem / $availSourcedQty), 2);
+                            $remainingSourcedQtyByPlant[$pid] = $availSourcedQty - $sourcedForItem;
+                            $remainingSourcedCostByPlant[$pid] = max(0.0, round($availSourcedCost - $sourcedCostForItem, 2));
+                        }
+
+                        $ownNeededForItem = max(0, $remaining - $sourcedForItem);
                         $fallbackCost = (float) ($item->plant->cost_price ?? 0);
-                        $fifo = $this->stockLots->consumeFifo($item->plant, $remaining);
-                        $unfulfilled = max(0, $remaining - $fifo['deducted_qty']);
-                        $newDeltaCost = $fifo['total_cost'] + ($unfulfilled * $fallbackCost);
+                        $fifo = $ownNeededForItem > 0
+                            ? $this->stockLots->consumeFifo($item->plant, $ownNeededForItem)
+                            : ['deducted_qty' => 0, 'total_cost' => 0.0, 'allocations' => []];
+                        $unfulfilledOwn = max(0, $ownNeededForItem - $fifo['deducted_qty']);
+                        $newDeltaCost = $fifo['total_cost'] + ($unfulfilledOwn * $fallbackCost) + $sourcedCostForItem;
                         $prevCostTotal = $alreadyDelivered * (float) ($item->cost_price ?? $fallbackCost);
                         $blendedUnitCost = $qty > 0 ? round(($prevCostTotal + $newDeltaCost) / $qty, 2) : $fallbackCost;
 
@@ -478,13 +578,17 @@ class OrderService
                 $priceTypeChangedToPickup = true;
             }
 
-            $gross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity);
-            $totalCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity);
-            $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
+            $isPartialStatus = $status === 'partially_delivered';
+            $realizedMetrics = in_array($status, ['delivered', 'partially_delivered'], true)
+                ? $this->computeRealizedProfitMetrics($order, $isPartialStatus)
+                : ['delivered_qty' => 0, 'net_total' => 0.0, 'total_cost' => 0.0, 'order_profit' => 0.0];
+            $netTotal = $realizedMetrics['net_total'];
+            $totalCost = $realizedMetrics['total_cost'];
+            $hasRealizedDelivery = $status === 'delivered' || ($isPartialStatus && $realizedMetrics['delivered_qty'] > 0);
 
             $primaryStaffOverridden = false;
             $personnelId = $order->personnel_id;
-            $commissionRate = (float) ($order->commission_rate ?? 0.10);
+            $commissionRate = $this->resolveOrderCommissionRate($order, false);
             if (array_key_exists('personnel_id', $staffOverrides)) {
                 $nextPid = ! empty($staffOverrides['personnel_id']) ? (int) $staffOverrides['personnel_id'] : null;
                 if ($nextPid !== $personnelId) {
@@ -510,7 +614,7 @@ class OrderService
 
             $secondaryStaffOverridden = false;
             $secondaryPersonnelId = $order->secondary_personnel_id;
-            $secondaryCommissionRate = (float) ($order->secondary_commission_rate ?? 0.0);
+            $secondaryCommissionRate = $this->resolveOrderCommissionRate($order, true);
             if (array_key_exists('secondary_personnel_id', $staffOverrides)) {
                 $nextSpid = ! empty($staffOverrides['secondary_personnel_id']) ? (int) $staffOverrides['secondary_personnel_id'] : null;
                 if ($nextSpid !== null && $nextSpid === $personnelId) {
@@ -539,17 +643,17 @@ class OrderService
                 $secondaryCommissionRate = $nextSRate;
             }
 
-            if (in_array($status, ['delivered', 'partially_delivered'], true)) {
+            if ($hasRealizedDelivery) {
                 if ($personnelId !== null) {
-                    $commissionAmount = (! $primaryStaffOverridden && $order->status === 'delivered' && (float) $order->commission_amount > 0)
+                    $commissionAmount = (! $primaryStaffOverridden && $status === 'delivered' && $order->status === 'delivered' && (float) $order->commission_amount > 0)
                         ? (float) $order->commission_amount
                         : $this->computeCommissionAmount('delivered', $personnelId, $netTotal, $totalCost, $commissionRate, null);
                 } else {
-                    $commissionAmount = $primaryStaffOverridden ? 0.0 : (float) ($order->commission_amount ?? 0);
+                    $commissionAmount = ($primaryStaffOverridden || $isPartialStatus) ? 0.0 : (float) ($order->commission_amount ?? 0);
                 }
 
                 if ($secondaryPersonnelId !== null) {
-                    $secondaryCommissionAmount = (! $secondaryStaffOverridden && $order->status === 'delivered' && (float) $order->secondary_commission_amount > 0)
+                    $secondaryCommissionAmount = (! $secondaryStaffOverridden && $status === 'delivered' && $order->status === 'delivered' && (float) $order->secondary_commission_amount > 0)
                         ? (float) $order->secondary_commission_amount
                         : $this->computeCommissionAmount('delivered', $secondaryPersonnelId, $netTotal, $totalCost, $secondaryCommissionRate, null);
                 } else {
@@ -603,6 +707,27 @@ class OrderService
             $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel', 'delivery');
             $affectedDeliveryIds = [];
 
+            // Pre-check stock availability for any net increases in delivered quantities
+            $netIncreaseByPlant = [];
+            foreach ($order->items as $item) {
+                $maxQty = (int) $item->quantity;
+                $target = array_key_exists($item->id, $deliveredByItemId)
+                    ? max(0, min($maxQty, (int) $deliveredByItemId[$item->id]))
+                    : (int) $item->delivered_quantity;
+                $current = (int) $item->delivered_quantity;
+                if ($target > $current && $item->plant) {
+                    $pid = (int) $item->plant_id;
+                    $netIncreaseByPlant[$pid] = ($netIncreaseByPlant[$pid] ?? 0) + ($target - $current);
+                }
+            }
+            if ($netIncreaseByPlant !== []) {
+                $this->assertStockResolvedForPlants(
+                    $netIncreaseByPlant,
+                    [],
+                    'Restock first or use Mark Delivered / Delivery Schedules to assign external supplier(s).'
+                );
+            }
+
             foreach ($order->items as $item) {
                 $maxQty = (int) $item->quantity;
                 $target = array_key_exists($item->id, $deliveredByItemId)
@@ -638,10 +763,23 @@ class OrderService
                 } elseif ($target < $current) {
                     $delta = $current - $target;
                     $restored = $this->stockLots->restorePartialAllocations($item, $delta);
+                    $nextUnitCost = $item->cost_price;
+                    if ($target === 0) {
+                        $nextUnitCost = $item->plant?->cost_price;
+                    } else {
+                        $remainingAllocs = $item->lotAllocations()->get();
+                        if ($remainingAllocs->isNotEmpty()) {
+                            $allocQty = (int) $remainingAllocs->sum('quantity');
+                            $allocCost = (float) $remainingAllocs->sum(fn ($a) => (int) $a->quantity * (float) $a->unit_cost);
+                            $fallbackCost = (float) ($item->plant?->cost_price ?? $item->cost_price ?? 0);
+                            $unallocated = max(0, $target - $allocQty);
+                            $nextUnitCost = round(($allocCost + ($unallocated * $fallbackCost)) / $target, 2);
+                        }
+                    }
                     $item->update([
                         'delivered_quantity' => $target,
                         'stock_deducted_qty' => max(0, (int) ($item->stock_deducted_qty ?? 0) - $restored),
-                        'cost_price' => $target === 0 ? $item->plant?->cost_price : $item->cost_price,
+                        'cost_price' => $nextUnitCost,
                     ]);
                 }
             }
@@ -662,31 +800,15 @@ class OrderService
                 $stockDeducted = false;
             }
 
-            $fullGross = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-            );
-            $deliveredGross = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->delivered_quantity
-            );
-            $deliveredCost = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->delivered_quantity
-            );
-            $orderDiscount = (float) ($order->order_discount ?? 0);
-            $appliedDiscount = $fullGross > 0 ? $orderDiscount * ($deliveredGross / $fullGross) : 0.0;
-            $deliveredNet = max(0.0, $deliveredGross - $appliedDiscount);
-
-            $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
-            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
+            $metrics = $this->computeRealizedProfitMetrics($order, true);
+            $commissionRate = $this->resolveOrderCommissionRate($order, false);
+            $secondaryCommissionRate = $this->resolveOrderCommissionRate($order, true);
 
             $commissionAmount = $totalDelivered > 0
-                ? $this->computeCommissionAmount('delivered', $order->personnel_id, $deliveredNet, $deliveredCost, $commissionRate, null)
+                ? $this->computeCommissionAmount('delivered', $order->personnel_id, $metrics['net_total'], $metrics['total_cost'], $commissionRate, null)
                 : 0.0;
             $secondaryCommissionAmount = $totalDelivered > 0
-                ? $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $deliveredNet, $deliveredCost, $secondaryCommissionRate, null)
+                ? $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $metrics['net_total'], $metrics['total_cost'], $secondaryCommissionRate, null)
                 : 0.0;
 
             $updates = [
@@ -751,26 +873,16 @@ class OrderService
 
             $order->refresh()->load('items.plant', 'personnel', 'secondaryPersonnel');
 
-            $gross = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
-            );
-            $totalCost = (float) $order->items->sum(
-                fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
-            );
-            $netTotal = max(0.0, $gross - (float) ($order->order_discount ?? 0));
-            $commissionRate = $order->personnel?->role === 'family_helper' && (float) ($order->personnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->commission_rate ?? $order->personnel?->default_commission_rate ?? 0.10);
-            $secondaryCommissionRate = $order->secondaryPersonnel?->role === 'family_helper' && (float) ($order->secondaryPersonnel->default_commission_rate ?? 0) <= 0.0
-                ? 0.0
-                : (float) ($order->secondary_commission_rate ?? $order->secondaryPersonnel?->default_commission_rate ?? 0.0);
+            $metrics = $this->computeRealizedProfitMetrics($order, false);
+            $commissionRate = $this->resolveOrderCommissionRate($order, false);
+            $secondaryCommissionRate = $this->resolveOrderCommissionRate($order, true);
 
-            $commissionAmount = $order->commission_amount > 0
-                ? (float) $order->commission_amount
-                : $this->computeCommissionAmount('delivered', $order->personnel_id, $netTotal, $totalCost, $commissionRate, null);
-            $secondaryCommissionAmount = $order->secondary_commission_amount > 0
-                ? (float) $order->secondary_commission_amount
-                : $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $netTotal, $totalCost, $secondaryCommissionRate, null);
+            $commissionAmount = $order->personnel_id !== null
+                ? $this->computeCommissionAmount('delivered', $order->personnel_id, $metrics['net_total'], $metrics['total_cost'], $commissionRate, null)
+                : (float) ($order->commission_amount ?? 0);
+            $secondaryCommissionAmount = $order->secondary_personnel_id !== null
+                ? $this->computeCommissionAmount('delivered', $order->secondary_personnel_id, $metrics['net_total'], $metrics['total_cost'], $secondaryCommissionRate, null)
+                : 0.0;
 
             $order->update([
                 'status' => 'delivered',
@@ -782,6 +894,71 @@ class OrderService
 
             return $order->fresh(['customer', 'personnel', 'secondaryPersonnel', 'items.plant', 'items.lotAllocations.supplier']);
         });
+    }
+
+    /**
+     * Resolve the commission rate saved on an order (respecting custom per-order overrides),
+     * falling back to the assigned staff member's default commission rate.
+     */
+    public function resolveOrderCommissionRate(Order $order, bool $secondary = false): float
+    {
+        if ($secondary) {
+            if ($order->secondary_personnel_id === null) {
+                return 0.0;
+            }
+            if ($order->secondary_commission_rate !== null && $order->secondary_commission_rate !== '') {
+                return max(0.0, min(1.0, (float) $order->secondary_commission_rate));
+            }
+
+            return max(0.0, min(1.0, (float) ($order->secondaryPersonnel?->default_commission_rate ?? 0.0)));
+        }
+
+        if ($order->personnel_id === null) {
+            return 0.0;
+        }
+        if ($order->commission_rate !== null && $order->commission_rate !== '') {
+            return max(0.0, min(1.0, (float) $order->commission_rate));
+        }
+
+        return max(0.0, min(1.0, (float) ($order->personnel?->default_commission_rate ?? 0.10)));
+    }
+
+    /**
+     * Compute realized order sales, plant cost, and profit strictly from delivered quantities
+     * (applying proportional order discounts for partial deliveries).
+     *
+     * @return array{delivered_qty: int, net_total: float, total_cost: float, order_profit: float}
+     */
+    public function computeRealizedProfitMetrics(Order $order, bool $useDeliveredQty = false): array
+    {
+        $order->loadMissing('items.plant');
+
+        $fullGross = (float) $order->items->sum(
+            fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
+        );
+        $effectiveGross = (float) $order->items->sum(
+            fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * ($useDeliveredQty ? (int) $i->delivered_quantity : (int) $i->quantity)
+        );
+        $effectiveCost = (float) $order->items->sum(
+            fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * ($useDeliveredQty ? (int) $i->delivered_quantity : (int) $i->quantity)
+        );
+        $deliveredQty = (int) $order->items->sum(
+            fn (OrderItem $i) => $useDeliveredQty ? (int) $i->delivered_quantity : (int) $i->quantity
+        );
+
+        $discount = (float) ($order->order_discount ?? 0);
+        $appliedDiscount = $useDeliveredQty
+            ? ($fullGross > 0 ? $discount * ($effectiveGross / $fullGross) : 0.0)
+            : $discount;
+        $netTotal = max(0.0, $effectiveGross - $appliedDiscount);
+        $orderProfit = max(0.0, $netTotal - $effectiveCost);
+
+        return [
+            'delivered_qty' => $deliveredQty,
+            'net_total' => $netTotal,
+            'total_cost' => $effectiveCost,
+            'order_profit' => $orderProfit,
+        ];
     }
 
     public function resolvePersonnelCommissionRate(?int $personnelId, mixed $explicitRate = null): float
@@ -798,6 +975,50 @@ class OrderService
         }
 
         return 0.10;
+    }
+
+    /**
+     * Block delivery completion whenever any plant being delivered exceeds available own stock + external supplier sourcing.
+     *
+     * @param  array<int, int>  $needByPlant
+     * @param  array<int, int>  $sourcedQtyByPlant
+     */
+    public function assertStockResolvedForPlants(array $needByPlant, array $sourcedQtyByPlant = [], string $actionHint = ''): void
+    {
+        $plantIds = array_values(array_unique(array_filter(array_map('intval', array_keys($needByPlant)), fn (int $id) => $id > 0)));
+        if ($plantIds === []) {
+            return;
+        }
+
+        $plants = Plant::query()->whereIn('id', $plantIds)->get(['id', 'name', 'stock_quantity'])->keyBy('id');
+        $shortages = [];
+
+        foreach ($needByPlant as $pid => $rawNeed) {
+            $need = max(0, (int) $rawNeed);
+            if ($need <= 0) {
+                continue;
+            }
+            $plant = $plants->get((int) $pid);
+            $availableStock = max(0, (int) ($plant?->stock_quantity ?? 0));
+            $sourced = min($need, max(0, (int) ($sourcedQtyByPlant[(int) $pid] ?? 0)));
+            $unresolved = max(0, $need - $availableStock - $sourced);
+
+            if ($unresolved > 0) {
+                $name = $plant?->name ?? "Plant #{$pid}";
+                $detail = $sourced > 0
+                    ? "{$name} (need {$need}, stock {$availableStock}, sourced {$sourced} — {$unresolved} unresolved)"
+                    : "{$name} (need {$need}, stock {$availableStock} — {$unresolved} short)";
+                $shortages[] = $detail;
+            }
+        }
+
+        if ($shortages !== []) {
+            $hint = trim($actionHint) !== '' ? ' '.trim($actionHint) : '';
+
+            throw ValidationException::withMessages([
+                'sourcing' => 'Cannot mark delivered until all short-stock / 0-stock plant suppliers are resolved: '.implode('; ', $shortages).'.'.$hint,
+            ]);
+        }
     }
 
     public function computeCommissionAmount(

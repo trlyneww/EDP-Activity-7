@@ -101,7 +101,7 @@ class DeliveryScheduleTest extends TestCase
             'name' => 'Guimaras Mango',
             'price' => 200,
             'cost_price' => 100,
-            'stock_quantity' => 5,
+            'stock_quantity' => 12,
         ]);
 
         $custWait = Customer::create(['first_name' => 'Ana', 'last_name' => 'Cruz', 'address' => 'Albay, Legazpi', 'lead_status' => 'converted']);
@@ -182,7 +182,7 @@ class DeliveryScheduleTest extends TestCase
         $this->assertEquals(0.0, (float) $waitingOrder->fresh()->commission_amount);
 
         // Stock must NOT be touched when scheduling (deducted only upon completion)
-        $this->assertSame(5, $plant->fresh()->stock_quantity);
+        $this->assertSame(12, $plant->fresh()->stock_quantity);
 
         // 3. Complete the scheduled delivery with driver assigned -> preserves Sales Handler on orders, records driver_fee + other_expenses, calculates commission on profit after delivery costs
         $this->actingAs($user)
@@ -219,7 +219,7 @@ class DeliveryScheduleTest extends TestCase
         $completedTripData = $listedTrips->firstWhere('id', $scheduled->id);
         $this->assertEquals(600.0, (float) $completedTripData['total_profit']);
         $this->assertArrayNotHasKey('total_commission', $completedTripData);
-        // Completing the delivery deducts available nursery stock (5 needed >= 5 available -> 0 remaining)
+        // Completing the delivery deducts nursery stock (12 delivered from 12 available -> 0 remaining)
         $this->assertSame(0, $plant->fresh()->stock_quantity);
 
         // 4. Backfill an unbatched historical delivered order directly as completed

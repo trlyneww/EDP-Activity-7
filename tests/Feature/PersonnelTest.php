@@ -217,4 +217,188 @@ class PersonnelTest extends TestCase
 
         $this->assertSame('inactive', $person->fresh()->status);
     }
+
+    public function test_personnel_earnings_profile_shows_primary_secondary_commissions_driver_trips_monthly_breakdown_and_csv_export(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+
+        $seller = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $attendant = Personnel::create([
+            'first_name' => 'CJ',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.05,
+            'status' => 'active',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Kuya',
+            'last_name' => 'Orgo',
+            'role' => 'driver',
+            'default_commission_rate' => 0.0,
+            'default_trip_fee' => 1000,
+            'status' => 'active',
+        ]);
+
+        $class = Classification::create(['name' => 'Fruit']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Rambutan',
+            'price' => 500,
+            'cost_price' => 200,
+            'stock_quantity' => 50,
+        ]);
+        $customer = Customer::create(['first_name' => 'Elena', 'last_name' => 'Cruz', 'lead_status' => 'converted']);
+
+        // Nov delivered pick-up order with 2 staff: gross 2000, cost 800, profit 1200
+        $oNov = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $seller->id,
+            'secondary_personnel_id' => $attendant->id,
+            'ordered_at' => '2026-11-15',
+            'delivered_at' => '2026-11-15',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 120,
+            'secondary_commission_rate' => 0.05,
+            'secondary_commission_amount' => 60,
+        ]);
+        $oNov->items()->create(['plant_id' => $plant->id, 'quantity' => 4, 'unit_price' => 500, 'cost_price' => 200]);
+
+        // Dec delivered order for seller: gross 1000, cost 400, profit 600
+        $oDec = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $seller->id,
+            'ordered_at' => '2026-12-05',
+            'delivered_at' => '2026-12-05',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 60,
+        ]);
+        $oDec->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 500, 'cost_price' => 200]);
+
+        // Dec pending order for seller: earns 0 until delivered, projected 60
+        $oPending = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $seller->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 0,
+        ]);
+        $oPending->items()->create(['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 500, 'cost_price' => 200]);
+
+        // Driver trips: 1 completed, 1 scheduled
+        \App\Models\Delivery::create([
+            'delivery_date' => '2026-12-05',
+            'area' => 'Naga',
+            'personnel_id' => $driver->id,
+            'driver_fee' => 1000,
+            'other_expenses' => 150,
+            'status' => 'completed',
+        ]);
+        \App\Models\Delivery::create([
+            'delivery_date' => '2026-12-12',
+            'area' => 'Legazpi',
+            'personnel_id' => $driver->id,
+            'driver_fee' => 1000,
+            'other_expenses' => 0,
+            'status' => 'scheduled',
+        ]);
+
+        // Full all-time profile for primary seller
+        $this->actingAs($user)
+            ->get("/personnel/{$seller->id}")
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Personnel/Show')
+                ->where('person.full_name', 'Blanidel Tuazon')
+                ->where('summary.orders_count', 2)
+                ->where('summary.pending_orders_count', 1)
+                ->where('summary.eligible_profit', 1800)
+                ->where('summary.commission_total', 180)
+                ->where('summary.projected_commission_total', 60)
+                ->where('summary.total_earnings', 180)
+                ->where('lifetime.total_earnings', 180)
+                ->has('monthlyBreakdown', 2)
+                ->where('monthlyBreakdown.0.month', '2026-12')
+                ->where('monthlyBreakdown.0.commission_total', 60)
+                ->where('monthlyBreakdown.1.month', '2026-11')
+                ->where('monthlyBreakdown.1.commission_total', 120)
+                ->has('commissionHistory', 3)
+                ->where('commissionHistory.0.order_id', $oPending->id)
+                ->where('commissionHistory.0.is_realized', false)
+                ->where('commissionHistory.0.is_pending', true)
+                ->where('commissionHistory.0.commission_amount', 0)
+                ->where('commissionHistory.0.projected_commission', 60)
+                ->where('commissionHistory.2.order_id', $oNov->id)
+                ->where('commissionHistory.2.assignment_role', 'primary')
+                ->where('commissionHistory.2.co_staff_name', 'CJ Tuazon')
+            );
+
+        // Date-filtered profile keeps lifetime totals intact while narrowing period summary
+        $this->actingAs($user)
+            ->get("/personnel/{$seller->id}?date_from=2026-12-01&date_to=2026-12-31")
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.orders_count', 1)
+                ->where('summary.commission_total', 60)
+                ->where('summary.total_earnings', 60)
+                ->where('lifetime.orders_count', 2)
+                ->where('lifetime.commission_total', 180)
+                ->where('lifetime.total_earnings', 180)
+                ->has('commissionHistory', 2)
+            );
+
+        // Secondary pick-up staff sees their own commission history & role
+        $this->actingAs($user)
+            ->get("/personnel/{$attendant->id}")
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.orders_count', 1)
+                ->where('summary.commission_total', 60)
+                ->where('summary.total_earnings', 60)
+                ->has('commissionHistory', 1)
+                ->where('commissionHistory.0.assignment_role', 'secondary')
+                ->where('commissionHistory.0.co_staff_name', 'Blanidel Tuazon')
+                ->where('commissionHistory.0.commission_amount', 60)
+            );
+
+        // Driver profile shows completed fees only in totals while listing both trips
+        $this->actingAs($user)
+            ->get("/personnel/{$driver->id}")
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.trips_count', 1)
+                ->where('summary.driver_fee_total', 1000)
+                ->where('summary.total_earnings', 1000)
+                ->has('tripHistory', 2)
+            );
+
+        // CSV export contains realized commissions in the active date filter only
+        $csvResponse = $this->actingAs($user)
+            ->get("/personnel/{$seller->id}/export/csv?date_from=2026-12-01&date_to=2026-12-31");
+
+        $csvResponse->assertStatus(200);
+        $this->assertStringContainsString('text/csv', (string) $csvResponse->headers->get('Content-Type'));
+        $csvContent = (string) $csvResponse->getContent();
+        $this->assertStringContainsString('Blanidel Tuazon', $csvContent);
+        $this->assertStringContainsString("#{$oDec->id}", $csvContent);
+        $this->assertStringNotContainsString("#{$oNov->id}", $csvContent);
+        $this->assertStringNotContainsString("#{$oPending->id}", $csvContent);
+    }
 }

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
 import Button from '@/Components/ui/Button.vue';
@@ -18,7 +18,7 @@ import {
     PERSONNEL_ROLE_LABELS,
     PERSONNEL_ROLE_BADGE_VARIANT,
 } from '@/lib/statusStyles';
-import { Calculator, Check, Plus, Search, Edit3, Trash2, X, Phone } from 'lucide-vue-next';
+import { Calculator, Check, Eye, Plus, Search, Edit3, Trash2, X, Phone } from 'lucide-vue-next';
 
 const props = defineProps({
     personnel: { type: Array, required: true },
@@ -79,6 +79,7 @@ const onRoleChange = () => {
 const openCreate = () => {
     editingId.value = null;
     form.reset();
+    form.clearErrors();
     form.role = 'sales_handler';
     commissionPercent.value = 10;
     form.default_commission_rate = 0.1;
@@ -89,6 +90,7 @@ const openCreate = () => {
 
 const openEdit = (p) => {
     editingId.value = p.id;
+    form.clearErrors();
     form.first_name = p.first_name;
     form.last_name = p.last_name;
     form.role = p.role ?? 'sales_handler';
@@ -188,6 +190,14 @@ const clearDateFilters = () => {
     dateFrom.value = '';
     dateTo.value = '';
     applyFilters();
+};
+
+const profileHref = (personId) => {
+    const params = new URLSearchParams();
+    if (dateFrom.value) params.set('date_from', dateFrom.value);
+    if (dateTo.value) params.set('date_to', dateTo.value);
+    const qs = params.toString();
+    return qs ? `/personnel/${personId}?${qs}` : `/personnel/${personId}`;
 };
 
 const descDefaultCols = new Set(['orders_count', 'trips_count', 'net_sales', 'commission_total', 'driver_fee_total', 'total_earnings']);
@@ -433,7 +443,12 @@ const personnelStats = computed(() => [
                     <div class="flex items-start justify-between gap-2">
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-1.5">
-                                <span class="font-semibold text-base-content">{{ p.full_name }}</span>
+                                <Link
+                                    :href="profileHref(p.id)"
+                                    class="font-semibold text-base-content hover:text-primary hover:underline"
+                                >
+                                    {{ p.full_name }}
+                                </Link>
                                 <Badge :variant="PERSONNEL_ROLE_BADGE_VARIANT[p.role] ?? 'default'">
                                     {{ PERSONNEL_ROLE_LABELS[p.role] ?? p.role }}
                                 </Badge>
@@ -485,6 +500,14 @@ const personnelStats = computed(() => [
                         />
 
                         <div class="flex items-center gap-1">
+                            <Link
+                                :href="profileHref(p.id)"
+                                class="btn btn-ghost btn-xs gap-1 text-primary"
+                                title="View Earnings Profile"
+                            >
+                                <Eye class="w-4 h-4" />
+                                <span>Profile</span>
+                            </Link>
                             <Button size="xs" variant="ghost" title="Edit" @click="openEdit(p)">
                                 <Edit3 class="w-4 h-4" />
                             </Button>
@@ -521,7 +544,12 @@ const personnelStats = computed(() => [
                         <tr v-for="p in personnel" :key="p.id">
                             <td>
                                 <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="font-semibold text-base-content">{{ p.full_name }}</span>
+                                    <Link
+                                        :href="profileHref(p.id)"
+                                        class="font-semibold text-base-content hover:text-primary hover:underline"
+                                    >
+                                        {{ p.full_name }}
+                                    </Link>
                                     <Badge :variant="PERSONNEL_ROLE_BADGE_VARIANT[p.role] ?? 'default'">
                                         {{ PERSONNEL_ROLE_LABELS[p.role] ?? p.role }}
                                     </Badge>
@@ -556,6 +584,13 @@ const personnelStats = computed(() => [
                             <td class="text-right font-medium text-warning">{{ formatCurrency(p.driver_fee_total) }}</td>
                             <td class="text-right font-bold text-primary">{{ formatCurrency(p.total_earnings) }}</td>
                             <td class="text-right whitespace-nowrap space-x-1">
+                                <Link
+                                    :href="profileHref(p.id)"
+                                    class="btn btn-ghost btn-xs text-primary"
+                                    title="View Earnings Profile"
+                                >
+                                    <Eye class="w-3.5 h-3.5" />
+                                </Link>
                                 <Button size="xs" variant="ghost" title="Edit" @click="openEdit(p)">
                                     <Edit3 class="w-3.5 h-3.5" />
                                 </Button>
@@ -579,14 +614,22 @@ const personnelStats = computed(() => [
                 </div>
 
                 <form class="space-y-3" @submit.prevent="submit">
+                    <div
+                        v-if="Object.keys(form.errors).length > 0"
+                        class="rounded-box bg-error/10 border border-error/30 px-3 py-2 text-xs text-error"
+                    >
+                        {{ Object.values(form.errors)[0] }}
+                    </div>
                     <div class="grid grid-cols-2 gap-3">
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">First Name</legend>
                             <Input v-model="form.first_name" required />
+                            <p v-if="form.errors.first_name" class="mt-1 text-xs text-error">{{ form.errors.first_name }}</p>
                         </fieldset>
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Last Name</legend>
                             <Input v-model="form.last_name" required />
+                            <p v-if="form.errors.last_name" class="mt-1 text-xs text-error">{{ form.errors.last_name }}</p>
                         </fieldset>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -611,10 +654,12 @@ const personnelStats = computed(() => [
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Contact No</legend>
                         <Input v-model="form.contact_no" />
+                        <p v-if="form.errors.contact_no" class="mt-1 text-xs text-error">{{ form.errors.contact_no }}</p>
                     </fieldset>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Email</legend>
                         <Input v-model="form.email" type="email" />
+                        <p v-if="form.errors.email" class="mt-1 text-xs text-error">{{ form.errors.email }}</p>
                     </fieldset>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Address</legend>

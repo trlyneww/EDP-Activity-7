@@ -59,6 +59,7 @@ const includeDeliveredOrders = ref(false);
 const includePickupOrders = ref(false);
 const selectedOrderIds = ref([]);
 const submitting = ref(false);
+const plannerError = ref('');
 
 const copiedOrderId = ref(null);
 const expandedTripId = ref(null);
@@ -91,6 +92,7 @@ const completingId = ref(null);
 const completeSourcingDraft = ref({});
 const completeDeliveredDraft = ref({});
 const showAdjustDelivered = ref(false);
+const completeModalError = ref('');
 
 const driverPersonnel = computed(() => props.personnel.filter((p) => p.role === 'driver'));
 const otherPersonnel = computed(() => props.personnel.filter((p) => p.role !== 'driver'));
@@ -556,9 +558,46 @@ const buildSourcingPayload = (draftMap, loadList) => {
     return payload;
 };
 
+const plannerUnresolvedShortages = computed(() => {
+    const freshByPlant = new Map();
+    for (const ord of selectedOrders.value) {
+        if (ord.status === 'delivered') continue;
+        for (const item of ord.items ?? []) {
+            const need = Number(item.remaining_quantity ?? item.quantity ?? 0);
+            if (need <= 0) continue;
+            const pid = Number(item.plant_id);
+            if (!freshByPlant.has(pid)) {
+                freshByPlant.set(pid, {
+                    plant_id: pid,
+                    plant_name: item.plant_name,
+                    needed_qty: 0,
+                    stock_quantity: Math.max(0, Number(item.stock_quantity ?? 0)),
+                });
+            }
+            freshByPlant.get(pid).needed_qty += need;
+        }
+    }
+
+    const list = [];
+    for (const info of freshByPlant.values()) {
+        const sourced = getDraftSourcedQty(plannerSourcing.value[info.plant_id], info.needed_qty);
+        const unresolved = Math.max(0, info.needed_qty - info.stock_quantity - sourced);
+        if (unresolved > 0) {
+            list.push({
+                ...info,
+                sourced_qty: sourced,
+                unresolved_qty: unresolved,
+            });
+        }
+    }
+    return list;
+});
+
 const submitDelivery = async () => {
     if (selectedOrders.value.length === 0 || !deliveryDate.value) return;
+    if (deliveryMode.value === 'completed' && plannerUnresolvedShortages.value.length > 0) return;
 
+    plannerError.value = '';
     const isCompleted = deliveryMode.value === 'completed';
     const promotedCount = selectedOrders.value.filter((o) => o.status === 'will_order').length;
     const sourcingPayload = buildSourcingPayload(plannerSourcing.value, loadSummary.value.loadList);
@@ -610,6 +649,12 @@ const submitDelivery = async () => {
                 driverFee.value = '';
                 otherExpenses.value = '';
                 notes.value = '';
+                plannerError.value = '';
+            },
+            onError: (errors) => {
+                plannerError.value =
+                    Object.values(errors ?? {}).flat().find(Boolean) ||
+                    'Could not save this delivery trip. Please review the details.';
             },
             onFinish: () => {
                 submitting.value = false;
@@ -689,6 +734,7 @@ const openCompleteModal = (trip) => {
     completeDate.value = trip.delivery_date ?? new Date().toISOString().slice(0, 10);
     completeSourcingDraft.value = createDraftFromTrip(trip);
     showAdjustDelivered.value = false;
+    completeModalError.value = '';
 
     const draft = {};
     for (const ord of trip.orders ?? []) {
@@ -731,24 +777,69 @@ const toggleOrderDelivered = (ord, checked) => {
 const isOrderCheckedInComplete = (ord) =>
     (ord.items ?? []).some((item) => Number(completeDeliveredDraft.value[item.id] ?? 0) > 0);
 
-const completeModalRows = computed(() => {
-    if (!completeModalTrip.value) return [];
-    return (completeModalTrip.value.load_sheet ?? []).filter((row) => {
-        const draft = completeSourcingDraft.value[row.plant_id];
-        return Number(row.shortage_qty || 0) > 0 || Boolean(draft?.enabled);
-    });
+const completeDeliveringByPlant = computed(() => {
+    const map = new Map();
+    if (!completeModalTrip.value) return map;
+    for (const ord of completeModalTrip.value.orders ?? []) {
+        const isAlreadyDelivered = ord.status === 'delivered';
+        for (const item of ord.items ?? []) {
+            const rem = Number(item.remaining_quantity ?? item.quantity ?? 0);
+            const deliv = Math.max(0, Math.min(rem, Number(completeDeliveredDraft.value[item.id] ?? rem)));
+            const pid = Number(item.plant_id);
+            if (!map.has(pid)) {
+                map.set(pid, { delivering: 0, freshDelivering: 0 });
+            }
+            map.get(pid).delivering += deliv;
+            if (!isAlreadyDelivered) {
+                map.get(pid).freshDelivering += deliv;
+            }
+        }
+    }
+    return map;
 });
 
-const unassignedShortageCount = computed(() =>
-    completeModalRows.value.filter(
-        (row) => Number(row.shortage_qty || 0) > 0 && !hasAnySupplierSelected(completeSourcingDraft.value[row.plant_id]),
-    ).length,
+const completeModalRows = computed(() => {
+    if (!completeModalTrip.value) return [];
+    return (completeModalTrip.value.load_sheet ?? [])
+        .map((row) => {
+            const counts = completeDeliveringByPlant.value.get(Number(row.plant_id)) ?? {
+                delivering: Number(row.needed_qty || 0),
+                freshDelivering: Number(row.needed_qty || 0),
+            };
+            const stock = Math.max(0, Number(row.current_stock ?? 0));
+            const liveShortage = Math.max(0, counts.freshDelivering - stock);
+            const sourced = getDraftSourcedQty(completeSourcingDraft.value[row.plant_id], counts.delivering);
+            const unresolved = Math.max(0, counts.freshDelivering - stock - sourced);
+            return {
+                ...row,
+                delivering_qty: counts.delivering,
+                fresh_delivering_qty: counts.freshDelivering,
+                live_shortage_qty: liveShortage,
+                live_sourced_qty: sourced,
+                unresolved_qty: unresolved,
+            };
+        })
+        .filter((row) => {
+            const draft = completeSourcingDraft.value[row.plant_id];
+            return row.live_shortage_qty > 0 || (row.delivering_qty > 0 && Boolean(draft?.enabled));
+        });
+});
+
+const completeUnresolvedShortages = computed(() =>
+    completeModalRows.value.filter((row) => row.unresolved_qty > 0),
 );
 
 const submitCompleteTrip = async () => {
     if (!completeModalTrip.value) return;
+    if (completeUnresolvedShortages.value.length > 0 || completeDeliveryStats.value.totalDelivering <= 0) return;
+
+    completeModalError.value = '';
     const trip = completeModalTrip.value;
-    const sourcingPayload = buildSourcingPayload(completeSourcingDraft.value, trip.load_sheet ?? []);
+    const effectiveLoadList = (trip.load_sheet ?? []).map((row) => ({
+        ...row,
+        needed_qty: completeDeliveringByPlant.value.get(Number(row.plant_id))?.delivering ?? Number(row.needed_qty || 0),
+    }));
+    const sourcingPayload = buildSourcingPayload(completeSourcingDraft.value, effectiveLoadList);
     const deliveredItemsPayload = [];
     for (const ord of trip.orders ?? []) {
         for (const item of ord.items ?? []) {
@@ -790,6 +881,12 @@ const submitCompleteTrip = async () => {
             preserveScroll: true,
             onSuccess: () => {
                 completeModalTrip.value = null;
+                completeModalError.value = '';
+            },
+            onError: (errors) => {
+                completeModalError.value =
+                    Object.values(errors ?? {}).flat().find(Boolean) ||
+                    'Could not complete this delivery. Please resolve any short-stock suppliers first.';
             },
             onFinish: () => {
                 completingId.value = null;
@@ -1280,9 +1377,34 @@ const formatCurrency = (value) =>
                                 <span class="font-bold text-warning">{{ formatCurrency(loadSummary.totalSourcingCost) }}</span>
                             </div>
 
+                            <div
+                                v-if="plannerError"
+                                role="alert"
+                                class="alert alert-error alert-soft py-2 text-xs"
+                            >
+                                <AlertTriangle class="w-4 h-4 shrink-0" />
+                                <span>{{ plannerError }}</span>
+                            </div>
+
+                            <div
+                                v-if="deliveryMode === 'completed' && plannerUnresolvedShortages.length > 0"
+                                role="alert"
+                                class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2"
+                            >
+                                <AlertTriangle class="w-4 h-4 shrink-0 mt-0.5" />
+                                <div>
+                                    <div class="font-bold">Resolve short-stock supplier(s) before logging completed</div>
+                                    <div class="text-[11px] text-base-content/80 mt-0.5">
+                                        Unresolved:
+                                        {{ plannerUnresolvedShortages.map((s) => `${s.plant_name} (${s.unresolved_qty} short)`).join(', ') }}.
+                                        Assign supplier(s) above, restock first, or schedule as Upcoming instead.
+                                    </div>
+                                </div>
+                            </div>
+
                             <Button
                                 class="w-full"
-                                :disabled="submitting || selectedOrders.length === 0 || !deliveryDate"
+                                :disabled="submitting || selectedOrders.length === 0 || !deliveryDate || (deliveryMode === 'completed' && plannerUnresolvedShortages.length > 0)"
                                 @click="submitDelivery"
                             >
                                 <Truck class="w-4 h-4" />
@@ -1740,6 +1862,11 @@ const formatCurrency = (value) =>
                     <strong>{{ completeModalTrip.area }}</strong> as <strong>Delivered</strong>, deduct your own nursery stock, apply blended supplier costs, and record the driver contract fee and trip expenses.
                 </p>
 
+                <div v-if="completeModalError" role="alert" class="alert alert-error py-2 text-xs">
+                    <AlertTriangle class="w-4 h-4 shrink-0" />
+                    <span>{{ completeModalError }}</span>
+                </div>
+
                 <div class="space-y-3">
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <fieldset class="fieldset">
@@ -1872,9 +1999,18 @@ const formatCurrency = (value) =>
                             Lacking Stock &amp; Supplier Purchases
                         </div>
 
-                        <div v-if="unassignedShortageCount > 0" role="alert" class="alert alert-warning alert-soft text-xs py-2">
-                            <AlertTriangle class="w-4 h-4 shrink-0" />
-                            <span>{{ unassignedShortageCount }} lacking plant(s) have no supplier selected yet. Assign suppliers below before completing if purchased outside.</span>
+                        <div v-if="completeUnresolvedShortages.length > 0" role="alert" class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2">
+                            <AlertTriangle class="w-4 h-4 shrink-0 mt-0.5" />
+                            <div>
+                                <div class="font-bold">
+                                    {{ completeUnresolvedShortages.length }} lacking plant(s) must be resolved before completing
+                                </div>
+                                <div class="text-[11px] text-base-content/80 mt-0.5">
+                                    Unresolved:
+                                    {{ completeUnresolvedShortages.map((r) => `${r.plant_name} (${r.unresolved_qty} short)`).join(', ') }}.
+                                    Assign external supplier(s) below, restock first, or reduce delivered quantities above if plants were undelivered.
+                                </div>
+                            </div>
                         </div>
 
                         <div class="max-h-56 overflow-y-auto rounded-box border border-base-300 bg-base-200/70 divide-y divide-base-300">
@@ -1882,9 +2018,12 @@ const formatCurrency = (value) =>
                                 <div class="flex items-center justify-between gap-2">
                                     <span class="font-semibold text-base-content">{{ row.plant_name }}</span>
                                     <span class="text-base-content/75">
-                                        Need <strong>{{ row.needed_qty }}</strong> · In Stock <strong>{{ row.current_stock }}</strong>
-                                        <span v-if="row.shortage_qty > 0" class="ml-1 badge badge-error badge-xs font-bold">
-                                            Short -{{ row.shortage_qty }}
+                                        Delivering <strong>{{ row.delivering_qty }}</strong> · In Stock <strong>{{ row.current_stock }}</strong>
+                                        <span v-if="row.unresolved_qty > 0" class="ml-1 badge badge-error badge-xs font-bold">
+                                            Need {{ row.unresolved_qty }} more
+                                        </span>
+                                        <span v-else-if="row.live_shortage_qty > 0" class="ml-1 badge badge-success badge-xs font-bold">
+                                            Resolved
                                         </span>
                                     </span>
                                 </div>
@@ -1901,7 +2040,7 @@ const formatCurrency = (value) =>
                                                 v-model.number="split.quantity"
                                                 type="number"
                                                 min="0"
-                                                :max="row.needed_qty"
+                                                :max="row.delivering_qty"
                                                 class="input input-xs w-full bg-base-100 border-primary/35 font-semibold"
                                             />
                                         </div>
@@ -1942,17 +2081,17 @@ const formatCurrency = (value) =>
 
                                     <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-base-300/70 text-[11px]">
                                         <span class="text-base-content/70">
-                                            Own Stock: <strong class="text-base-content">{{ Math.max(0, row.needed_qty - getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.needed_qty)) }}</strong>
-                                            · Sourced: <strong class="text-warning">{{ getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.needed_qty) }}</strong> / {{ row.needed_qty }}
-                                            <span v-if="getDraftRawSplitTotal(completeSourcingDraft[row.plant_id]) > row.needed_qty" class="ml-1 text-error font-semibold">
-                                                (capped at {{ row.needed_qty }})
+                                            Own Stock: <strong class="text-base-content">{{ Math.max(0, row.delivering_qty - getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.delivering_qty)) }}</strong>
+                                            · Sourced: <strong class="text-warning">{{ getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.delivering_qty) }}</strong> / {{ row.delivering_qty }}
+                                            <span v-if="getDraftRawSplitTotal(completeSourcingDraft[row.plant_id]) > row.delivering_qty" class="ml-1 text-error font-semibold">
+                                                (capped at {{ row.delivering_qty }})
                                             </span>
                                         </span>
                                         <button
-                                            v-if="getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.needed_qty) < row.needed_qty"
+                                            v-if="getDraftSourcedQty(completeSourcingDraft[row.plant_id], row.delivering_qty) < row.delivering_qty"
                                             type="button"
                                             class="btn btn-ghost btn-xs text-primary gap-1 h-6 min-h-6 px-1.5"
-                                            @click="addSupplierSplit(completeSourcingDraft[row.plant_id], row)"
+                                            @click="addSupplierSplit(completeSourcingDraft[row.plant_id], { ...row, needed_qty: row.delivering_qty })"
                                         >
                                             <Plus class="w-3 h-3" />
                                             Split supplier
@@ -1966,7 +2105,11 @@ const formatCurrency = (value) =>
 
                 <div class="modal-action">
                     <Button variant="outline" size="sm" @click="completeModalTrip = null">Cancel</Button>
-                    <Button size="sm" :disabled="completingId === completeModalTrip.id" @click="submitCompleteTrip">
+                    <Button
+                        size="sm"
+                        :disabled="completingId === completeModalTrip.id || completeUnresolvedShortages.length > 0 || completeDeliveryStats.totalDelivering <= 0"
+                        @click="submitCompleteTrip"
+                    >
                         <CheckCircle2 class="w-4 h-4" />
                         Confirm Complete
                     </Button>

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\Customer\SaveCustomerRequest;
 use App\Models\Customer;
 use App\Models\ExportHistory;
+use App\Services\DuplicateCheckService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -152,9 +153,37 @@ class CustomerController extends Controller
         ]);
     }
 
-    public function store(SaveCustomerRequest $request): RedirectResponse
+    public function checkDuplicates(Request $request, DuplicateCheckService $duplicates): JsonResponse
     {
-        $data = $this->normalizeOptionalFields($request->validated());
+        $ignoreId = is_numeric($request->input('ignore_id')) ? (int) $request->input('ignore_id') : null;
+
+        return response()->json([
+            'matches' => $duplicates->findDuplicateCustomers($request->only([
+                'first_name', 'last_name', 'fb_name', 'full_name', 'contact_no',
+            ]), $ignoreId),
+        ]);
+    }
+
+    public function store(SaveCustomerRequest $request, DuplicateCheckService $duplicates): RedirectResponse
+    {
+        $validated = $request->validated();
+        $confirmDuplicate = (bool) ($validated['confirm_duplicate'] ?? false);
+        unset($validated['confirm_duplicate']);
+
+        $data = $this->normalizeOptionalFields($validated);
+
+        if (! $confirmDuplicate) {
+            $matches = $duplicates->findDuplicateCustomers($data);
+            if ($matches !== []) {
+                $first = $matches[0];
+                $reasonText = implode(' & ', $first['reasons']);
+
+                return back()->withErrors([
+                    'duplicate_customer' => "Possible duplicate of existing customer '{$first['full_name']}' ({$reasonText}). Review the match or confirm Save Anyway.",
+                ]);
+            }
+        }
+
         $data['lead_status'] = 'converted';
         $customer = Customer::create($data);
 
@@ -166,9 +195,26 @@ class CustomerController extends Controller
             ]);
     }
 
-    public function update(SaveCustomerRequest $request, Customer $customer): RedirectResponse
+    public function update(SaveCustomerRequest $request, Customer $customer, DuplicateCheckService $duplicates): RedirectResponse
     {
-        $data = $this->normalizeOptionalFields($request->validated());
+        $validated = $request->validated();
+        $confirmDuplicate = (bool) ($validated['confirm_duplicate'] ?? false);
+        unset($validated['confirm_duplicate']);
+
+        $data = $this->normalizeOptionalFields($validated);
+
+        if (! $confirmDuplicate) {
+            $matches = $duplicates->findDuplicateCustomers($data, $customer->id);
+            if ($matches !== []) {
+                $first = $matches[0];
+                $reasonText = implode(' & ', $first['reasons']);
+
+                return back()->withErrors([
+                    'duplicate_customer' => "Matches another existing customer '{$first['full_name']}' ({$reasonText}). Review the match or confirm Save Anyway.",
+                ]);
+            }
+        }
+
         if (empty($data['lead_status'])) {
             $data['lead_status'] = $customer->lead_status ?: 'converted';
         }

@@ -3,8 +3,10 @@
 namespace App\Http\Requests\Personnel;
 
 use App\Models\Personnel;
+use App\Services\DuplicateCheckService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class SavePersonnelRequest extends FormRequest
 {
@@ -26,5 +28,24 @@ class SavePersonnelRequest extends FormRequest
             'address' => ['nullable', 'string', 'max:255'],
             'status' => ['required', Rule::in(['active', 'inactive'])],
         ];
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->isNotEmpty()) {
+                return;
+            }
+
+            $routePerson = $this->route('personnel');
+            $ignoreId = $routePerson instanceof Personnel
+                ? $routePerson->id
+                : (is_numeric($routePerson) ? (int) $routePerson : null);
+
+            $duplicate = app(DuplicateCheckService::class)->findDuplicatePersonnel($this->all(), $ignoreId);
+            if ($duplicate !== null) {
+                $validator->errors()->add($duplicate['field'], $duplicate['message']);
+            }
+        });
     }
 }

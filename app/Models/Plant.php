@@ -8,6 +8,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Plant extends Model
 {
+    protected $attributes = [
+        'stock_quantity' => 0,
+    ];
+
     protected $fillable = [
         'classification_id',
         'name',

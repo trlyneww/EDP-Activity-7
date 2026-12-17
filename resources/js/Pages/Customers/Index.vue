@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -17,7 +17,7 @@ import {
     ORDER_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
 } from '@/lib/statusStyles';
-import { Plus, Search, Download, History, Edit3, Trash2, X, Zap, Phone, MapPin } from 'lucide-vue-next';
+import { Plus, Search, Download, History, Edit3, Trash2, X, Zap, Phone, MapPin, AlertTriangle } from 'lucide-vue-next';
 
 const props = defineProps({
     customers: { type: Object, required: true },
@@ -36,6 +36,8 @@ const showModal = ref(false);
 const editingId = ref(null);
 const historyDrawer = ref(null);
 const loadingHistory = ref(false);
+const duplicateMatches = ref([]);
+const checkingDuplicates = ref(false);
 
 const form = useForm({
     first_name: '',
@@ -45,22 +47,48 @@ const form = useForm({
     address: '',
     landmark: '',
     lead_status: 'converted',
+    confirm_duplicate: false,
 });
+
+watch(
+    () => [form.fb_name, form.first_name, form.last_name, form.contact_no],
+    () => {
+        if (duplicateMatches.value.length > 0) {
+            duplicateMatches.value = [];
+        }
+        if (form.errors.duplicate_customer) {
+            form.clearErrors('duplicate_customer');
+        }
+    },
+);
 
 const isNaOrEmpty = (v) => {
     const t = String(v ?? '').trim();
     return t === '' || t.toUpperCase() === 'N/A';
 };
 
+const readXsrfHeaders = () => {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+    if (metaToken) headers['X-CSRF-TOKEN'] = metaToken;
+    const xsrfCookie = document.cookie.split('; ').find((row) => row.startsWith('XSRF-TOKEN='));
+    if (xsrfCookie) headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie.split('=')[1]);
+    return headers;
+};
+
 const openCreate = () => {
     editingId.value = null;
     form.reset();
+    form.clearErrors();
     form.lead_status = 'converted';
+    form.confirm_duplicate = false;
+    duplicateMatches.value = [];
     showModal.value = true;
 };
 
 const openEdit = (c) => {
     editingId.value = c.id;
+    form.clearErrors();
     form.first_name = c.first_name ?? '';
     form.last_name = c.last_name ?? '';
     form.fb_name = isNaOrEmpty(c.fb_name) ? '' : c.fb_name;
@@ -68,25 +96,67 @@ const openEdit = (c) => {
     form.address = c.address ?? '';
     form.landmark = isNaOrEmpty(c.landmark) ? '' : c.landmark;
     form.lead_status = c.lead_status ?? 'new';
+    form.confirm_duplicate = false;
+    duplicateMatches.value = [];
     showModal.value = true;
 };
 
-const submitCustomer = async () => {
+const useExistingCustomerMatch = (match) => {
+    showModal.value = false;
+    duplicateMatches.value = [];
+    openHistory(match.id);
+};
+
+const submitCustomer = async (forceDuplicate = false) => {
     const isEditing = Boolean(editingId.value);
     const fullName = form.fb_name?.trim() || `${form.first_name ?? ''} ${form.last_name ?? ''}`.trim() || 'this customer';
-    const ok = await confirmAction({
-        title: isEditing ? 'Update Customer?' : 'Add Customer?',
-        message: `Save customer profile for '${fullName}'?`,
-        confirmText: 'Proceed',
-        cancelText: 'No',
-    });
-    if (!ok) return;
+
+    if (!forceDuplicate) {
+        checkingDuplicates.value = true;
+        try {
+            const res = await fetch('/customers/check-duplicates', {
+                method: 'POST',
+                headers: readXsrfHeaders(),
+                body: JSON.stringify({
+                    fb_name: form.fb_name,
+                    first_name: form.first_name,
+                    last_name: form.last_name,
+                    contact_no: form.contact_no,
+                    ignore_id: editingId.value || null,
+                }),
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data.matches) && data.matches.length > 0) {
+                    duplicateMatches.value = data.matches;
+                    return;
+                }
+            }
+        } catch {
+            // Fall through to server-side validation if pre-check fails
+        } finally {
+            checkingDuplicates.value = false;
+        }
+    }
+
+    if (!forceDuplicate) {
+        const ok = await confirmAction({
+            title: isEditing ? 'Update Customer?' : 'Add Customer?',
+            message: `Save customer profile for '${fullName}'?`,
+            confirmText: 'Proceed',
+            cancelText: 'No',
+        });
+        if (!ok) return;
+    }
+
+    form.confirm_duplicate = Boolean(forceDuplicate);
 
     if (isEditing) {
         form.put(`/customers/${editingId.value}`, {
             preserveScroll: true,
             onSuccess: () => {
                 showModal.value = false;
+                duplicateMatches.value = [];
             },
         });
     } else {
@@ -94,6 +164,7 @@ const submitCustomer = async () => {
             preserveScroll: true,
             onSuccess: async (page) => {
                 showModal.value = false;
+                duplicateMatches.value = [];
                 const created = page?.props?.flash?.created_customer;
                 if (!created?.id) return;
 
@@ -400,7 +471,14 @@ const formatCurrency = (value) =>
                         <X class="w-4 h-4" />
                     </button>
                 </div>
-                <form class="space-y-3" @submit.prevent="submitCustomer">
+                <form class="space-y-3" @submit.prevent="submitCustomer(false)">
+                    <div
+                        v-if="Object.keys(form.errors).length > 0"
+                        class="rounded-box bg-error/10 border border-error/30 px-3 py-2 text-xs text-error"
+                    >
+                        {{ Object.values(form.errors)[0] }}
+                    </div>
+
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">FB Name (Primary)</legend>
                         <Input
@@ -440,9 +518,73 @@ const formatCurrency = (value) =>
                             aria-label="Customer lead status"
                         />
                     </fieldset>
+                    <div
+                        v-if="duplicateMatches.length > 0"
+                        role="alert"
+                        class="rounded-box border border-warning/50 bg-warning/10 p-3 space-y-2.5 text-xs"
+                    >
+                        <div class="flex items-start gap-2">
+                            <AlertTriangle class="w-4 h-4 text-warning shrink-0 mt-0.5" />
+                            <div>
+                                <div class="font-bold text-base-content">Possible Duplicate Customer Found</div>
+                                <p class="text-[11px] text-base-content/75">
+                                    Review the matching record(s) below. You can open an existing customer or save a separate record anyway (e.g. family members sharing a phone).
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="space-y-1.5">
+                            <div
+                                v-for="match in duplicateMatches"
+                                :key="match.id"
+                                class="rounded-lg border border-base-300 bg-base-100 p-2 flex items-center justify-between gap-2"
+                            >
+                                <div class="min-w-0">
+                                    <div class="font-semibold text-base-content truncate">
+                                        {{ match.full_name }}
+                                        <span v-if="match.secondary_name" class="font-normal text-base-content/65">
+                                            ({{ match.secondary_name }})
+                                        </span>
+                                    </div>
+                                    <div class="text-[11px] text-base-content/70 truncate">
+                                        {{ isNaOrEmpty(match.contact_no) ? 'No phone' : match.contact_no }}
+                                        · {{ isNaOrEmpty(match.address) ? 'No address' : match.address }}
+                                        · {{ match.orders_count }} order(s)
+                                    </div>
+                                    <div class="flex flex-wrap gap-1 mt-1">
+                                        <span
+                                            v-for="reason in match.reasons"
+                                            :key="reason"
+                                            class="badge badge-warning badge-xs font-medium"
+                                        >
+                                            {{ reason }}
+                                        </span>
+                                    </div>
+                                </div>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    class="shrink-0"
+                                    @click="useExistingCustomerMatch(match)"
+                                >
+                                    Use Existing
+                                </Button>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap justify-end gap-2 pt-1">
+                            <Button size="xs" variant="ghost" @click="duplicateMatches = []">Edit Details</Button>
+                            <Button size="xs" variant="secondary" :disabled="form.processing" @click="submitCustomer(true)">
+                                Save Anyway
+                            </Button>
+                        </div>
+                    </div>
+
                     <div class="modal-action">
                         <Button variant="outline" @click="showModal = false">Cancel</Button>
-                        <Button type="submit" :disabled="form.processing">Save</Button>
+                        <Button type="submit" :disabled="form.processing || checkingDuplicates">
+                            {{ checkingDuplicates ? 'Checking...' : form.processing ? 'Saving...' : 'Save' }}
+                        </Button>
                     </div>
                 </form>
             </div>

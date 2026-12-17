@@ -29,6 +29,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
     Route::get('/orders/quick-entry', [QuickEntryController::class, 'index'])->name('orders.quick-entry');
     Route::post('/orders/quick-entry', [QuickEntryController::class, 'store'])->name('orders.quick-entry.store');
+    Route::post('/orders/check-duplicates', [OrderController::class, 'checkDuplicates'])->name('orders.check-duplicates');
     Route::post('/orders', [OrderController::class, 'store'])->name('orders.store');
     Route::put('/orders/{order}', [OrderController::class, 'update'])->name('orders.update');
     Route::patch('/orders/{order}/status', [OrderController::class, 'updateStatus'])->name('orders.status');
@@ -63,6 +64,7 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/customers', [CustomerController::class, 'index'])->name('customers.index');
     Route::get('/customers/export/csv', [CustomerController::class, 'exportCsv'])->name('customers.export');
+    Route::post('/customers/check-duplicates', [CustomerController::class, 'checkDuplicates'])->name('customers.check-duplicates');
     Route::get('/customers/{customer}', [CustomerController::class, 'show'])->name('customers.show');
     Route::post('/customers', [CustomerController::class, 'store'])->name('customers.store');
     Route::put('/customers/{customer}', [CustomerController::class, 'update'])->name('customers.update');
@@ -71,6 +73,8 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/personnel', [PersonnelController::class, 'index'])->name('personnel.index');
     Route::post('/personnel', [PersonnelController::class, 'store'])->name('personnel.store');
+    Route::get('/personnel/{personnel}', [PersonnelController::class, 'show'])->name('personnel.show');
+    Route::get('/personnel/{personnel}/export/csv', [PersonnelController::class, 'exportCsv'])->name('personnel.export');
     Route::put('/personnel/{personnel}', [PersonnelController::class, 'update'])->name('personnel.update');
     Route::patch('/personnel/{personnel}/status', [PersonnelController::class, 'updateStatus'])->name('personnel.status');
     Route::patch('/personnel/{personnel}/rate', [PersonnelController::class, 'updateRate'])->name('personnel.updateRate');

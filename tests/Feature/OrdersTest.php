@@ -120,6 +120,7 @@ class OrdersTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
+                'personnel_id' => $staff->id,
                 'ordered_at' => '2026-12-06',
                 'status' => 'will_order',
                 'price_type' => 'retail',
@@ -361,6 +362,7 @@ class OrdersTest extends TestCase
         // Create another waiting_delivery order and schedule it, then cancel it -> unlinks delivery_id and excludes from planner
         $this->actingAs($user)->post('/orders', [
             'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-11',
             'status' => 'waiting_delivery',
             'price_type' => 'retail',
@@ -402,6 +404,13 @@ class OrdersTest extends TestCase
             'address' => 'Albay, Legazpi',
             'lead_status' => 'new',
         ]);
+        $handler = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
 
         TelegramSetting::current()->update([
             'enabled' => true,
@@ -424,6 +433,7 @@ class OrdersTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'will_pickup',
                 'price_type' => 'pickup',
@@ -446,6 +456,7 @@ class OrdersTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'will_order',
                 'price_type' => 'retail',
@@ -461,6 +472,7 @@ class OrdersTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'waiting_delivery',
                 'price_type' => 'retail',
@@ -473,6 +485,7 @@ class OrdersTest extends TestCase
             ->postJson('/orders/quick-entry', [
                 'full_name' => 'Marlon Cruz',
                 'contact_no' => '09180002222',
+                'personnel_id' => $handler->id,
                 'status' => 'will_pickup',
                 'price_type' => 'pickup',
                 'items' => [],
@@ -486,6 +499,7 @@ class OrdersTest extends TestCase
             ->postJson('/orders/quick-entry', [
                 'full_name' => 'Rico Santos',
                 'contact_no' => '09180003333',
+                'personnel_id' => $handler->id,
                 'status' => 'will_order',
                 'price_type' => 'retail',
                 'items' => [],
@@ -714,6 +728,7 @@ class OrdersTest extends TestCase
         $this->actingAs($user)
             ->put("/orders/{$order2->id}", [
                 'customer_id' => $c2->id,
+                'personnel_id' => $driver->id,
                 'ordered_at' => '2026-12-10',
                 'status' => 'waiting_delivery',
                 'price_type' => 'retail',
@@ -1315,5 +1330,114 @@ class OrdersTest extends TestCase
         $order->refresh();
         $this->assertEquals(0.0, (float) $order->commission_amount);
         $this->assertEquals(0.0, (float) $order->secondary_commission_amount);
+    }
+
+    public function test_creating_or_editing_an_order_requires_a_sales_handler_in_pos_and_quick_entry(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Calamansi',
+            'price' => 150,
+            'cost_price' => 60,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Mina',
+            'last_name' => 'Santos',
+            'lead_status' => 'converted',
+        ]);
+        $helper = Personnel::create([
+            'first_name' => 'CJ',
+            'last_name' => 'Tuazon',
+            'role' => 'family_helper',
+            'default_commission_rate' => 0.0,
+            'status' => 'active',
+        ]);
+
+        // 1. Add Order without personnel_id is rejected
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'ordered_at' => '2026-12-15',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 2]],
+            ])
+            ->assertSessionHasErrors('personnel_id');
+        $this->assertSame(0, Order::count());
+
+        // 2. Editing an older unassigned order without selecting a sales handler is also rejected
+        $legacyOrder = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => null,
+            'ordered_at' => '2026-11-01',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $legacyOrder->items()->create(['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 150, 'cost_price' => 60]);
+
+        $this->actingAs($user)
+            ->put("/orders/{$legacyOrder->id}", [
+                'customer_id' => $customer->id,
+                'personnel_id' => null,
+                'ordered_at' => '2026-11-01',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 2]],
+            ])
+            ->assertSessionHasErrors('personnel_id');
+
+        // 3. Any active staff member (including family_helper) can be assigned to save the edit
+        $this->actingAs($user)
+            ->put("/orders/{$legacyOrder->id}", [
+                'customer_id' => $customer->id,
+                'personnel_id' => $helper->id,
+                'ordered_at' => '2026-11-01',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 2]],
+            ])
+            ->assertSessionHas('success');
+        $this->assertSame($helper->id, $legacyOrder->fresh()->personnel_id);
+
+        // 4. Quick Entry creating an order (with items or will_pickup) without personnel_id returns 422
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Lino Cruz',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 1]],
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('personnel_id');
+
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Lino Cruz',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'items' => [],
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('personnel_id');
+
+        // 5. Quick Entry customer-only mode (no order created) still succeeds without personnel_id
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'full_name' => 'Lino Cruz',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('mode', 'customer_only');
     }
 }

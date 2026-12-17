@@ -9,9 +9,11 @@ use App\Models\Order;
 use App\Models\Personnel;
 use App\Models\Plant;
 use App\Services\DeliveryService;
+use App\Services\DuplicateCheckService;
 use App\Services\ExpenseService;
 use App\Services\OrderService;
 use App\Services\SupplierService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -277,16 +279,54 @@ class OrderController extends Controller
         ]);
     }
 
-    public function store(SaveOrderRequest $request, OrderService $orderService): RedirectResponse
+    public function checkDuplicates(Request $request, DuplicateCheckService $duplicates): JsonResponse
     {
-        $order = $orderService->createOrder($request->validated());
+        $customerId = (int) $request->input('customer_id', 0);
+        $items = is_array($request->input('items')) ? $request->input('items') : [];
+        $priceType = (string) ($request->input('price_type') ?: 'retail');
+        $orderDiscount = (float) ($request->input('order_discount') ?: 0);
+        $status = (string) ($request->input('status') ?: 'waiting_delivery');
+
+        return response()->json([
+            'matches' => $duplicates->findRecentDuplicateOrders($customerId, $items, $priceType, $orderDiscount, $status),
+        ]);
+    }
+
+    public function store(SaveOrderRequest $request, OrderService $orderService, DuplicateCheckService $duplicates): RedirectResponse
+    {
+        $validated = $request->validated();
+        $confirmDuplicate = (bool) ($validated['confirm_duplicate_order'] ?? false);
+        unset($validated['confirm_duplicate_order']);
+
+        if (! $confirmDuplicate) {
+            $recentMatches = $duplicates->findRecentDuplicateOrders(
+                (int) $validated['customer_id'],
+                is_array($validated['items'] ?? null) ? $validated['items'] : [],
+                (string) ($validated['price_type'] ?? 'retail'),
+                (float) ($validated['order_discount'] ?? 0),
+                (string) ($validated['status'] ?? 'waiting_delivery'),
+            );
+
+            if ($recentMatches !== []) {
+                $first = $recentMatches[0];
+
+                return back()->withErrors([
+                    'duplicate_order' => "Possible duplicate order: Order #{$first['id']} ({$first['items_summary']}) was just created {$first['created_at_human']} for this customer.",
+                ]);
+            }
+        }
+
+        $order = $orderService->createOrder($validated);
 
         return back()->with('success', "Order #{$order->id} created.");
     }
 
     public function update(SaveOrderRequest $request, Order $order, OrderService $orderService): RedirectResponse
     {
-        $orderService->updateOrder($order, $request->validated());
+        $validated = $request->validated();
+        unset($validated['confirm_duplicate_order']);
+
+        $orderService->updateOrder($order, $validated);
 
         return back()->with('success', "Order #{$order->id} updated.");
     }
@@ -298,13 +338,16 @@ class OrderController extends Controller
         DeliveryService $deliveryService,
     ): RedirectResponse {
         $primaryStaffId = $request->input('primary_personnel_id');
+        $isPickupCompletion = $request->input('status') === 'delivered'
+            && empty($request->input('record_delivery'))
+            && $request->exists('primary_personnel_id');
         $validated = $request->validate([
             'status' => ['required', Rule::in(self::STATUSES)],
             'record_delivery' => ['nullable', 'boolean'],
             'delivery_date' => ['nullable', 'date'],
             'area' => ['nullable', 'string', 'max:120'],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
-            'primary_personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'primary_personnel_id' => [$isPickupCompletion ? 'required' : 'nullable', 'integer', 'exists:personnel,id'],
             'primary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'secondary_personnel_id' => [
                 'nullable',
@@ -326,6 +369,8 @@ class OrderController extends Controller
             'sourcing.*.quantity' => ['required', 'integer', 'min:1'],
             'sourcing.*.unit_cost' => ['required', 'numeric', 'min:0'],
             'sourcing.*.notes' => ['nullable', 'string', 'max:255'],
+        ], [
+            'primary_personnel_id.required' => 'Please select a sales handler before marking this pick-up delivered.',
         ]);
 
         if ($validated['status'] === 'delivered' && ! empty($validated['record_delivery'])) {
@@ -348,7 +393,13 @@ class OrderController extends Controller
             $staffOverrides['secondary_commission_rate'] = $validated['secondary_commission_rate'] ?? null;
         }
 
-        $orderService->updateStatus($order, $validated['status'], $validated['delivery_date'] ?? null, $staffOverrides);
+        $orderService->updateStatus(
+            $order,
+            $validated['status'],
+            $validated['delivery_date'] ?? null,
+            $staffOverrides,
+            $validated['sourcing'] ?? [],
+        );
 
         return back()->with('success', "Order #{$order->id} status updated.");
     }

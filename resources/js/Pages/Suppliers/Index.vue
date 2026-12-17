@@ -42,12 +42,14 @@ const form = useForm({
 const openCreate = () => {
     editingSupplierId.value = null;
     form.reset();
+    form.clearErrors();
     form.status = 'active';
     showModal.value = true;
 };
 
 const openEdit = (supplier) => {
     editingSupplierId.value = supplier.id;
+    form.clearErrors();
     form.name = supplier.name;
     form.contact_no = supplier.contact_no ?? '';
     form.location = supplier.location ?? '';

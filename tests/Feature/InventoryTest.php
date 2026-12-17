@@ -32,17 +32,48 @@ class InventoryTest extends TestCase
 
         $class = Classification::where('name', 'Herbs')->firstOrFail();
 
+        // Adding a plant without stock_quantity defaults strictly to 0 stock and creates no unattributed opening lot
         $this->actingAs($user)
             ->post('/inventory', [
                 'classification_id' => $class->id,
                 'name' => 'Basil',
                 'price' => 120,
                 'cost_price' => 50,
-                'stock_quantity' => 15,
             ])
             ->assertSessionHas('success');
 
         $plant = Plant::where('name', 'Basil')->firstOrFail();
+        $this->assertSame(0, $plant->stock_quantity);
+        $this->assertNull($plant->last_restocked_at);
+        $this->assertSame(0, $plant->stockLots()->count());
+
+        // Even if stock_quantity is sent when creating a plant, the server forces 0 stock so inventory enters strictly via restocks
+        $this->actingAs($user)
+            ->post('/inventory', [
+                'classification_id' => $class->id,
+                'name' => 'Rosemary',
+                'price' => 150,
+                'cost_price' => 70,
+                'stock_quantity' => 25,
+            ])
+            ->assertSessionHas('success');
+
+        $rosemary = Plant::where('name', 'Rosemary')->firstOrFail();
+        $this->assertSame(0, $rosemary->stock_quantity);
+        $this->assertNull($rosemary->last_restocked_at);
+        $this->assertSame(0, $rosemary->stockLots()->count());
+
+        // Editing an existing plant still supports updating pricing and manual stock adjustments
+        $this->actingAs($user)
+            ->put("/inventory/{$rosemary->id}", [
+                'classification_id' => $class->id,
+                'name' => 'Rosemary',
+                'price' => 160,
+                'cost_price' => 70,
+                'stock_quantity' => 3,
+            ])
+            ->assertSessionHas('success');
+        $this->assertSame(3, $rosemary->fresh()->stock_quantity);
 
         $this->actingAs($user)
             ->post("/inventory/{$plant->id}/restock", [
@@ -52,7 +83,7 @@ class InventoryTest extends TestCase
             ->assertSessionHas('success');
 
         $plant->refresh();
-        $this->assertSame(20, $plant->stock_quantity);
+        $this->assertSame(5, $plant->stock_quantity);
         $this->assertEquals(50.0, (float) $plant->previous_cost_price);
         $this->assertEquals(60.0, (float) $plant->cost_price);
 

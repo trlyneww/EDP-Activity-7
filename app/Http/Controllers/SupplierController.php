@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
+use App\Services\DuplicateCheckService;
 use App\Services\SupplierService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -33,16 +34,27 @@ class SupplierController extends Controller
         return Inertia::render('Suppliers/Show', $service->getSupplierDetail($supplier));
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, DuplicateCheckService $duplicates): RedirectResponse
     {
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:150', 'unique:suppliers,name'],
+            'name' => [
+                'required',
+                'string',
+                'max:150',
+                function (string $attribute, mixed $value, \Closure $fail) use ($duplicates): void {
+                    $existing = $duplicates->findDuplicateSupplier((string) $value);
+                    if ($existing !== null) {
+                        $fail("Supplier '{$existing->name}' already exists.");
+                    }
+                },
+            ],
             'contact_no' => ['nullable', 'string', 'max:60'],
             'location' => ['nullable', 'string', 'max:200'],
             'status' => ['required', Rule::in(Supplier::STATUSES)],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
+        $validated['name'] = trim((string) $validated['name']);
         $supplier = Supplier::create($validated);
 
         return redirect()
@@ -50,16 +62,27 @@ class SupplierController extends Controller
             ->with('success', "Supplier '{$supplier->name}' created.");
     }
 
-    public function update(Request $request, Supplier $supplier): RedirectResponse
+    public function update(Request $request, Supplier $supplier, DuplicateCheckService $duplicates): RedirectResponse
     {
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:150', Rule::unique('suppliers', 'name')->ignore($supplier->id)],
+            'name' => [
+                'required',
+                'string',
+                'max:150',
+                function (string $attribute, mixed $value, \Closure $fail) use ($duplicates, $supplier): void {
+                    $existing = $duplicates->findDuplicateSupplier((string) $value, $supplier->id);
+                    if ($existing !== null) {
+                        $fail("Supplier '{$existing->name}' already exists.");
+                    }
+                },
+            ],
             'contact_no' => ['nullable', 'string', 'max:60'],
             'location' => ['nullable', 'string', 'max:200'],
             'status' => ['required', Rule::in(Supplier::STATUSES)],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
+        $validated['name'] = trim((string) $validated['name']);
         $supplier->update($validated);
 
         return back()->with('success', "Supplier '{$supplier->name}' updated.");
@@ -89,7 +112,7 @@ class SupplierController extends Controller
         return back()->with('success', "Saved pricelist for '{$supplier->name}' ({$pricedCount} plant price(s) set).");
     }
 
-    public function storeCatalogItem(Request $request, Supplier $supplier): RedirectResponse
+    public function storeCatalogItem(Request $request, Supplier $supplier, DuplicateCheckService $duplicates): RedirectResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
@@ -99,18 +122,24 @@ class SupplierController extends Controller
 
         $cleanName = trim((string) $validated['name']);
         $cleanSize = trim((string) ($validated['size'] ?? ''));
+        $unitPrice = round((float) $validated['unit_price'], 2);
 
-        SupplierCatalogItem::updateOrCreate(
-            [
+        $existing = $duplicates->findMatchingSupplierCatalogItem($supplier->id, $cleanName, $cleanSize);
+        if ($existing !== null) {
+            $existing->update([
+                'name' => $cleanName,
+                'size' => $cleanSize,
+                'unit_price' => $unitPrice,
+            ]);
+        } else {
+            SupplierCatalogItem::create([
                 'supplier_id' => $supplier->id,
                 'name' => $cleanName,
                 'size' => $cleanSize,
-            ],
-            [
-                'unit_price' => round((float) $validated['unit_price'], 2),
+                'unit_price' => $unitPrice,
                 'plant_id' => null,
-            ]
-        );
+            ]);
+        }
 
         return back()->with('success', "Saved '{$cleanName}' in {$supplier->name}'s catalog.");
     }

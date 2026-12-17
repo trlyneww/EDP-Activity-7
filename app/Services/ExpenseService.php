@@ -67,13 +67,11 @@ class ExpenseService
             ]);
         }
 
-        $exists = ExpenseCategory::query()
-            ->whereRaw('LOWER(name) = ?', [mb_strtolower($clean)])
-            ->exists();
+        $existing = app(DuplicateCheckService::class)->findDuplicateExpenseCategory($clean);
 
-        if ($exists) {
+        if ($existing !== null) {
             throw ValidationException::withMessages([
-                'name' => 'This expense category already exists.',
+                'name' => "Expense category '{$existing->name}' already exists.",
             ]);
         }
 

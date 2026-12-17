@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Classification;
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Personnel;
 use App\Models\Plant;
 use App\Models\TelegramLog;
 use App\Models\TelegramRoute;
@@ -182,10 +183,18 @@ class TelegramNotificationTest extends TestCase
             'address' => 'N/A',
             'lead_status' => 'new',
         ]);
+        $handler = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
 
         // 1. Will Pickup order with Albay address -> routes strictly to Pick-up (-100333)
         $this->actingAs($user)->post('/orders', [
             'customer_id' => $albayCust->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-11',
             'status' => 'will_pickup',
             'price_type' => 'pickup',
@@ -195,6 +204,7 @@ class TelegramNotificationTest extends TestCase
         // 2. N/A address will_order -> routes strictly to No Address (-100444)
         $this->actingAs($user)->post('/orders', [
             'customer_id' => $noAddrCust->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-11',
             'status' => 'will_order',
             'price_type' => 'retail',
@@ -204,6 +214,7 @@ class TelegramNotificationTest extends TestCase
         // 3. Albay waiting_delivery -> routes to Albay (-100111)
         $this->actingAs($user)->post('/orders', [
             'customer_id' => $albayCust->id,
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-11',
             'status' => 'waiting_delivery',
             'price_type' => 'retail',
@@ -215,6 +226,7 @@ class TelegramNotificationTest extends TestCase
             'full_name' => 'Cara Diaz',
             'address' => 'Sorsogon, Bulan',
             'contact_no' => '09180001111',
+            'personnel_id' => $handler->id,
             'ordered_at' => '2026-12-11',
             'status' => 'waiting_delivery',
             'price_type' => 'retail',
@@ -263,6 +275,12 @@ class TelegramNotificationTest extends TestCase
             'address' => 'Albay, Daraga',
             'lead_status' => 'converted',
         ]);
+        $handler = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'status' => 'active',
+        ]);
 
         TelegramSetting::current()->update([
             'enabled' => true,
@@ -280,6 +298,7 @@ class TelegramNotificationTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $customer->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'waiting_delivery',
                 'price_type' => 'retail',
@@ -316,6 +335,12 @@ class TelegramNotificationTest extends TestCase
             'address' => 'Masbate, Cataingan',
             'lead_status' => 'converted',
         ]);
+        $handler = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'status' => 'active',
+        ]);
 
         Http::fake();
 
@@ -329,6 +354,7 @@ class TelegramNotificationTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $albayCust->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'waiting_delivery',
                 'price_type' => 'retail',
@@ -346,6 +372,7 @@ class TelegramNotificationTest extends TestCase
         $this->actingAs($user)
             ->post('/orders', [
                 'customer_id' => $masbateCust->id,
+                'personnel_id' => $handler->id,
                 'ordered_at' => '2026-12-11',
                 'status' => 'waiting_delivery',
                 'price_type' => 'retail',

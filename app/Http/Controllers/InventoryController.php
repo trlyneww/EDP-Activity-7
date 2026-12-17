@@ -10,6 +10,7 @@ use App\Models\Plant;
 use App\Models\Restock;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierPlantPrice;
+use App\Services\DuplicateCheckService;
 use App\Services\RestockService;
 use App\Services\StockLotService;
 use App\Services\SupplierService;
@@ -112,28 +113,19 @@ class InventoryController extends Controller
         ]);
     }
 
-    public function store(SavePlantRequest $request, StockLotService $stockLots): RedirectResponse
+    public function store(SavePlantRequest $request): RedirectResponse
     {
         $validated = $request->validated();
+        $validated['name'] = trim((string) $validated['name']);
         $catalogItemId = $validated['supplier_catalog_item_id'] ?? null;
-        $supplierId = $validated['supplier_id'] ?? null;
         $redirectTab = $validated['redirect_tab'] ?? null;
         unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
 
-        $validated['last_restocked_at'] = now()->toDateTimeString();
+        // Every newly added plant starts at 0 stock so inventory enters strictly via tracked restocks.
+        $validated['stock_quantity'] = 0;
+        $validated['last_restocked_at'] = null;
 
         $plant = Plant::create($validated);
-
-        if ((int) $plant->stock_quantity > 0) {
-            $stockLots->createLot(
-                $plant,
-                (int) $plant->stock_quantity,
-                (float) ($plant->cost_price ?? 0),
-                $supplierId ? (int) $supplierId : null,
-                'Opening Stock',
-                now()->toDateString(),
-            );
-        }
 
         if ($catalogItemId) {
             $catalogItem = SupplierCatalogItem::find((int) $catalogItemId);
@@ -159,6 +151,7 @@ class InventoryController extends Controller
     public function update(SavePlantRequest $request, Plant $plant, StockLotService $stockLots): RedirectResponse
     {
         $validated = $request->validated();
+        $validated['name'] = trim((string) $validated['name']);
         unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
 
         $stockLots->ensureOpeningLotReconciled($plant);
@@ -257,12 +250,23 @@ class InventoryController extends Controller
         return back()->with('success', "Plant '{$name}' deleted.");
     }
 
-    public function storeClassification(Request $request): RedirectResponse
+    public function storeClassification(Request $request, DuplicateCheckService $duplicates): RedirectResponse
     {
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:100', 'unique:classifications,name'],
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                function (string $attribute, mixed $value, \Closure $fail) use ($duplicates): void {
+                    $existing = $duplicates->findDuplicateClassification((string) $value);
+                    if ($existing !== null) {
+                        $fail("Classification '{$existing->name}' already exists.");
+                    }
+                },
+            ],
         ]);
 
+        $validated['name'] = trim((string) $validated['name']);
         $classification = Classification::create($validated);
 
         return back()->with('success', "Classification '{$classification->name}' created.");

@@ -12,7 +12,7 @@ import BulkRestockPanel from '@/Components/Inventory/BulkRestockPanel.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
-import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle } from 'lucide-vue-next';
+import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle, Info } from 'lucide-vue-next';
 
 const props = defineProps({
     plants: { type: Object, required: true },
@@ -64,7 +64,7 @@ const plantForm = useForm({
     pickup_price: '',
     discounted_price: '',
     cost_price: '',
-    stock_quantity: 40,
+    stock_quantity: 0,
     supplier_catalog_item_id: null,
 });
 
@@ -137,8 +137,9 @@ const openCreatePlant = () => {
     editingPlantId.value = null;
     selectedCatalogSuggestion.value = null;
     plantForm.reset();
+    plantForm.clearErrors();
     plantForm.classification_id = props.classifications[0]?.id ?? '';
-    plantForm.stock_quantity = 40;
+    plantForm.stock_quantity = 0;
     plantForm.supplier_catalog_item_id = null;
     showPlantModal.value = true;
 };
@@ -146,6 +147,7 @@ const openCreatePlant = () => {
 const openEditPlant = (plant) => {
     editingPlantId.value = plant.id;
     selectedCatalogSuggestion.value = null;
+    plantForm.clearErrors();
     plantForm.classification_id = plant.classification_id;
     plantForm.name = plant.name;
     plantForm.price = plant.price;
@@ -173,6 +175,9 @@ const submitPlant = async () => {
         discounted_price: plantForm.discounted_price === '' ? null : Number(plantForm.discounted_price),
         cost_price: plantForm.cost_price === '' ? null : Number(plantForm.cost_price),
     };
+    if (!isEditing) {
+        delete payload.stock_quantity;
+    }
 
     if (isEditing) {
         plantForm.transform(() => payload).put(`/inventory/${editingPlantId.value}`, {
@@ -611,6 +616,7 @@ const inventoryStats = computed(() => [
                         <fieldset class="fieldset sm:col-span-2">
                             <legend class="fieldset-legend text-xs font-semibold">Plant Name</legend>
                             <Input v-model="plantForm.name" required />
+                            <p v-if="plantForm.errors.name" class="mt-1 text-xs font-medium text-error">{{ plantForm.errors.name }}</p>
                             <div
                                 v-if="selectedCatalogSuggestion"
                                 class="mt-1.5 flex items-center justify-between rounded-box border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs"
@@ -664,10 +670,20 @@ const inventoryStats = computed(() => [
                             <legend class="fieldset-legend text-xs font-semibold">Discounted Price</legend>
                             <Input v-model.number="plantForm.discounted_price" type="number" step="0.01" min="0" />
                         </fieldset>
-                        <fieldset class="fieldset sm:col-span-2">
+                        <fieldset v-if="editingPlantId" class="fieldset sm:col-span-2">
                             <legend class="fieldset-legend text-xs font-semibold">Stock Quantity</legend>
                             <Input v-model.number="plantForm.stock_quantity" type="number" min="0" required />
                         </fieldset>
+                        <div
+                            v-else
+                            role="alert"
+                            class="alert alert-info alert-soft text-xs py-2 sm:col-span-2"
+                        >
+                            <Info class="w-4 h-4 shrink-0" />
+                            <span>
+                                New plants start at <strong>0 stock</strong>. Use <strong>Restock</strong> or <strong>Bulk Restock</strong> after saving to add stock with its supplier and unit cost.
+                            </span>
+                        </div>
                     </div>
 
                     <div class="modal-action">

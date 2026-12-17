@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Customer;
 use App\Models\Personnel;
 use App\Models\Plant;
+use App\Services\DuplicateCheckService;
 use App\Services\OrderService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -150,8 +151,12 @@ class QuickEntryController extends Controller
         ]);
     }
 
-    public function store(Request $request, OrderService $orderService): JsonResponse
+    public function store(Request $request, OrderService $orderService, DuplicateCheckService $duplicates): JsonResponse
     {
+        $rawItems = is_array($request->input('items')) ? $request->input('items') : [];
+        $rawStatus = (string) ($request->input('status') ?? 'waiting_delivery');
+        $willCreateOrder = count($rawItems) > 0 || in_array($rawStatus, ['will_pickup', 'will_order'], true);
+
         $validated = $request->validate([
             'customer_id' => ['nullable', 'integer', 'exists:customers,id'],
             'full_name' => ['required_without_all:customer_id,fb_name', 'nullable', 'string', 'max:160'],
@@ -161,6 +166,8 @@ class QuickEntryController extends Controller
             'landmark' => ['nullable', 'string', 'max:255'],
             'lead_status' => ['nullable', Rule::in(CustomerController::LEAD_STATUSES)],
             'update_existing_customer' => ['nullable', 'boolean'],
+            'confirm_duplicate' => ['nullable', 'boolean'],
+            'confirm_duplicate_order' => ['nullable', 'boolean'],
             'items' => ['nullable', 'array'],
             'items.*.plant_id' => ['required_with:items', 'integer', 'exists:plants,id'],
             'items.*.quantity' => ['required_with:items', 'integer', 'min:1'],
@@ -170,7 +177,7 @@ class QuickEntryController extends Controller
             'status' => ['nullable', Rule::in(OrderController::STATUSES)],
             'price_type' => ['nullable', Rule::in(OrderController::PRICE_TYPES)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
-            'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'personnel_id' => [$willCreateOrder ? 'required' : 'nullable', 'integer', 'exists:personnel,id'],
             'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'secondary_personnel_id' => [
                 'nullable',
@@ -184,7 +191,48 @@ class QuickEntryController extends Controller
                 },
             ],
             'secondary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
+        ], [
+            'personnel_id.required' => 'Please select a sales handler before creating an order.',
         ]);
+
+        if (empty($validated['customer_id']) && empty($validated['confirm_duplicate'])) {
+            $customerMatches = $duplicates->findDuplicateCustomers([
+                'full_name' => $validated['full_name'] ?? null,
+                'fb_name' => $validated['fb_name'] ?? null,
+                'contact_no' => $validated['contact_no'] ?? null,
+            ]);
+
+            if ($customerMatches !== []) {
+                $first = $customerMatches[0];
+                $reasons = implode(' & ', $first['reasons']);
+
+                return response()->json([
+                    'duplicate_type' => 'customer',
+                    'message' => "A matching customer already exists: {$first['full_name']} ({$reasons}). Pick the existing customer or save as a new record anyway.",
+                    'matches' => $customerMatches,
+                ], 409);
+            }
+        }
+
+        if ($willCreateOrder && ! empty($validated['customer_id']) && empty($validated['confirm_duplicate_order'])) {
+            $orderMatches = $duplicates->findRecentDuplicateOrders(
+                (int) $validated['customer_id'],
+                is_array($validated['items'] ?? null) ? $validated['items'] : [],
+                (string) ($validated['price_type'] ?? 'retail'),
+                (float) ($validated['order_discount'] ?? 0),
+                (string) ($validated['status'] ?? 'waiting_delivery'),
+            );
+
+            if ($orderMatches !== []) {
+                $first = $orderMatches[0];
+
+                return response()->json([
+                    'duplicate_type' => 'order',
+                    'message' => "Order #{$first['id']} ({$first['items_summary']}) was just saved {$first['created_at_human']} for this customer.",
+                    'matches' => $orderMatches,
+                ], 409);
+            }
+        }
 
         $result = DB::transaction(function () use ($validated, $orderService): array {
             $items = is_array($validated['items'] ?? null) ? $validated['items'] : [];

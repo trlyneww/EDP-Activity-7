@@ -20,7 +20,7 @@ class SaveOrderRequest extends FormRequest
 
         return [
             'customer_id' => ['required', 'integer', 'exists:customers,id'],
-            'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
+            'personnel_id' => ['required', 'integer', 'exists:personnel,id'],
             'secondary_personnel_id' => [
                 'nullable',
                 'integer',
@@ -44,6 +44,14 @@ class SaveOrderRequest extends FormRequest
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.item_discount' => ['nullable', 'numeric', 'min:0'],
+            'confirm_duplicate_order' => ['nullable', 'boolean'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'personnel_id.required' => 'Please select a sales handler before saving this order.',
         ];
     }
 }

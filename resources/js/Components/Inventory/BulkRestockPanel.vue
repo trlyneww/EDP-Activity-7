@@ -87,7 +87,6 @@ const quickAddForm = useForm({
     pickup_price: '',
     discounted_price: '',
     cost_price: '',
-    stock_quantity: 0,
     supplier_catalog_item_id: null,
     redirect_tab: 'restocks',
 });
@@ -122,7 +121,6 @@ const openQuickAddFromSuggestion = (suggestion) => {
     quickAddForm.pickup_price = '';
     quickAddForm.discounted_price = '';
     quickAddForm.cost_price = suggestion.unit_price;
-    quickAddForm.stock_quantity = 0;
     quickAddForm.supplier_catalog_item_id = suggestion.id;
     quickAddForm.redirect_tab = 'restocks';
     showQuickAddModal.value = true;
@@ -139,7 +137,6 @@ const submitQuickAddPlant = () => {
             pickup_price: d.pickup_price === '' ? null : Number(d.pickup_price),
             discounted_price: d.discounted_price === '' ? null : Number(d.discounted_price),
             cost_price: d.cost_price === '' ? null : Number(d.cost_price),
-            stock_quantity: 0,
         }))
         .post('/inventory', {
             preserveScroll: true,

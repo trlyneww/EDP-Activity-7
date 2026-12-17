@@ -283,9 +283,12 @@ const livePreview = computed(() => {
                 : Number((grossProfit * secondaryRate).toFixed(2))
             : 0;
     const commission = Number((primaryCommission + secondaryCommission).toFixed(2));
+    const projectedPrimary = form.personnel_id ? Number((grossProfit * rate).toFixed(2)) : 0;
+    const projectedSecondary = form.secondary_personnel_id ? Number((grossProfit * secondaryRate).toFixed(2)) : 0;
+    const projectedCommission = Number((projectedPrimary + projectedSecondary).toFixed(2));
     const profit = net - cost - commission;
 
-    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, primaryCommission, secondaryCommission, commission, profit };
+    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, primaryCommission, secondaryCommission, commission, projectedCommission, profit };
 });
 
 const showSecondaryPersonnel = computed(
@@ -321,36 +324,95 @@ const itemLineAmount = (item) => {
     return qty * Math.max(0, unit - disc);
 };
 
+const selectablePersonnel = computed(() =>
+    props.personnel.filter(
+        (p) =>
+            p.status === 'active' ||
+            Number(p.id) === Number(form.personnel_id) ||
+            Number(p.id) === Number(form.secondary_personnel_id),
+    ),
+);
+
 const canSaveWithoutItems = computed(() => form.status === 'will_pickup' || form.status === 'will_order');
 
+const readXsrfHeaders = () => {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+    if (metaToken) headers['X-CSRF-TOKEN'] = metaToken;
+    const xsrfCookie = document.cookie.split('; ').find((row) => row.startsWith('XSRF-TOKEN='));
+    if (xsrfCookie) headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie.split('=')[1]);
+    return headers;
+};
+
 const submitOrder = async () => {
-    if (!form.customer_id || (form.items.length === 0 && !canSaveWithoutItems.value)) return;
+    if (!form.customer_id || !form.personnel_id || (form.items.length === 0 && !canSaveWithoutItems.value)) return;
 
     const isEmptyOrder = form.items.length === 0 && canSaveWithoutItems.value;
     const isPickup = form.status === 'will_pickup';
     const isEditing = Boolean(props.editingOrder);
-    const ok = await confirmAction({
-        title: isEditing
-            ? `Update Order #${props.editingOrder.id}?`
-            : isEmptyOrder
-              ? (isPickup ? 'Save Pick-up Visit?' : 'Save Will Order?')
-              : 'Create New Order?',
-        message: isEditing
-            ? 'Save changes to this order?'
-            : isEmptyOrder
-              ? (isPickup
-                  ? 'Save this Will Pickup customer with no plants selected yet?'
-                  : 'Save this Will Order customer with no plants selected yet?')
-              : 'Create this sales order now?',
-        detail: isEmptyOrder
-            ? (isPickup
-                ? 'Pick-up visit with no plants selected yet — you can add plants when the customer arrives.'
-                : 'Will Order entry with no plants selected yet — you can add plants once the customer confirms their list.')
-            : `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
-        confirmText: 'Proceed',
-        cancelText: 'No',
-    });
-    if (!ok) return;
+
+    let confirmDuplicateOrder = false;
+    if (!isEditing) {
+        try {
+            const res = await fetch('/orders/check-duplicates', {
+                method: 'POST',
+                headers: readXsrfHeaders(),
+                body: JSON.stringify({
+                    customer_id: Number(form.customer_id),
+                    status: form.status,
+                    price_type: form.price_type,
+                    order_discount: Number(form.order_discount || 0),
+                    items: form.items.map((item) => ({
+                        plant_id: Number(item.plant_id),
+                        quantity: Number(item.quantity),
+                    })),
+                }),
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data.matches) && data.matches.length > 0) {
+                    const match = data.matches[0];
+                    const proceedDuplicate = await confirmAction({
+                        title: 'Possible Duplicate Order?',
+                        message: `Order #${match.id} (${match.items_summary}) was just saved ${match.created_at_human} for this customer.`,
+                        detail: 'Click "Save Anyway" only if this is intentionally a second separate order.',
+                        confirmText: 'Save Anyway',
+                        cancelText: 'Cancel',
+                        variant: 'warning',
+                    });
+                    if (!proceedDuplicate) return;
+                    confirmDuplicateOrder = true;
+                }
+            }
+        } catch {
+            // Fall through to server-side duplicate check
+        }
+    }
+
+    if (!confirmDuplicateOrder) {
+        const ok = await confirmAction({
+            title: isEditing
+                ? `Update Order #${props.editingOrder.id}?`
+                : isEmptyOrder
+                  ? (isPickup ? 'Save Pick-up Visit?' : 'Save Will Order?')
+                  : 'Create New Order?',
+            message: isEditing
+                ? 'Save changes to this order?'
+                : isEmptyOrder
+                  ? (isPickup
+                      ? 'Save this Will Pickup customer with no plants selected yet?'
+                      : 'Save this Will Order customer with no plants selected yet?')
+                  : 'Create this sales order now?',
+            detail: isEmptyOrder
+                ? (isPickup
+                    ? 'Pick-up visit with no plants selected yet — you can add plants when the customer arrives.'
+                    : 'Will Order entry with no plants selected yet — you can add plants once the customer confirms their list.')
+                : `Net Total: ${formatCurrency(livePreview.value.net)} (${form.items.length} line item(s))`,
+            confirmText: 'Proceed',
+            cancelText: 'No',
+        });
+        if (!ok) return;
+    }
 
     const payload = {
         customer_id: Number(form.customer_id),
@@ -364,6 +426,7 @@ const submitOrder = async () => {
         commission_amount: form.commission_amount === '' ? null : Number(form.commission_amount),
         secondary_commission_rate: form.secondary_personnel_id ? Number(form.secondary_commission_rate ?? 0) : 0,
         secondary_commission_amount: form.secondary_commission_amount === '' ? null : Number(form.secondary_commission_amount),
+        confirm_duplicate_order: confirmDuplicateOrder,
         items: form.items.map((item) => ({
             plant_id: Number(item.plant_id),
             quantity: Number(item.quantity),
@@ -738,6 +801,9 @@ const openMobileCustomerPicker = () => {
                             <span>
                                 Cost {{ formatCurrency(livePreview.cost) }}
                                 <template v-if="livePreview.commission > 0"> · Comm {{ formatCurrency(livePreview.commission) }}</template>
+                                <template v-else-if="form.status !== 'delivered' && form.status !== 'cancelled' && livePreview.projectedCommission > 0">
+                                    · Est. comm on delivery {{ formatCurrency(livePreview.projectedCommission) }}
+                                </template>
                                 <template v-if="livePreview.bulkDiscount > 0"> · Bulk -{{ formatCurrency(livePreview.bulkDiscount) }}</template>
                             </span>
                         </div>
@@ -764,12 +830,20 @@ const openMobileCustomerPicker = () => {
                             </div>
                             <div>
                                 <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
-                                    {{ showSecondaryPersonnel ? 'Staff 1 (Selling)' : 'Sales Handler' }}
+                                    {{ showSecondaryPersonnel ? 'Staff 1 (Selling)' : 'Sales Handler' }} <span class="text-error">*</span>
                                 </label>
-                                <select v-model="form.personnel_id" class="select select-xs w-full bg-white dark:bg-base-100 border-primary/30" @change="onPersonnelChange">
-                                    <option value="">None</option>
+                                <select
+                                    v-model="form.personnel_id"
+                                    required
+                                    :class="[
+                                        'select select-xs w-full bg-white dark:bg-base-100',
+                                        form.personnel_id ? 'border-primary/30' : 'border-warning/80',
+                                    ]"
+                                    @change="onPersonnelChange"
+                                >
+                                    <option value="">Select staff...</option>
                                     <option
-                                        v-for="person in personnel"
+                                        v-for="person in selectablePersonnel"
                                         :key="person.id"
                                         :value="person.id"
                                         :disabled="Boolean(form.secondary_personnel_id) && Number(form.secondary_personnel_id) === Number(person.id)"
@@ -801,7 +875,7 @@ const openMobileCustomerPicker = () => {
                                 >
                                     <option value="">None (1 staff only)</option>
                                     <option
-                                        v-for="person in personnel"
+                                        v-for="person in selectablePersonnel"
                                         :key="person.id"
                                         :value="person.id"
                                         :disabled="Boolean(form.personnel_id) && Number(form.personnel_id) === Number(person.id)"
@@ -936,6 +1010,13 @@ const openMobileCustomerPicker = () => {
                             {{ Object.values(form.errors)[0] }}
                         </div>
 
+                        <div
+                            v-if="!form.personnel_id"
+                            class="rounded-box bg-warning/15 border border-warning/40 px-3 py-1.5 text-[11px] font-medium text-base-content"
+                        >
+                            Please select a sales handler before saving this order.
+                        </div>
+
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[11px] text-base-content/65">
                                 {{ form.items.length }} line(s) ·
@@ -946,7 +1027,7 @@ const openMobileCustomerPicker = () => {
                                 <Button
                                     type="submit"
                                     size="sm"
-                                    :disabled="form.processing || (!canSaveWithoutItems && form.items.length === 0) || !form.customer_id"
+                                    :disabled="form.processing || (!canSaveWithoutItems && form.items.length === 0) || !form.customer_id || !form.personnel_id"
                                 >
                                     {{
                                         form.processing

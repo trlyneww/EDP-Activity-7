@@ -23,6 +23,7 @@ class SaveCustomerRequest extends FormRequest
             'address' => ['nullable', 'string', 'max:255'],
             'landmark' => ['nullable', 'string', 'max:255'],
             'lead_status' => ['nullable', Rule::in(CustomerController::LEAD_STATUSES)],
+            'confirm_duplicate' => ['nullable', 'boolean'],
         ];
     }
 }

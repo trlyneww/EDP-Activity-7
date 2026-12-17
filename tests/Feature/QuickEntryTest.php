@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Classification;
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Personnel;
 use App\Models\Plant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -49,6 +50,7 @@ class QuickEntryTest extends TestCase
         $user = $this->makeAdmin();
         $cat = Classification::create(['name' => 'Grafted']);
         $mango = Plant::create(['classification_id' => $cat->id, 'name' => 'Guimaras Mango', 'price' => 250, 'cost_price' => 100, 'stock_quantity' => 5]);
+        $staff = Personnel::create(['first_name' => 'Blanidel', 'last_name' => 'Tuazon', 'role' => 'sales_handler', 'default_commission_rate' => 0.10, 'status' => 'active']);
 
         // 1. New customer + order in one request (auto-splits full name & persists fb_name + landmark)
         $res1 = $this->actingAs($user)->postJson('/orders/quick-entry', [
@@ -60,6 +62,7 @@ class QuickEntryTest extends TestCase
             'ordered_at' => '2026-12-08',
             'status' => 'waiting_delivery',
             'price_type' => 'retail',
+            'personnel_id' => $staff->id,
             'items' => [
                 ['plant_id' => $mango->id, 'quantity' => 2, 'unit_price' => 250, 'item_discount' => 0],
             ],
@@ -105,6 +108,7 @@ class QuickEntryTest extends TestCase
             'ordered_at' => 'N/A',
             'status' => 'will_order',
             'price_type' => 'retail',
+            'personnel_id' => $staff->id,
             'items' => [
                 ['plant_id' => $mango->id, 'quantity' => 1, 'unit_price' => 250],
             ],
