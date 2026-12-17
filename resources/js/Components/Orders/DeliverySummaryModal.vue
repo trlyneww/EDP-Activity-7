@@ -134,6 +134,7 @@ const sheetTotals = computed(() => {
             total_sales: Number(provided.total_sales || 0),
             total_subprofit: Number(provided.total_subprofit || 0),
             total_order_discounts: Number(provided.total_order_discounts || 0),
+            total_shipping_fees: Number(provided.total_shipping_fees || 0),
         };
     }
 
@@ -144,6 +145,7 @@ const sheetTotals = computed(() => {
         total_sales: rows.reduce((sum, r) => sum + Number(r.revenue || 0), 0),
         total_subprofit: rows.reduce((sum, r) => sum + Number(r.sub_profit || 0), 0),
         total_order_discounts: 0,
+        total_shipping_fees: 0,
     };
 });
 
@@ -244,6 +246,9 @@ const exportSummaryCsv = () => {
     lines.push([]);
     lines.push(['Profit & Expenses Reconciliation', 'Amount'].map(csvCell).join(','));
     lines.push(['Plant Subprofit', totals.total_subprofit.toFixed(2)].map(csvCell).join(','));
+    if (totals.total_shipping_fees > 0) {
+        lines.push(['Shipping Fees Collected', totals.total_shipping_fees.toFixed(2)].map(csvCell).join(','));
+    }
     lines.push(['Driver Fee', (-Number(t.driver_fee || 0)).toFixed(2)].map(csvCell).join(','));
     lines.push(['Other Trip Expenses', (-Number(t.other_expenses || 0)).toFixed(2)].map(csvCell).join(','));
     lines.push(['Actual Net Profit', Number(t.total_profit || 0).toFixed(2)].map(csvCell).join(','));
@@ -348,10 +353,13 @@ const printSummary = () => {
                                 Total Sales
                             </span>
                             <span class="text-base sm:text-xl font-extrabold text-base-content tabular-nums">
-                                {{ formatCurrency(sheetTotals.total_sales) }}
+                                {{ formatCurrency(trip.total_revenue ?? (sheetTotals.total_sales + sheetTotals.total_shipping_fees)) }}
                             </span>
                             <span class="text-[11px] text-base-content/60">
                                 {{ trip.orders_count }} order(s)
+                                <template v-if="sheetTotals.total_shipping_fees > 0">
+                                    · incl. {{ formatCurrency(sheetTotals.total_shipping_fees) }} shipping
+                                </template>
                             </span>
                         </div>
                     </div>
@@ -691,6 +699,13 @@ const printSummary = () => {
                                 <span class="text-base-content/80">Plant Subprofit</span>
                                 <span class="font-bold text-base-content tabular-nums">
                                     {{ formatCurrency(sheetTotals.total_subprofit) }}
+                                </span>
+                            </div>
+
+                            <div v-if="sheetTotals.total_shipping_fees > 0" class="flex items-center justify-between gap-2">
+                                <span class="text-base-content/80">Shipping Fees Collected</span>
+                                <span class="font-semibold text-primary tabular-nums">
+                                    +{{ formatCurrency(sheetTotals.total_shipping_fees) }}
                                 </span>
                             </div>
 

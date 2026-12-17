@@ -385,6 +385,9 @@ const formatCurrency = (value) =>
                                 <div class="font-bold text-sm text-base-content tabular-nums leading-tight">
                                     {{ formatCurrency(order.net_total) }}
                                 </div>
+                                <div v-if="Number(order.shipping_fee || 0) > 0" class="text-[10px] text-base-content/60 tabular-nums">
+                                    +{{ formatCurrency(order.shipping_fee) }} ship
+                                </div>
                                 <div class="text-[11px] font-semibold text-primary tabular-nums">
                                     Profit {{ formatCurrency(order.net_profit) }}
                                 </div>
@@ -475,6 +478,9 @@ const formatCurrency = (value) =>
                             </span>
                             <span v-if="order.secondary_personnel_name">
                                 + {{ order.secondary_personnel_name }} ({{ formatCurrency(order.secondary_commission_amount) }})
+                            </span>
+                            <span v-if="Number(order.shipping_fee || 0) > 0" class="badge badge-xs badge-ghost border-base-300">
+                                Shipping: {{ formatCurrency(order.shipping_fee) }}
                             </span>
                             <button
                                 v-if="order.delivery"
@@ -596,6 +602,9 @@ const formatCurrency = (value) =>
                                     </template>
                                     <template v-else>
                                         <div class="font-semibold text-base-content">{{ formatCurrency(order.net_total) }}</div>
+                                        <div v-if="Number(order.shipping_fee || 0) > 0" class="text-[11px] text-base-content/65">
+                                            incl. {{ formatCurrency(order.shipping_fee) }} shipping
+                                        </div>
                                         <div v-if="order.status === 'partially_delivered'" class="text-[11px] text-warning font-medium">
                                             {{ order.delivered_qty }}/{{ order.total_qty }} delivered · {{ formatCurrency(order.delivered_net_total) }}
                                         </div>
@@ -634,7 +643,20 @@ const formatCurrency = (value) =>
                             </tr>
                             <tr v-if="expandedOrderId === order.id" class="bg-base-200/80">
                                 <td colspan="7" class="p-4">
-                                    <div class="text-xs font-semibold text-base-content/80 mb-2">Line Items</div>
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                        <div class="text-xs font-semibold text-base-content/80">Line Items</div>
+                                        <div
+                                            v-if="Number(order.order_discount || 0) > 0 || Number(order.shipping_fee || 0) > 0"
+                                            class="flex flex-wrap items-center gap-2 text-[11px] text-base-content/75"
+                                        >
+                                            <span v-if="Number(order.order_discount || 0) > 0">
+                                                Order Discount: <strong>-{{ formatCurrency(order.order_discount) }}</strong>
+                                            </span>
+                                            <span v-if="Number(order.shipping_fee || 0) > 0">
+                                                Shipping Fee: <strong class="text-primary">+{{ formatCurrency(order.shipping_fee) }}</strong>
+                                            </span>
+                                        </div>
+                                    </div>
                                     <div v-if="order.items.length === 0" class="text-xs text-base-content/60 italic">
                                         No plants selected yet.
                                     </div>

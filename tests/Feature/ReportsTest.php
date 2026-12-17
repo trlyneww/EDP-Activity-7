@@ -83,7 +83,7 @@ class ReportsTest extends TestCase
                 ->where('summary.net_profit', 270)
                 ->where('summary.avg_order_value', 600)
                 ->where('summary.profit_margin_pct', 45)
-                ->where('leadFunnel.converted', 1)
+                ->missing('leadFunnel')
                 ->has('monthlyTrend', 1)
                 ->has('dailyTrend', 1)
                 ->where('dailyTrend.0.date', '2026-11-10')
@@ -106,6 +106,20 @@ class ReportsTest extends TestCase
             ->get("/reports/exports/{$latest->id}/download")
             ->assertStatus(200)
             ->assertHeader('content-type', 'text/csv; charset=UTF-8');
+
+        $this->actingAs($user)
+            ->post('/reports/export', ['report_type' => 'Customer Report'])
+            ->assertSessionHas('success');
+
+        $customerExport = ExportHistory::where('report_type', 'Customer Report')->orderByDesc('id')->firstOrFail();
+        $customerCsv = $this->actingAs($user)
+            ->get("/reports/exports/{$customerExport->id}/download")
+            ->assertStatus(200)
+            ->getContent();
+
+        $this->assertStringContainsString('Orders Count', $customerCsv);
+        $this->assertStringContainsString('Maria', $customerCsv);
+        $this->assertStringNotContainsString('Lead Status', $customerCsv);
     }
 
     public function test_reports_provide_daily_weekly_monthly_and_yearly_trends_and_trend_csv_export(): void

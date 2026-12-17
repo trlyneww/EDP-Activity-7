@@ -12,20 +12,16 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class CustomerController extends Controller
 {
-    public const LEAD_STATUSES = ['new', 'no_reply', 'converted'];
-
     public function index(Request $request): Response
     {
         $search = trim((string) $request->query('search', ''));
-        $leadStatus = (string) $request->query('lead_status', '');
 
-        $allowedSorts = ['id', 'name', 'contact_no', 'address', 'lead_status', 'orders_count', 'total_spent'];
+        $allowedSorts = ['id', 'name', 'contact_no', 'address', 'orders_count', 'total_spent'];
         $rawSort = (string) $request->query('sort', 'id');
         $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id';
         $dir = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
@@ -37,7 +33,7 @@ class CustomerController extends Controller
 
         $discountSubquery = DB::table('orders')
             ->where('status', 'delivered')
-            ->selectRaw('customer_id, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as total_discount')
+            ->selectRaw('customer_id, COALESCE(SUM(COALESCE(order_discount, 0)), 0) as total_discount, COALESCE(SUM(COALESCE(shipping_fee, 0)), 0) as total_shipping')
             ->groupBy('customer_id');
 
         $spendSubquery->groupBy('orders.customer_id');
@@ -48,9 +44,8 @@ class CustomerController extends Controller
             ->withCount('orders')
             ->select([
                 'customers.*',
-                DB::raw('COALESCE(cs.gross_spent, 0) - COALESCE(cd.total_discount, 0) as total_spent'),
+                DB::raw('COALESCE(cs.gross_spent, 0) - COALESCE(cd.total_discount, 0) + COALESCE(cd.total_shipping, 0) as total_spent'),
             ])
-            ->when($leadStatus !== '' && in_array($leadStatus, self::LEAD_STATUSES, true), fn ($q) => $q->where('customers.lead_status', $leadStatus))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($sub) use ($like): void {
@@ -67,7 +62,7 @@ class CustomerController extends Controller
             'name' => $query->orderByRaw("CASE WHEN customers.fb_name IS NOT NULL AND TRIM(customers.fb_name) != '' AND UPPER(TRIM(customers.fb_name)) != 'N/A' THEN LOWER(TRIM(customers.fb_name)) ELSE LOWER(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, ''))) END {$dir}")->orderByDesc('customers.id'),
             'orders_count' => $query->orderBy('orders_count', $dir)->orderByDesc('customers.id'),
             'total_spent' => $query->orderBy('total_spent', $dir)->orderByDesc('customers.id'),
-            'contact_no', 'address', 'lead_status' => $query->orderBy("customers.{$sort}", $dir)->orderByDesc('customers.id'),
+            'contact_no', 'address' => $query->orderBy("customers.{$sort}", $dir)->orderByDesc('customers.id'),
             default => $query->orderBy('customers.id', $dir),
         };
 
@@ -85,28 +80,16 @@ class CustomerController extends Controller
                 'contact_no' => $c->contact_no,
                 'address' => $c->address,
                 'landmark' => $c->landmark,
-                'lead_status' => $c->lead_status,
                 'orders_count' => (int) $c->orders_count,
                 'total_spent' => round(max(0.0, (float) $c->total_spent), 2),
                 'created_at' => $c->created_at?->toDateString(),
             ]);
 
-        $leadCounts = Customer::query()
-            ->selectRaw('lead_status, COUNT(*) as total')
-            ->groupBy('lead_status')
-            ->pluck('total', 'lead_status');
-
         return Inertia::render('Customers/Index', [
             'customers' => $customers,
-            'leadCounts' => [
-                'all' => Customer::count(),
-                'converted' => (int) ($leadCounts['converted'] ?? 0),
-                'no_reply' => (int) ($leadCounts['no_reply'] ?? 0),
-                'new' => (int) ($leadCounts['new'] ?? 0),
-            ],
+            'totalCustomers' => Customer::count(),
             'filters' => [
                 'search' => $search,
-                'lead_status' => $leadStatus,
                 'sort' => $sort,
                 'dir' => $dir,
             ],
@@ -121,13 +104,15 @@ class CustomerController extends Controller
             ->get()
             ->map(function ($order) {
                 $gross = $order->items->sum(fn ($i) => (float) ($i->unit_price ?? 0) * (int) $i->quantity);
+                $shipping = max(0.0, (float) ($order->shipping_fee ?? 0));
 
                 return [
                     'id' => $order->id,
                     'ordered_at' => $order->ordered_at,
                     'status' => $order->status,
                     'price_type' => $order->price_type,
-                    'net_total' => round(max(0.0, $gross - (float) ($order->order_discount ?? 0)), 2),
+                    'shipping_fee' => round($shipping, 2),
+                    'net_total' => round(max(0.0, $gross - (float) ($order->order_discount ?? 0)) + $shipping, 2),
                     'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
                     'items' => $order->items->map(fn ($i) => [
                         'plant_name' => $i->plant?->name ?? 'Plant',
@@ -147,7 +132,6 @@ class CustomerController extends Controller
                 'contact_no' => $customer->contact_no,
                 'address' => $customer->address,
                 'landmark' => $customer->landmark,
-                'lead_status' => $customer->lead_status,
             ],
             'orders' => $orders,
         ]);
@@ -215,27 +199,9 @@ class CustomerController extends Controller
             }
         }
 
-        if (empty($data['lead_status'])) {
-            $data['lead_status'] = $customer->lead_status ?: 'converted';
-        }
         $customer->update($data);
 
         return back()->with('success', 'Customer record updated.');
-    }
-
-    public function updateStatus(Request $request, Customer $customer): RedirectResponse
-    {
-        $validated = $request->validate([
-            'lead_status' => ['required', Rule::in(self::LEAD_STATUSES)],
-        ]);
-
-        $customer->update(['lead_status' => $validated['lead_status']]);
-        $name = $customer->displayName();
-        if ($name === 'Unknown Customer') {
-            $name = "Customer #{$customer->id}";
-        }
-
-        return back()->with('success', "Lead status for '{$name}' updated.");
     }
 
     public function destroy(Customer $customer): RedirectResponse
@@ -253,7 +219,7 @@ class CustomerController extends Controller
     {
         $rows = Customer::query()->withCount('orders')->orderBy('id')->get();
         $handle = fopen('php://temp', 'r+');
-        fputcsv($handle, ['ID', 'First Name', 'Last Name', 'FB Name', 'Contact No', 'Address', 'Landmark', 'Lead Status', 'Orders Count', 'Created At']);
+        fputcsv($handle, ['ID', 'First Name', 'Last Name', 'FB Name', 'Contact No', 'Address', 'Landmark', 'Orders Count', 'Created At']);
 
         foreach ($rows as $c) {
             $orNa = static fn (?string $val): string => ($trimmed = trim((string) $val)) !== '' ? $trimmed : 'N/A';
@@ -266,7 +232,6 @@ class CustomerController extends Controller
                 $orNa($c->contact_no),
                 $orNa($c->address),
                 $orNa($c->landmark),
-                $c->lead_status,
                 $c->orders_count,
                 $c->created_at?->toDateTimeString(),
             ]);

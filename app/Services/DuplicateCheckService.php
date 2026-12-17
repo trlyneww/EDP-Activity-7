@@ -140,6 +140,7 @@ class DuplicateCheckService
         float $orderDiscount = 0.0,
         string $status = 'waiting_delivery',
         int $windowMinutes = 10,
+        float $shippingFee = 0.0,
     ): array {
         if ($customerId <= 0) {
             return [];
@@ -181,8 +182,12 @@ class DuplicateCheckService
                 continue;
             }
 
+            if (abs((float) ($order->shipping_fee ?? 0) - $shippingFee) > 0.01) {
+                continue;
+            }
+
             $gross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? 0) * (int) $i->quantity);
-            $net = round(max(0.0, $gross - (float) ($order->order_discount ?? 0)), 2);
+            $net = round(max(0.0, $gross - (float) ($order->order_discount ?? 0)) + max(0.0, (float) ($order->shipping_fee ?? 0)), 2);
             $summary = $order->items->isEmpty()
                 ? 'No plants yet'
                 : $order->items

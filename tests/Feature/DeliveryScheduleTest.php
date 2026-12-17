@@ -422,6 +422,7 @@ class DeliveryScheduleTest extends TestCase
             'total_sales' => 1600.0,
             'total_subprofit' => 840.0,
             'total_order_discounts' => 0.0,
+            'total_shipping_fees' => 0.0,
         ], $trip['revenue_sheet_totals']);
 
         $this->assertEquals(490.0, $trip['total_profit']);

@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Http\Controllers\OrderController;
-use App\Models\Customer;
 use App\Models\Delivery;
 use App\Models\ExportHistory;
 use App\Models\OrderItem;
@@ -42,6 +41,17 @@ class ReportService
         return "CASE WHEN {$orderAlias}.status = 'partially_delivered' THEN COALESCE({$orderAlias}.order_discount, 0) * (CASE WHEN (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) > 0 THEN (1.0 * (SELECT COALESCE(SUM({$subQty} * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) / (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id)) ELSE 0 END) ELSE COALESCE({$orderAlias}.order_discount, 0) END";
     }
 
+    public function effectiveShippingFeeExpr(string $status, string $orderAlias = 'orders'): string
+    {
+        if (! in_array($status, ['delivered', 'partially_delivered'], true)) {
+            return "COALESCE({$orderAlias}.shipping_fee, 0)";
+        }
+
+        $subQty = $status === 'delivered' ? 'oi.delivered_quantity' : 'MAX(0, oi.quantity - oi.delivered_quantity)';
+
+        return "CASE WHEN {$orderAlias}.status = 'partially_delivered' THEN COALESCE({$orderAlias}.shipping_fee, 0) * (CASE WHEN (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) > 0 THEN (1.0 * (SELECT COALESCE(SUM({$subQty} * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id) / (SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_price, p.price, 0)), 0) FROM order_items oi JOIN plants p ON p.id = oi.plant_id WHERE oi.order_id = {$orderAlias}.id)) ELSE 0 END) ELSE COALESCE({$orderAlias}.shipping_fee, 0) END";
+    }
+
     public function getReportData(
         string $dateFrom = '',
         string $dateTo = '',
@@ -56,6 +66,7 @@ class ReportService
         $effectiveStatuses = $status === 'delivered' ? ['delivered', 'partially_delivered'] : [$status];
         $qtyExpr = $this->effectiveQuantityExpr($status);
         $discountExpr = $this->effectiveDiscountExpr($status);
+        $shippingExpr = $this->effectiveShippingFeeExpr($status);
 
         $applyOrderFilters = function ($query, string $prefix = '') use ($dateFrom, $dateTo, $effectiveStatuses): void {
             $col = fn (string $c) => $prefix !== '' ? "{$prefix}.{$c}" : $c;
@@ -76,6 +87,7 @@ class ReportService
         $orderTotals = $orderTotalsQuery
             ->selectRaw('COUNT(*) as order_count')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
+            ->selectRaw("COALESCE(SUM({$shippingExpr}), 0) as shipping_fees")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as commissions')
             ->first();
 
@@ -92,7 +104,8 @@ class ReportService
         $orderCount = (int) ($orderTotals->order_count ?? 0);
         $gross = (float) ($itemTotals->gross_revenue ?? 0);
         $discounts = (float) ($orderTotals->discounts ?? 0);
-        $net = max(0.0, $gross - $discounts);
+        $shippingFees = (float) ($orderTotals->shipping_fees ?? 0);
+        $net = max(0.0, $gross - $discounts) + $shippingFees;
         $cost = (float) ($itemTotals->cost ?? 0);
         $commissions = (float) ($orderTotals->commissions ?? 0);
 
@@ -162,7 +175,7 @@ class ReportService
         $tierOrdersQuery = DB::table('orders');
         $applyOrderFilters($tierOrdersQuery);
         $tierDiscounts = $tierOrdersQuery
-            ->selectRaw("price_type, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as discounts")
+            ->selectRaw("price_type, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as discounts, COALESCE(SUM({$shippingExpr}), 0) as shipping_fees")
             ->groupBy('price_type')
             ->get()
             ->keyBy('price_type');
@@ -181,7 +194,8 @@ class ReportService
             $ord = $tierDiscounts->get($tier);
             $tierGross = (float) ($tierItems[$tier] ?? 0);
             $tierDisc = (float) ($ord->discounts ?? 0);
-            $tierNet = max(0.0, $tierGross - $tierDisc);
+            $tierShip = (float) ($ord->shipping_fees ?? 0);
+            $tierNet = max(0.0, $tierGross - $tierDisc) + $tierShip;
             $byPriceTier[] = [
                 'price_type' => $tier,
                 'order_count' => (int) ($ord->order_count ?? 0),
@@ -235,14 +249,14 @@ class ReportService
 
         $custOrderSub = DB::table('orders');
         $applyOrderFilters($custOrderSub);
-        $custOrderSub->selectRaw("customer_id, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as total_discount")
+        $custOrderSub->selectRaw("customer_id, COUNT(*) as order_count, COALESCE(SUM({$discountExpr}), 0) as total_discount, COALESCE(SUM({$shippingExpr}), 0) as total_shipping")
             ->groupBy('customer_id');
 
         $topCustomers = DB::table('customers')
             ->joinSub($custOrderSub, 'co', 'co.customer_id', '=', 'customers.id')
             ->leftJoinSub($custGrossSub, 'cg', 'cg.customer_id', '=', 'customers.id')
             ->selectRaw('customers.id, customers.fb_name, customers.first_name, customers.last_name, customers.contact_no, co.order_count')
-            ->selectRaw('COALESCE(cg.gross_spent, 0) - COALESCE(co.total_discount, 0) as total_spent')
+            ->selectRaw('COALESCE(cg.gross_spent, 0) - COALESCE(co.total_discount, 0) + COALESCE(co.total_shipping, 0) as total_spent')
             ->orderByDesc('total_spent')
             ->limit(10)
             ->get()
@@ -260,16 +274,6 @@ class ReportService
             })
             ->values()
             ->all();
-
-        // Customer lead conversion funnel
-        $leadCounts = Customer::query()
-            ->selectRaw('lead_status, COUNT(*) as total')
-            ->groupBy('lead_status')
-            ->pluck('total', 'lead_status');
-        $converted = (int) ($leadCounts['converted'] ?? 0);
-        $noReply = (int) ($leadCounts['no_reply'] ?? 0);
-        $newLeads = (int) ($leadCounts['new'] ?? 0);
-        $totalLeads = $converted + $noReply + $newLeads;
 
         // Limited export history
         $exportHistoryTotal = ExportHistory::count();
@@ -297,6 +301,7 @@ class ReportService
                 'units_sold' => (int) ($itemTotals->units_sold ?? 0),
                 'gross_revenue' => round($gross, 2),
                 'discounts' => round($discounts, 2),
+                'shipping_fees' => round($shippingFees, 2),
                 'net_revenue' => round($net, 2),
                 'cost' => round($cost, 2),
                 'commissions' => round($commissions, 2),
@@ -317,13 +322,6 @@ class ReportService
             'byPriceTier' => $byPriceTier,
             'topPlants' => $topPlants,
             'topCustomers' => $topCustomers,
-            'leadFunnel' => [
-                'total' => $totalLeads,
-                'converted' => $converted,
-                'no_reply' => $noReply,
-                'new' => $newLeads,
-                'conversion_rate_pct' => $totalLeads > 0 ? round(($converted / $totalLeads) * 100, 1) : 0.0,
-            ],
             'exportHistory' => $exports,
             'exportHistoryTotal' => $exportHistoryTotal,
             'exportLimit' => $exportLimit,
@@ -374,6 +372,7 @@ class ReportService
     ): array {
         $qtyExpr = $this->effectiveQuantityExpr($status);
         $discountExpr = $this->effectiveDiscountExpr($status);
+        $shippingExpr = $this->effectiveShippingFeeExpr($status);
 
         $ordersQuery = DB::table('orders')->whereRaw("ordered_at GLOB '{$globPattern}'");
         $applyOrderFilters($ordersQuery);
@@ -381,6 +380,7 @@ class ReportService
             ->selectRaw("substr(ordered_at, 1, {$prefixLength}) as period_key")
             ->selectRaw('COUNT(*) as order_count')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as discounts")
+            ->selectRaw("COALESCE(SUM({$shippingExpr}), 0) as shipping_fees")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as commissions')
             ->groupBy('period_key')
             ->orderBy('period_key')
@@ -407,7 +407,8 @@ class ReportService
             $itemRow = $itemRows->get($key);
             $grossRev = (float) ($itemRow->gross_revenue ?? 0);
             $disc = (float) ($ord->discounts ?? 0);
-            $netRev = $grossRev - $disc;
+            $ship = (float) ($ord->shipping_fees ?? 0);
+            $netRev = max(0.0, $grossRev - $disc) + $ship;
             $cost = (float) ($itemRow->cost ?? 0);
             $comm = (float) ($ord->commissions ?? 0);
             $profit = $netRev - $cost - $comm;
@@ -836,7 +837,9 @@ class ReportService
                     }
                     $disc = $ord ? (float) ($ord->order_discount ?? 0) : 0.0;
                     $subDisc = $fullGross > 0 ? $disc * ($subGross / $fullGross) : 0.0;
-                    $tripRevenue += max(0.0, $subGross - $subDisc);
+                    $ship = $ord ? max(0.0, (float) ($ord->shipping_fee ?? 0)) : 0.0;
+                    $subShip = $fullGross > 0 ? $ship * ($subGross / $fullGross) : 0.0;
+                    $tripRevenue += max(0.0, $subGross - $subDisc) + $subShip;
                     $tripCost += $subCost;
                     $tripPlants += $subQty;
                 }
@@ -868,7 +871,11 @@ class ReportService
                     $appliedDisc = $delivery->status !== 'completed' && $order->status !== 'delivered' && $fullGross > 0
                         ? $disc * ($gross / $fullGross)
                         : $disc;
-                    $net = max(0.0, $gross - $appliedDisc);
+                    $ship = max(0.0, (float) ($order->shipping_fee ?? 0));
+                    $appliedShip = $delivery->status !== 'completed' && $order->status !== 'delivered' && $fullGross > 0
+                        ? $ship * ($gross / $fullGross)
+                        : $ship;
+                    $net = max(0.0, $gross - $appliedDisc) + $appliedShip;
 
                     $tripRevenue += $net;
                     $tripCost += $cost;

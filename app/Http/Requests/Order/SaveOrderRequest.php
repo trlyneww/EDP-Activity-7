@@ -35,6 +35,7 @@ class SaveOrderRequest extends FormRequest
             'status' => ['required', Rule::in(OrderController::STATUSES)],
             'price_type' => ['required', Rule::in(OrderController::PRICE_TYPES)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
+            'shipping_fee' => ['nullable', 'numeric', 'min:0'],
             'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'commission_amount' => ['nullable', 'numeric', 'min:0'],
             'secondary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],

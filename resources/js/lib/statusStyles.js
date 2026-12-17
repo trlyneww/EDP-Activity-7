@@ -34,30 +34,6 @@ export const ORDER_STATUS_DOT_CLASS = {
     cancelled: 'bg-rose-500',
 };
 
-export const LEAD_STATUS_LABELS = {
-    converted: 'Converted',
-    no_reply: 'No Reply',
-    new: 'New Lead',
-};
-
-export const LEAD_STATUS_BADGE_VARIANT = {
-    converted: 'success',
-    no_reply: 'warning',
-    new: 'info',
-};
-
-export const LEAD_STATUS_BUBBLE_CLASS = {
-    converted: 'bg-emerald-500/20 text-emerald-900 border-emerald-600/45 dark:bg-emerald-400/20 dark:text-emerald-200 dark:border-emerald-400/45',
-    no_reply: 'bg-amber-500/20 text-amber-950 border-amber-600/45 dark:bg-amber-400/20 dark:text-amber-200 dark:border-amber-400/45',
-    new: 'bg-sky-500/20 text-sky-900 border-sky-600/45 dark:bg-sky-400/20 dark:text-sky-200 dark:border-sky-400/45',
-};
-
-export const LEAD_STATUS_DOT_CLASS = {
-    converted: 'bg-emerald-500',
-    no_reply: 'bg-amber-400',
-    new: 'bg-sky-500',
-};
-
 export const PERSONNEL_STATUS_LABELS = {
     active: 'Active',
     inactive: 'Inactive',

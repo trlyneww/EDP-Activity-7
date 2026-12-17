@@ -7,13 +7,9 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
-import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import BicolAddressInput from '@/Components/ui/BicolAddressInput.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import {
-    LEAD_STATUS_LABELS,
-    LEAD_STATUS_BUBBLE_CLASS,
-    LEAD_STATUS_DOT_CLASS,
     ORDER_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
 } from '@/lib/statusStyles';
@@ -21,11 +17,9 @@ import { Plus, Search, Download, History, Edit3, Trash2, X, Zap, Phone, MapPin, 
 
 const props = defineProps({
     customers: { type: Object, required: true },
-    leadCounts: { type: Object, required: true },
+    totalCustomers: { type: Number, default: 0 },
     filters: { type: Object, required: true },
 });
-
-const leadLabels = LEAD_STATUS_LABELS;
 
 const searchInput = ref(props.filters.search ?? '');
 const sortBy = ref(props.filters.sort ?? 'id');
@@ -46,7 +40,6 @@ const form = useForm({
     contact_no: '',
     address: '',
     landmark: '',
-    lead_status: 'converted',
     confirm_duplicate: false,
 });
 
@@ -80,7 +73,6 @@ const openCreate = () => {
     editingId.value = null;
     form.reset();
     form.clearErrors();
-    form.lead_status = 'converted';
     form.confirm_duplicate = false;
     duplicateMatches.value = [];
     showModal.value = true;
@@ -95,7 +87,6 @@ const openEdit = (c) => {
     form.contact_no = isNaOrEmpty(c.contact_no) ? '' : c.contact_no;
     form.address = c.address ?? '';
     form.landmark = isNaOrEmpty(c.landmark) ? '' : c.landmark;
-    form.lead_status = c.lead_status ?? 'new';
     form.confirm_duplicate = false;
     duplicateMatches.value = [];
     showModal.value = true;
@@ -196,26 +187,6 @@ const deleteCustomer = async (c) => {
     }
 };
 
-const changeLeadStatus = async (c, nextStatus, event) => {
-    if (nextStatus === c.lead_status) return;
-    const fromLabel = leadLabels[c.lead_status] ?? c.lead_status;
-    const toLabel = leadLabels[nextStatus] ?? nextStatus;
-    const ok = await confirmAction({
-        title: 'Change Customer Lead Status?',
-        message: `Update lead status for '${c.full_name}' from "${fromLabel}" to "${toLabel}"?`,
-        confirmText: 'Proceed',
-        cancelText: 'No',
-        variant: 'warning',
-    });
-    if (!ok) {
-        if (event?.target) {
-            event.target.value = c.lead_status;
-        }
-        return;
-    }
-    router.patch(`/customers/${c.id}/status`, { lead_status: nextStatus }, { preserveScroll: true });
-};
-
 const openHistory = async (customerId) => {
     loadingHistory.value = true;
     try {
@@ -226,18 +197,22 @@ const openHistory = async (customerId) => {
     }
 };
 
-const applyFilter = (leadStatus = props.filters.lead_status) => {
+const applyFilter = () => {
     const isDefaultSort = sortBy.value === 'id' && sortDir.value === 'desc';
     router.get(
         '/customers',
         {
             search: searchInput.value || undefined,
-            lead_status: leadStatus || undefined,
             sort: isDefaultSort ? undefined : sortBy.value,
             dir: isDefaultSort ? undefined : sortDir.value,
         },
         { preserveState: true, replace: true },
     );
+};
+
+const clearSearch = () => {
+    searchInput.value = '';
+    applyFilter();
 };
 
 const descDefaultCols = new Set(['id', 'orders_count', 'total_spent']);
@@ -284,31 +259,17 @@ const formatCurrency = (value) =>
 
         <Card>
             <div class="flex flex-wrap items-center justify-between gap-3">
-                <div class="join flex-wrap">
-                    <button
-                        type="button"
-                        :class="['btn btn-xs sm:btn-sm join-item', !filters.lead_status ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                        @click="applyFilter('')"
-                    >
-                        All ({{ leadCounts.all }})
-                    </button>
-                    <button
-                        v-for="(label, key) in leadLabels"
-                        :key="key"
-                        type="button"
-                        :class="['btn btn-xs sm:btn-sm join-item', filters.lead_status === key ? 'btn-primary' : 'btn-ghost bg-base-200']"
-                        @click="applyFilter(key)"
-                    >
-                        {{ label }} ({{ leadCounts[key] ?? 0 }})
-                    </button>
+                <div class="text-xs sm:text-sm font-semibold text-base-content/75">
+                    {{ totalCustomers }} Customer{{ totalCustomers === 1 ? '' : 's' }}
                 </div>
 
-                <form class="flex gap-2 w-full sm:w-auto sm:min-w-64" @submit.prevent="applyFilter()">
+                <form class="flex gap-2 w-full sm:w-auto sm:min-w-72" @submit.prevent="applyFilter">
                     <label class="input input-sm sm:input-md bg-base-100 border-primary/30 flex items-center gap-2 flex-1 min-w-0">
                         <Search class="w-4 h-4 text-base-content/50 shrink-0" />
                         <input v-model="searchInput" type="search" placeholder="Search name, FB name, contact, address, landmark..." class="grow min-w-0" />
                     </label>
                     <Button type="submit" size="sm" variant="secondary">Search</Button>
+                    <Button v-if="filters.search" type="button" size="sm" variant="ghost" @click="clearSearch">Clear</Button>
                 </form>
             </div>
         </Card>
@@ -360,15 +321,9 @@ const formatCurrency = (value) =>
                     </div>
 
                     <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-base-200">
-                        <StatusSelect
-                            :model-value="c.lead_status"
-                            :options="leadLabels"
-                            :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
-                            :dot-classes="LEAD_STATUS_DOT_CLASS"
-                            min-width-class="min-w-28"
-                            :aria-label="`Change lead status for ${c.full_name}`"
-                            @select="changeLeadStatus(c, $event)"
-                        />
+                        <div class="min-w-0 text-[11px] text-base-content/60 truncate">
+                            <template v-if="!isNaOrEmpty(c.landmark)">Landmark: {{ c.landmark }}</template>
+                        </div>
 
                         <div class="flex items-center gap-0.5 shrink-0">
                             <Button size="xs" variant="ghost" class="h-8 min-h-8 px-1.5" title="Order History" @click="openHistory(c.id)">
@@ -393,7 +348,6 @@ const formatCurrency = (value) =>
                             <SortableHeader label="Customer" column="name" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Contact" column="contact_no" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Address" column="address" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
-                            <SortableHeader label="Lead Status" column="lead_status" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Orders / Spent" column="total_spent" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <th class="text-right">Actions</th>
                         </tr>
@@ -416,17 +370,6 @@ const formatCurrency = (value) =>
                                 <div :class="['text-[11px] truncate', isNaOrEmpty(c.landmark) ? 'text-base-content/45' : 'text-base-content/60']">
                                     Landmark: {{ isNaOrEmpty(c.landmark) ? 'N/A' : c.landmark }}
                                 </div>
-                            </td>
-                            <td class="whitespace-nowrap">
-                                <StatusSelect
-                                    :model-value="c.lead_status"
-                                    :options="leadLabels"
-                                    :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
-                                    :dot-classes="LEAD_STATUS_DOT_CLASS"
-                                    min-width-class="min-w-32"
-                                    :aria-label="`Change lead status for ${c.full_name}`"
-                                    @select="changeLeadStatus(c, $event)"
-                                />
                             </td>
                             <td class="text-right whitespace-nowrap">
                                 <div class="font-semibold text-base-content">{{ formatCurrency(c.total_spent) }}</div>
@@ -505,18 +448,6 @@ const formatCurrency = (value) =>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Landmark</legend>
                         <Input v-model="form.landmark" placeholder="e.g. Near SM Legazpi (defaults to N/A)" />
-                    </fieldset>
-                    <fieldset v-if="editingId" class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">Lead Status</legend>
-                        <StatusSelect
-                            v-model="form.lead_status"
-                            :options="leadLabels"
-                            :bubble-classes="LEAD_STATUS_BUBBLE_CLASS"
-                            :dot-classes="LEAD_STATUS_DOT_CLASS"
-                            variant="field"
-                            size="md"
-                            aria-label="Customer lead status"
-                        />
                     </fieldset>
                     <div
                         v-if="duplicateMatches.length > 0"

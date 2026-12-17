@@ -54,6 +54,7 @@ const form = useForm({
     status: 'will_order',
     price_type: 'retail',
     order_discount: 0,
+    shipping_fee: 0,
     commission_rate: 0.1,
     commission_amount: '',
     secondary_commission_rate: 0,
@@ -89,6 +90,7 @@ const resetForOpen = () => {
         form.status = order.status;
         form.price_type = order.price_type === 'reseller' ? 'pickup' : order.price_type;
         form.order_discount = Number(order.order_discount ?? 0);
+        form.shipping_fee = Number(order.shipping_fee ?? 0);
         form.commission_rate = Number(order.commission_rate ?? 0.1);
         form.commission_amount = '';
         form.secondary_commission_rate = Number(order.secondary_commission_rate ?? 0);
@@ -116,6 +118,7 @@ const resetForOpen = () => {
         form.status = 'will_order';
         form.price_type = 'retail';
         form.order_discount = 0;
+        form.shipping_fee = 0;
         form.commission_rate = 0.1;
         form.commission_amount = '';
         form.secondary_commission_rate = 0;
@@ -266,7 +269,8 @@ const livePreview = computed(() => {
     }
 
     const discount = Number(form.order_discount || 0);
-    const net = Math.max(0, gross - discount);
+    const shippingFee = Math.max(0, Number(form.shipping_fee || 0));
+    const net = Math.max(0, gross - discount) + shippingFee;
     const rate = Number(form.commission_rate || 0);
     const secondaryRate = Number(form.secondary_commission_rate || 0);
     const grossProfit = Math.max(0, net - cost);
@@ -288,7 +292,7 @@ const livePreview = computed(() => {
     const projectedCommission = Number((projectedPrimary + projectedSecondary).toFixed(2));
     const profit = net - cost - commission;
 
-    return { baseSubtotal, bulkDiscount, gross, discount, net, cost, primaryCommission, secondaryCommission, commission, projectedCommission, profit };
+    return { baseSubtotal, bulkDiscount, gross, discount, shippingFee, net, cost, primaryCommission, secondaryCommission, commission, projectedCommission, profit };
 });
 
 const showSecondaryPersonnel = computed(
@@ -362,6 +366,7 @@ const submitOrder = async () => {
                     status: form.status,
                     price_type: form.price_type,
                     order_discount: Number(form.order_discount || 0),
+                    shipping_fee: Math.max(0, Number(form.shipping_fee || 0)),
                     items: form.items.map((item) => ({
                         plant_id: Number(item.plant_id),
                         quantity: Number(item.quantity),
@@ -422,6 +427,7 @@ const submitOrder = async () => {
         status: form.status,
         price_type: form.price_type,
         order_discount: Number(form.order_discount || 0),
+        shipping_fee: Math.max(0, Number(form.shipping_fee || 0)),
         commission_rate: Number(form.commission_rate ?? 0.1),
         commission_amount: form.commission_amount === '' ? null : Number(form.commission_amount),
         secondary_commission_rate: form.secondary_personnel_id ? Number(form.secondary_commission_rate ?? 0) : 0,
@@ -804,6 +810,7 @@ const openMobileCustomerPicker = () => {
                                 <template v-else-if="form.status !== 'delivered' && form.status !== 'cancelled' && livePreview.projectedCommission > 0">
                                     · Est. comm on delivery {{ formatCurrency(livePreview.projectedCommission) }}
                                 </template>
+                                <template v-if="livePreview.shippingFee > 0"> · Ship +{{ formatCurrency(livePreview.shippingFee) }}</template>
                                 <template v-if="livePreview.bulkDiscount > 0"> · Bulk -{{ formatCurrency(livePreview.bulkDiscount) }}</template>
                             </span>
                         </div>
@@ -819,9 +826,9 @@ const openMobileCustomerPicker = () => {
                         <User class="w-3.5 h-3.5 shrink-0" />
                     </button>
 
-                    <!-- Order Discount / Personnel / Commission Strip -->
+                    <!-- Order Discount / Shipping / Personnel / Commission Strip -->
                     <div class="px-4 py-2.5 border-b border-primary/15 bg-slate-50 dark:bg-base-200/50 space-y-2 shrink-0">
-                        <div class="grid grid-cols-3 gap-2">
+                        <div class="grid grid-cols-2 gap-2">
                             <div>
                                 <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
                                     Order Disc (₱)
@@ -829,6 +836,15 @@ const openMobileCustomerPicker = () => {
                                 <Input v-model.number="form.order_discount" type="number" step="0.01" min="0" class="input-xs bg-white dark:bg-base-100" />
                             </div>
                             <div>
+                                <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
+                                    Shipping Fee (₱)
+                                </label>
+                                <Input v-model.number="form.shipping_fee" type="number" step="0.01" min="0" placeholder="0.00" class="input-xs bg-white dark:bg-base-100" />
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-3 gap-2">
+                            <div class="col-span-2">
                                 <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
                                     {{ showSecondaryPersonnel ? 'Staff 1 (Selling)' : 'Sales Handler' }} <span class="text-error">*</span>
                                 </label>

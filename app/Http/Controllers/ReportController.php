@@ -132,9 +132,9 @@ class ReportController extends Controller
         $handle = fopen('php://temp', 'r+');
 
         if ($type === 'Customer Report') {
-            fputcsv($handle, ['ID', 'FB Name', 'First Name', 'Last Name', 'Contact No', 'Address', 'Lead Status', 'Orders Count']);
+            fputcsv($handle, ['ID', 'FB Name', 'First Name', 'Last Name', 'Contact No', 'Address', 'Orders Count']);
             foreach (Customer::query()->withCount('orders')->orderBy('id')->get() as $c) {
-                fputcsv($handle, [$c->id, $c->fb_name, $c->first_name, $c->last_name, $c->contact_no, $c->address, $c->lead_status, $c->orders_count]);
+                fputcsv($handle, [$c->id, $c->fb_name, $c->first_name, $c->last_name, $c->contact_no, $c->address, $c->orders_count]);
             }
         } else {
             $ordersQuery = Order::query()
@@ -171,7 +171,7 @@ class ReportController extends Controller
                     }
                 }
             } else {
-                fputcsv($handle, ['Order ID', 'Date', 'Customer', 'Personnel', 'Status', 'Price Type', 'Gross', 'Discount', 'Net', 'Commission']);
+                fputcsv($handle, ['Order ID', 'Date', 'Customer', 'Personnel', 'Status', 'Price Type', 'Gross', 'Discount', 'Shipping Fee', 'Net', 'Commission']);
                 foreach ($ordersQuery->get() as $ord) {
                     $cust = $ord->customer?->displayName() ?? '';
                     $staffList = array_values(array_filter([
@@ -181,6 +181,7 @@ class ReportController extends Controller
                     $staff = implode(' & ', $staffList);
                     $gross = (float) $ord->items->sum(fn ($i) => (float) ($i->unit_price ?? 0) * (int) $i->quantity);
                     $disc = (float) ($ord->order_discount ?? 0);
+                    $ship = max(0.0, (float) ($ord->shipping_fee ?? 0));
                     $totalComm = round((float) ($ord->commission_amount ?? 0) + (float) ($ord->secondary_commission_amount ?? 0), 2);
                     fputcsv($handle, [
                         $ord->id,
@@ -191,7 +192,8 @@ class ReportController extends Controller
                         $ord->price_type,
                         $gross,
                         $disc,
-                        max(0.0, $gross - $disc),
+                        $ship,
+                        max(0.0, $gross - $disc) + $ship,
                         $totalComm,
                     ]);
                 }
@@ -324,7 +326,7 @@ class ReportController extends Controller
                 $cost = (float) $order->items->sum(
                     fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->quantity
                 );
-                $tripRev += max(0.0, $gross - (float) ($order->order_discount ?? 0));
+                $tripRev += max(0.0, $gross - (float) ($order->order_discount ?? 0)) + max(0.0, (float) ($order->shipping_fee ?? 0));
                 $tripCost += $cost;
                 $tripPlants += (int) $order->items->sum('quantity');
             }

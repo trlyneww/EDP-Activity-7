@@ -10,7 +10,6 @@ import BicolAddressInput from '@/Components/ui/BicolAddressInput.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { buildStandardTemplate, parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
 import {
-    LEAD_STATUS_LABELS,
     ORDER_STATUS_BADGE_VARIANT,
     ORDER_STATUS_BUBBLE_CLASS,
     ORDER_STATUS_DOT_CLASS,
@@ -80,6 +79,7 @@ const dateNa = ref(false);
 const orderStatus = ref('waiting_delivery');
 const priceType = ref('retail');
 const orderDiscount = ref(0);
+const shippingFee = ref(0);
 const personnelId = ref('');
 const secondaryPersonnelId = ref('');
 
@@ -304,14 +304,15 @@ const orderTotals = computed(() => {
     }
 
     const discount = Math.max(0, Number(orderDiscount.value || 0));
-    const netTotal = Math.max(0, gross - discount);
+    const shipping = Math.max(0, Number(shippingFee.value || 0));
+    const netTotal = Math.max(0, gross - discount) + shipping;
     const estProfit = netTotal - cost;
     const positiveProfit = Math.max(0, estProfit);
     const pRate = selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0) : 0;
     const sRate = selectedSecondaryHandler.value ? Number(selectedSecondaryHandler.value.default_commission_rate ?? 0) : 0;
     const estCommission = Number((positiveProfit * pRate + positiveProfit * sRate).toFixed(2));
 
-    return { totalUnits, gross, netTotal, cost, estProfit, estCommission };
+    return { totalUnits, gross, shipping, netTotal, cost, estProfit, estCommission };
 });
 
 const runMessengerAutoFill = () => {
@@ -355,6 +356,10 @@ const runMessengerAutoFill = () => {
 
     if (parsed.orderDiscount !== null) {
         orderDiscount.value = parsed.orderDiscount;
+    }
+
+    if (parsed.shippingFee !== null) {
+        shippingFee.value = parsed.shippingFee;
     }
 
     if (parsed.orderedAt) {
@@ -452,6 +457,7 @@ const clearEntryForm = () => {
     landmark.value = '';
     showNameDropdown.value = false;
     orderDiscount.value = 0;
+    shippingFee.value = 0;
     secondaryPersonnelId.value = '';
     cartItems.value = [];
     plantSearch.value = '';
@@ -528,6 +534,7 @@ const saveAndNext = async (options = {}) => {
                 status: orderStatus.value,
                 price_type: priceType.value,
                 order_discount: Number(orderDiscount.value || 0),
+                shipping_fee: Math.max(0, Number(shippingFee.value || 0)),
                 personnel_id: personnelId.value ? Number(personnelId.value) : null,
                 commission_rate: selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0.1) : null,
                 secondary_personnel_id: secondaryPersonnelId.value ? Number(secondaryPersonnelId.value) : null,
@@ -645,7 +652,7 @@ const undoSessionEntry = async (entry) => {
 
 const sessionTotals = computed(() => {
     let ordersCount = 0;
-    let leadsCount = 0;
+    let customersOnlyCount = 0;
     let totalRevenue = 0;
 
     for (const entry of sessionLog.value) {
@@ -653,14 +660,14 @@ const sessionTotals = computed(() => {
             ordersCount++;
             totalRevenue += Number(entry.order.net_total || 0);
         } else {
-            leadsCount++;
+            customersOnlyCount++;
         }
     }
 
     return {
         total: sessionLog.value.length,
         ordersCount,
-        leadsCount,
+        customersOnlyCount,
         totalRevenue,
     };
 });
@@ -711,12 +718,12 @@ const orderSummary = computed(() => {
     if (orderStatus.value === 'will_pickup' || orderStatus.value === 'will_order') {
         return `No plants yet · ${statusLabel} · ${tierLabel}`;
     }
-    return `Optional (lead only) · ${statusLabel} · ${tierLabel}`;
+    return `Optional (customer only) · ${statusLabel} · ${tierLabel}`;
 });
 
 const sessionSummary = computed(() => {
     if (sessionTotals.value.total > 0) {
-        return `${sessionTotals.value.ordersCount} order(s) · ${sessionTotals.value.leadsCount} lead(s) · ${formatCurrency(sessionTotals.value.totalRevenue)}`;
+        return `${sessionTotals.value.ordersCount} order(s) · ${sessionTotals.value.customersOnlyCount} customer(s) · ${formatCurrency(sessionTotals.value.totalRevenue)}`;
     }
     return 'No entries saved yet';
 });
@@ -1018,7 +1025,6 @@ onBeforeUnmount(() => {
                                                 {{ c.contact_no || 'No phone' }} · {{ c.address || 'No address' }}
                                             </div>
                                         </div>
-                                        <Badge variant="outline">{{ LEAD_STATUS_LABELS[c.lead_status] ?? c.lead_status }}</Badge>
                                     </button>
                                 </div>
                             </div>
@@ -1110,7 +1116,7 @@ onBeforeUnmount(() => {
                                 {{ orderSummary }}
                             </p>
                             <p v-else class="text-[11px] text-base-content/65 mt-0.5 hidden sm:block">
-                                Leave plants empty to save a Customer Lead only · Date, Status &amp; Tier stay remembered across entries
+                                Leave plants empty to save a Customer profile only · Date, Status &amp; Tier stay remembered across entries
                             </p>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
@@ -1260,57 +1266,73 @@ onBeforeUnmount(() => {
 
                         <div
                             v-if="cartItems.length > 0 || willSaveEmptyOrder"
-                            :class="['grid grid-cols-1 gap-3 pt-1', isPickupContext ? 'sm:grid-cols-3' : 'sm:grid-cols-2']"
+                            class="space-y-2.5 pt-1"
                         >
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">Order Discount (₱ optional)</legend>
-                                <input
-                                    v-model.number="orderDiscount"
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    class="input input-xs w-full bg-base-100 border-primary/30"
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold">
-                                    {{ isPickupContext ? 'Staff 1 · Selling' : 'Sales Handler' }} <span class="text-error">*</span>
-                                </legend>
-                                <select
-                                    v-model="personnelId"
-                                    :class="[
-                                        'select select-xs w-full bg-base-100',
-                                        personnelId ? 'border-primary/30' : 'border-warning/80',
-                                    ]"
-                                    @change="onPrimaryHandlerChange"
-                                >
-                                    <option value="">Select sales handler...</option>
-                                    <option
-                                        v-for="person in activePersonnel"
-                                        :key="person.id"
-                                        :value="person.id"
-                                        :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
+                            <div class="grid grid-cols-2 gap-3">
+                                <fieldset class="fieldset">
+                                    <legend class="fieldset-legend text-xs font-semibold">Order Discount (₱ optional)</legend>
+                                    <input
+                                        v-model.number="orderDiscount"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        class="input input-xs w-full bg-base-100 border-primary/30"
+                                    />
+                                </fieldset>
+                                <fieldset class="fieldset">
+                                    <legend class="fieldset-legend text-xs font-semibold">Shipping Fee (₱ optional)</legend>
+                                    <input
+                                        v-model.number="shippingFee"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="0.00"
+                                        class="input input-xs w-full bg-base-100 border-primary/30"
+                                    />
+                                </fieldset>
+                            </div>
+
+                            <div :class="['grid grid-cols-1 gap-3', isPickupContext ? 'sm:grid-cols-2' : '']">
+                                <fieldset class="fieldset">
+                                    <legend class="fieldset-legend text-xs font-semibold">
+                                        {{ isPickupContext ? 'Staff 1 · Selling' : 'Sales Handler' }} <span class="text-error">*</span>
+                                    </legend>
+                                    <select
+                                        v-model="personnelId"
+                                        :class="[
+                                            'select select-xs w-full bg-base-100',
+                                            personnelId ? 'border-primary/30' : 'border-warning/80',
+                                        ]"
+                                        @change="onPrimaryHandlerChange"
                                     >
-                                        {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
-                                    </option>
-                                </select>
-                            </fieldset>
-                            <fieldset v-if="isPickupContext" class="fieldset">
-                                <legend class="fieldset-legend text-xs font-semibold text-primary">
-                                    Staff 2 · Pick-up / Tending (optional)
-                                </legend>
-                                <select v-model="secondaryPersonnelId" class="select select-xs w-full bg-base-100 border-primary/35">
-                                    <option value="">None (1 staff only)</option>
-                                    <option
-                                        v-for="person in activePersonnel"
-                                        :key="person.id"
-                                        :value="person.id"
-                                        :disabled="Boolean(personnelId) && Number(personnelId) === Number(person.id)"
-                                    >
-                                        {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
-                                    </option>
-                                </select>
-                            </fieldset>
+                                        <option value="">Select sales handler...</option>
+                                        <option
+                                            v-for="person in activePersonnel"
+                                            :key="person.id"
+                                            :value="person.id"
+                                            :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
+                                        >
+                                            {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
+                                        </option>
+                                    </select>
+                                </fieldset>
+                                <fieldset v-if="isPickupContext" class="fieldset">
+                                    <legend class="fieldset-legend text-xs font-semibold text-primary">
+                                        Staff 2 · Pick-up / Tending (optional)
+                                    </legend>
+                                    <select v-model="secondaryPersonnelId" class="select select-xs w-full bg-base-100 border-primary/35">
+                                        <option value="">None (1 staff only)</option>
+                                        <option
+                                            v-for="person in activePersonnel"
+                                            :key="person.id"
+                                            :value="person.id"
+                                            :disabled="Boolean(personnelId) && Number(personnelId) === Number(person.id)"
+                                        >
+                                            {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
+                                        </option>
+                                    </select>
+                                </fieldset>
+                            </div>
                         </div>
 
                         <div
@@ -1323,7 +1345,11 @@ onBeforeUnmount(() => {
                         <div class="rounded-box border border-base-300 bg-base-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
                             <div v-if="cartItems.length > 0" class="text-xs space-y-0.5">
                                 <div class="text-base-content/75">
-                                    {{ orderTotals.totalUnits }} plant(s) · Net Total:
+                                    {{ orderTotals.totalUnits }} plant(s)
+                                    <template v-if="orderTotals.shipping > 0">
+                                        · Ship +{{ formatCurrency(orderTotals.shipping) }}
+                                    </template>
+                                    · Net Total:
                                     <strong class="text-base text-primary ml-1">{{ formatCurrency(orderTotals.netTotal) }}</strong>
                                 </div>
                                 <div class="text-base-content/65">
@@ -1400,7 +1426,7 @@ onBeforeUnmount(() => {
                             </div>
                             <div>
                                 <div class="text-[10px] uppercase text-base-content/65">Customers Only</div>
-                                <div class="text-base font-bold text-base-content">{{ sessionTotals.leadsCount }}</div>
+                                <div class="text-base font-bold text-base-content">{{ sessionTotals.customersOnlyCount }}</div>
                             </div>
                             <div>
                                 <div class="text-[10px] uppercase text-base-content/65">Revenue</div>
@@ -1446,8 +1472,7 @@ onBeforeUnmount(() => {
                                         <span class="font-bold text-base-content">{{ formatCurrency(entry.order.net_total) }}</span>
                                     </div>
                                     <div v-else class="text-base-content/75">
-                                        <Badge variant="success">{{ LEAD_STATUS_LABELS[entry.customer.lead_status] ?? 'Converted' }}</Badge>
-                                        <span class="ml-1">Customer profile only</span>
+                                        <Badge variant="outline">Customer profile only</Badge>
                                     </div>
 
                                     <div class="flex items-center gap-1 shrink-0">

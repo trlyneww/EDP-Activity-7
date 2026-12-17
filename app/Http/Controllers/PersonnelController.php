@@ -85,7 +85,9 @@ class PersonnelController extends Controller
             );
             $disc = (float) ($order->order_discount ?? 0);
             $appliedDisc = $isPartial && $fullGross > 0 ? $disc * ($gross / $fullGross) : $disc;
-            $net = max(0.0, $gross - $appliedDisc);
+            $ship = max(0.0, (float) ($order->shipping_fee ?? 0));
+            $appliedShip = $isPartial && $fullGross > 0 ? $ship * ($gross / $fullGross) : $ship;
+            $net = max(0.0, $gross - $appliedDisc) + $appliedShip;
             $orderProfit = max(0.0, $net - $cost);
 
             if ($order->personnel_id) {
@@ -408,7 +410,9 @@ class PersonnelController extends Controller
             );
             $disc = (float) ($order->order_discount ?? 0);
             $appliedDisc = $isPartial && $fullGross > 0 ? $disc * ($gross / $fullGross) : $disc;
-            $net = max(0.0, $gross - $appliedDisc);
+            $ship = max(0.0, (float) ($order->shipping_fee ?? 0));
+            $appliedShip = $isPartial && $fullGross > 0 ? $ship * ($gross / $fullGross) : $ship;
+            $net = max(0.0, $gross - $appliedDisc) + $appliedShip;
             $orderProfit = max(0.0, $net - $cost);
 
             $rate = $isPrimary
@@ -462,7 +466,7 @@ class PersonnelController extends Controller
                 ? $totalQty
                 : ($isPartial ? (int) $order->items->sum('delivered_quantity') : 0);
 
-            $fullNet = max(0.0, $fullGross - $disc);
+            $fullNet = max(0.0, $fullGross - $disc) + $ship;
             $totalOrderComm = round((float) ($order->commission_amount ?? 0) + (float) ($order->secondary_commission_amount ?? 0), 2);
             $coStaffName = $isPrimary
                 ? ($order->secondaryPersonnel ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name) : null)
@@ -498,6 +502,7 @@ class PersonnelController extends Controller
                     'status' => $order->status,
                     'price_type' => $order->price_type,
                     'order_discount' => round($disc, 2),
+                    'shipping_fee' => round($ship, 2),
                     'personnel_name' => $order->personnel ? trim($order->personnel->first_name.' '.$order->personnel->last_name) : null,
                     'secondary_personnel_name' => $order->secondaryPersonnel
                         ? trim($order->secondaryPersonnel->first_name.' '.$order->secondaryPersonnel->last_name)

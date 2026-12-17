@@ -236,4 +236,34 @@ class ExpenseTest extends TestCase
 
         $this->assertEquals(100.0, (float) $delivery->fresh()->other_expenses);
     }
+
+    public function test_custom_expense_category_returns_in_sorted_inertia_props_and_rejects_blank_names(): void
+    {
+        $user = $this->createUser();
+
+        // Reject whitespace-only category names
+        $this->actingAs($user)
+            ->from('/expenses')
+            ->post('/expenses/categories', ['name' => '   '])
+            ->assertRedirect('/expenses')
+            ->assertSessionHasErrors('name');
+
+        // Creating a custom category from /expenses redirects back and returns it sorted before "Other"
+        $this->actingAs($user)
+            ->from('/expenses')
+            ->post('/expenses/categories', ['name' => 'Zebra Supplies'])
+            ->assertRedirect('/expenses')
+            ->assertSessionHas('success');
+
+        $this->actingAs($user)
+            ->get('/expenses')
+            ->assertStatus(200)
+            ->assertInertia(function (Assert $page): void {
+                $page->component('Expenses/Index');
+                $categories = $page->toArray()['props']['categories'];
+                $names = array_column($categories, 'name');
+                $this->assertContains('Zebra Supplies', $names);
+                $this->assertSame('Other', end($names));
+            });
+    }
 }

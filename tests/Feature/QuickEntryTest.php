@@ -75,7 +75,7 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('customer.last_name', 'Santos')
             ->assertJsonPath('customer.fb_name', 'Maria CS')
             ->assertJsonPath('customer.landmark', 'Near SM Legazpi')
-            ->assertJsonPath('customer.lead_status', 'converted')
+            ->assertJsonMissingPath('customer.lead_status')
             ->assertJsonPath('order.customer_fb_name', 'Maria CS')
             ->assertJsonPath('order.customer_landmark', 'Near SM Legazpi')
             ->assertJsonPath('order.net_total', 500)
@@ -92,13 +92,13 @@ class QuickEntryTest extends TestCase
         $res2->assertStatus(201)
             ->assertJsonPath('mode', 'customer_only')
             ->assertJsonPath('customer_created', true)
-            ->assertJsonPath('customer.lead_status', 'converted')
+            ->assertJsonMissingPath('customer.lead_status')
             ->assertJsonPath('order', null);
 
         $this->assertSame(1, Order::count());
         $pedroId = $res2->json('customer.id');
 
-        // 3. Returning legacy 'new' customer + order promotes 'new' -> 'converted' without duplicating customer & saves fb_name/landmark
+        // 3. Returning legacy 'new' customer + order works smoothly without duplicating customer & saves fb_name/landmark
         Customer::whereKey($pedroId)->update(['lead_status' => 'new']);
         $res3 = $this->actingAs($user)->postJson('/orders/quick-entry', [
             'customer_id' => $pedroId,
@@ -120,7 +120,7 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('customer.id', $pedroId)
             ->assertJsonPath('customer.fb_name', 'Pedro Plantito')
             ->assertJsonPath('customer.landmark', 'Tapat ng 7-Eleven')
-            ->assertJsonPath('customer.lead_status', 'converted')
+            ->assertJsonMissingPath('customer.lead_status')
             ->assertJsonPath('order.ordered_at', 'N/A');
 
         $this->actingAs($user)
@@ -163,7 +163,7 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('customer.contact_no', 'N/A')
             ->assertJsonPath('customer.address', 'N/A')
             ->assertJsonPath('customer.landmark', 'N/A')
-            ->assertJsonPath('customer.lead_status', 'converted');
+            ->assertJsonMissingPath('customer.lead_status');
 
         $karlaId = $naRes->json('customer.id');
 
@@ -177,7 +177,7 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('customer.contact_no', '09195556666')
             ->assertJsonPath('customer.fb_name', 'N/A');
 
-        // 6. Quick Entry with ONLY fb_name (empty first/last name) uses fb_name as primary full_name and defaults to converted
+        // 6. Quick Entry with ONLY fb_name (empty first/last name) uses fb_name as primary full_name
         $this->actingAs($user)->postJson('/orders/quick-entry', [
             'fb_name' => 'Gubat Gardener',
             'full_name' => '',
@@ -187,6 +187,6 @@ class QuickEntryTest extends TestCase
             ->assertJsonPath('customer.first_name', '')
             ->assertJsonPath('customer.last_name', '')
             ->assertJsonPath('customer.full_name', 'Gubat Gardener')
-            ->assertJsonPath('customer.lead_status', 'converted');
+            ->assertJsonMissingPath('customer.lead_status');
     }
 }

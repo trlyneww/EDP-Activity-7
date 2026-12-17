@@ -155,13 +155,17 @@ class TelegramNotificationService
         }
 
         $discount = round((float) ($order->order_discount ?? 0), 2);
-        $netTotal = max(0.0, round($gross - $discount, 2));
+        $shippingFee = round(max(0.0, (float) ($order->shipping_fee ?? 0)), 2);
+        $netTotal = max(0.0, round($gross - $discount, 2)) + $shippingFee;
 
         $lines[] = '';
         if ($discount > 0) {
             $lines[] = '🏷️ Discount: -₱'.number_format($discount, 2);
         }
-        $lines[] = $order->items->isEmpty()
+        if ($shippingFee > 0) {
+            $lines[] = '🚚 Shipping Fee: +₱'.number_format($shippingFee, 2);
+        }
+        $lines[] = $order->items->isEmpty() && $shippingFee <= 0
             ? '💰 <b>Total: TBD</b> (0 plants)'
             : '💰 <b>Total: ₱'.number_format($netTotal, 2).'</b> ('.$totalQty.' plant'.($totalQty === 1 ? '' : 's').')';
         $lines[] = '📅 Date: '.e((string) ($order->ordered_at ?: 'N/A'));

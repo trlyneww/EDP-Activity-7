@@ -102,7 +102,7 @@ class OrderController extends Controller
                     '=',
                     'orders.id'
                 )
-                ->orderByRaw("CASE WHEN COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) < 0 THEN 0 ELSE COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) END {$dir}")
+                ->orderByRaw("((CASE WHEN COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) < 0 THEN 0 ELSE COALESCE(og.gross_total, 0) - COALESCE(orders.order_discount, 0) END) + COALESCE(orders.shipping_fee, 0)) {$dir}")
                 ->orderByDesc('orders.id'),
             'ordered_at', 'price_type', 'status' => $query->orderBy("orders.{$sort}", $dir)->orderByDesc('orders.id'),
             default => $query->orderBy('orders.id', $dir),
@@ -112,10 +112,11 @@ class OrderController extends Controller
             $gross = $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
             $cost = $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
             $discount = (float) ($order->order_discount ?? 0);
+            $shippingFee = max(0.0, (float) ($order->shipping_fee ?? 0));
             $commission = (float) ($order->commission_amount ?? 0);
             $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
             $totalCommission = round($commission + $secondaryCommission, 2);
-            $netTotal = max(0.0, $gross - $discount);
+            $netTotal = max(0.0, $gross - $discount) + $shippingFee;
 
             $totalQty = (int) $order->items->sum('quantity');
             $deliveredQty = $order->status === 'delivered'
@@ -128,7 +129,8 @@ class OrderController extends Controller
                 return (float) ($i->unit_price ?? $i->plant?->price ?? 0) * $qty;
             });
             $deliveredDiscount = $gross > 0 ? $discount * ($deliveredGross / $gross) : 0.0;
-            $deliveredNetTotal = max(0.0, $deliveredGross - $deliveredDiscount);
+            $deliveredShipping = $gross > 0 ? $shippingFee * ($deliveredGross / $gross) : 0.0;
+            $deliveredNetTotal = max(0.0, $deliveredGross - $deliveredDiscount) + $deliveredShipping;
 
             return [
                 'id' => $order->id,
@@ -161,6 +163,7 @@ class OrderController extends Controller
                 'status' => $order->status,
                 'price_type' => $order->price_type,
                 'order_discount' => round($discount, 2),
+                'shipping_fee' => round($shippingFee, 2),
                 'commission_rate' => (float) $order->commission_rate,
                 'commission_amount' => round($commission, 2),
                 'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0),
@@ -285,10 +288,11 @@ class OrderController extends Controller
         $items = is_array($request->input('items')) ? $request->input('items') : [];
         $priceType = (string) ($request->input('price_type') ?: 'retail');
         $orderDiscount = (float) ($request->input('order_discount') ?: 0);
+        $shippingFee = max(0.0, (float) ($request->input('shipping_fee') ?: 0));
         $status = (string) ($request->input('status') ?: 'waiting_delivery');
 
         return response()->json([
-            'matches' => $duplicates->findRecentDuplicateOrders($customerId, $items, $priceType, $orderDiscount, $status),
+            'matches' => $duplicates->findRecentDuplicateOrders($customerId, $items, $priceType, $orderDiscount, $status, 10, $shippingFee),
         ]);
     }
 
@@ -305,6 +309,8 @@ class OrderController extends Controller
                 (string) ($validated['price_type'] ?? 'retail'),
                 (float) ($validated['order_discount'] ?? 0),
                 (string) ($validated['status'] ?? 'waiting_delivery'),
+                10,
+                max(0.0, (float) ($validated['shipping_fee'] ?? 0)),
             );
 
             if ($recentMatches !== []) {

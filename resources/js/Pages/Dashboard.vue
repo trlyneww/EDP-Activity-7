@@ -186,6 +186,9 @@ const selectStatus = (status) => {
                 </div>
                 <div class="stat-desc text-base-content/65">
                     Gross {{ formatCurrency(analytics.kpis.gross_revenue) }} · Disc {{ formatCurrency(analytics.kpis.total_discounts) }}
+                    <template v-if="analytics.kpis.total_shipping_fees > 0">
+                        · Ship {{ formatCurrency(analytics.kpis.total_shipping_fees) }}
+                    </template>
                 </div>
             </div>
 

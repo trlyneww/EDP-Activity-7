@@ -359,6 +359,7 @@ class DeliveryService
                     'orders_count' => count($orders),
                     'total_plants' => $totalPlants,
                     'total_revenue' => round($totalRevenue, 2),
+                    'total_shipping_fees' => round((float) ($sheet['totals']['total_shipping_fees'] ?? 0), 2),
                     'gross_profit_before_delivery' => $grossProfitBeforeDelivery,
                     'total_profit' => $totalProfit,
                     'total_sourcing_cost' => round($totalSourcingCost, 2),
@@ -659,7 +660,7 @@ class DeliveryService
      * @return array{
      *     rows: array<int, array<string, mixed>>,
      *     source_subtotals: array<int, array<string, mixed>>,
-     *     totals: array{total_qty: int, total_capital: float, total_sales: float, total_subprofit: float, total_order_discounts: float}
+     *     totals: array{total_qty: int, total_capital: float, total_sales: float, total_subprofit: float, total_order_discounts: float, total_shipping_fees: float}
      * }
      */
     public function buildTripRevenueSheet(Delivery $delivery): array
@@ -673,6 +674,7 @@ class DeliveryService
 
         $plantMap = [];
         $totalOrderDiscounts = 0.0;
+        $totalShippingFees = 0.0;
         $useTripItems = $delivery->status === 'completed' && $delivery->deliveryOrderItems->isNotEmpty();
 
         if ($useTripItems) {
@@ -683,6 +685,8 @@ class DeliveryService
                     fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
                 ) : 0.0;
                 $orderDiscount = $ord ? (float) ($ord->order_discount ?? 0) : 0.0;
+                $orderShip = $ord ? max(0.0, (float) ($ord->shipping_fee ?? 0)) : 0.0;
+                $ordTripGross = 0.0;
 
                 foreach ($tripItems as $di) {
                     $qty = (int) $di->quantity;
@@ -693,6 +697,7 @@ class DeliveryService
                     $uPrice = (float) $di->unit_price;
                     $uCost = (float) ($di->cost_price ?? $di->plant?->cost_price ?? 0);
                     $lineGross = $uPrice * $qty;
+                    $ordTripGross += $lineGross;
                     $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
                     $lineNet = max(0.0, $lineGross - $lineDiscount);
                     $totalOrderDiscounts += min($lineGross, $lineDiscount);
@@ -713,6 +718,10 @@ class DeliveryService
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
                 }
+
+                if ($orderShip > 0 && $fullGross > 0) {
+                    $totalShippingFees += $orderShip * ($ordTripGross / $fullGross);
+                }
             }
         } else {
             foreach ($delivery->orders as $order) {
@@ -720,6 +729,8 @@ class DeliveryService
                     fn (OrderItem $i) => (float) ($i->unit_price ?? $i->plant?->price ?? 0) * (int) $i->quantity
                 );
                 $orderDiscount = (float) ($order->order_discount ?? 0);
+                $orderShip = max(0.0, (float) ($order->shipping_fee ?? 0));
+                $ordTripGross = 0.0;
 
                 foreach ($order->items as $item) {
                     $qty = $delivery->status !== 'completed' && $order->status !== 'delivered'
@@ -732,6 +743,7 @@ class DeliveryService
                     $uPrice = (float) ($item->unit_price ?? $item->plant?->price ?? 0);
                     $uCost = (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0);
                     $lineGross = $uPrice * $qty;
+                    $ordTripGross += $lineGross;
                     $lineDiscount = $fullGross > 0 ? $orderDiscount * ($lineGross / $fullGross) : 0.0;
                     $lineNet = max(0.0, $lineGross - $lineDiscount);
                     $totalOrderDiscounts += min($lineGross, $lineDiscount);
@@ -751,6 +763,10 @@ class DeliveryService
                     $plantMap[$pid]['order_quantities'][] = $qty;
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
+                }
+
+                if ($orderShip > 0 && $fullGross > 0) {
+                    $totalShippingFees += $orderShip * ($ordTripGross / $fullGross);
                 }
             }
         }
@@ -960,6 +976,7 @@ class DeliveryService
             'total_sales' => $grandRevenue,
             'total_subprofit' => round((float) array_sum(array_column($rows, 'sub_profit')), 2),
             'total_order_discounts' => round($totalOrderDiscounts, 2),
+            'total_shipping_fees' => round($totalShippingFees, 2),
         ];
 
         return [
@@ -1388,7 +1405,9 @@ class DeliveryService
 
         $discount = (float) ($order->order_discount ?? 0);
         $tripDiscount = $fullGross > 0 ? $discount * ($tripGross / $fullGross) : 0.0;
-        $tripNet = max(0.0, $tripGross - $tripDiscount);
+        $shipping = max(0.0, (float) ($order->shipping_fee ?? 0));
+        $tripShipping = $fullGross > 0 ? $shipping * ($tripGross / $fullGross) : 0.0;
+        $tripNet = max(0.0, $tripGross - $tripDiscount) + $tripShipping;
 
         $fullOrderSummary = $this->summarizeOrder($order, false);
         $fullQty = (int) $order->items->sum('quantity');
@@ -1419,6 +1438,7 @@ class DeliveryService
             'status' => $order->status,
             'price_type' => $order->price_type,
             'order_discount' => round($tripDiscount, 2),
+            'shipping_fee' => round($tripShipping, 2),
             'gross_total' => round($tripGross, 2),
             'net_total' => round($tripNet, 2),
             'total_cost' => round($tripCost, 2),
@@ -1460,10 +1480,14 @@ class DeliveryService
         $discount = $useRemainingForTotals && $order->status !== 'delivered' && $fullGross > 0
             ? $fullDiscount * ($gross / $fullGross)
             : $fullDiscount;
+        $fullShipping = max(0.0, (float) ($order->shipping_fee ?? 0));
+        $shipping = $useRemainingForTotals && $order->status !== 'delivered' && $fullGross > 0
+            ? $fullShipping * ($gross / $fullGross)
+            : $fullShipping;
         $commission = (float) ($order->commission_amount ?? 0);
         $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
         $totalCommission = round($commission + $secondaryCommission, 2);
-        $netTotal = max(0.0, $gross - $discount);
+        $netTotal = max(0.0, $gross - $discount) + $shipping;
         $location = $this->resolveLocation($order->customer?->address);
 
         $totalQty = (int) $order->items->sum('quantity');
@@ -1495,6 +1519,7 @@ class DeliveryService
             'status' => $order->status,
             'price_type' => $order->price_type,
             'order_discount' => round($discount, 2),
+            'shipping_fee' => round($shipping, 2),
             'commission_rate' => (float) ($order->commission_rate ?? 0.10),
             'commission_amount' => round($commission, 2),
             'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0.0),

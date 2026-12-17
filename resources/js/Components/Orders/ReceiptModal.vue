@@ -218,6 +218,10 @@ const handleExportPng = async (mode) => {
                     <span>ORDER DISCOUNT</span>
                     <span>-{{ formatCurrency(order.order_discount) }}</span>
                 </div>
+                <div v-if="Number(order.shipping_fee || 0) > 0" class="flex items-center justify-between text-sm font-semibold text-slate-600">
+                    <span>SHIPPING FEE</span>
+                    <span>{{ formatCurrency(order.shipping_fee) }}</span>
+                </div>
                 <div class="flex items-center justify-between text-base font-extrabold text-[#1e2d3d]">
                     <span>TOTAL</span>
                     <span>{{ formatCurrency(order.net_total) }}</span>
@@ -353,6 +357,18 @@ const handleExportPng = async (mode) => {
                         </tr>
                     </tbody>
                 </table>
+            </div>
+
+            <div
+                v-if="Number(order.order_discount || 0) > 0 || Number(order.shipping_fee || 0) > 0"
+                class="flex flex-wrap items-center justify-end gap-x-5 gap-y-1 px-3 text-xs font-semibold text-slate-600 mb-3"
+            >
+                <span v-if="Number(order.order_discount || 0) > 0">
+                    Order Discount: <strong class="text-slate-800">-{{ formatCurrency(order.order_discount) }}</strong>
+                </span>
+                <span v-if="Number(order.shipping_fee || 0) > 0">
+                    Shipping Fee: <strong class="text-[#075b3e]">+{{ formatCurrency(order.shipping_fee) }}</strong>
+                </span>
             </div>
 
             <div class="bg-slate-50 border border-slate-200 rounded-lg p-5 my-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">

@@ -2,9 +2,7 @@
 
 namespace App\Http\Requests\Customer;
 
-use App\Http\Controllers\CustomerController;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class SaveCustomerRequest extends FormRequest
 {
@@ -22,7 +20,6 @@ class SaveCustomerRequest extends FormRequest
             'contact_no' => ['nullable', 'string', 'max:60'],
             'address' => ['nullable', 'string', 'max:255'],
             'landmark' => ['nullable', 'string', 'max:255'],
-            'lead_status' => ['nullable', Rule::in(CustomerController::LEAD_STATUSES)],
             'confirm_duplicate' => ['nullable', 'boolean'],
         ];
     }

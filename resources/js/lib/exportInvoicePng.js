@@ -77,7 +77,9 @@ export function exportInvoicePng(order, mode = 'customer') {
     const tableHeadHeight = 40;
     const tableBodyHeight = rowData.length > 0 ? rowData.reduce((s, r) => s + r.rowH, 0) : 56;
     const discountRowH = !isAdmin && Number(order.order_discount || 0) > 0 ? 30 : 0;
-    const summaryHeight = isAdmin ? 140 : 62 + discountRowH;
+    const shippingRowH = !isAdmin && Number(order.shipping_fee || 0) > 0 ? 30 : 0;
+    const adminAdjH = isAdmin && (Number(order.order_discount || 0) > 0 || Number(order.shipping_fee || 0) > 0) ? 28 : 0;
+    const summaryHeight = isAdmin ? 140 + adminAdjH : 62 + discountRowH + shippingRowH;
     const footerHeight = 40;
     const totalHeight = padY * 2 + headerHeight + metaHeight + tableHeadHeight + tableBodyHeight + summaryHeight + footerHeight;
 
@@ -320,6 +322,22 @@ export function exportInvoicePng(order, mode = 'customer') {
 
     // Summary section
     if (isAdmin) {
+        const adjParts = [];
+        if (Number(order.order_discount || 0) > 0) {
+            adjParts.push(`Order Discount: -${fmtMoney(order.order_discount)}`);
+        }
+        if (Number(order.shipping_fee || 0) > 0) {
+            adjParts.push(`Shipping Fee: +${fmtMoney(order.shipping_fee)}`);
+        }
+        if (adjParts.length > 0) {
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.font = '600 13px Arial, Helvetica, sans-serif';
+            ctx.fillStyle = '#475569';
+            ctx.fillText(adjParts.join('    ·    '), width - padX - 8, y + 10);
+            y += 28;
+        }
+
         const boxH = 88;
         ctx.fillStyle = '#f8fafc';
         ctx.fillRect(padX, y, contentWidth, boxH);
@@ -366,6 +384,17 @@ export function exportInvoicePng(order, mode = 'customer') {
             ctx.fillText('ORDER DISCOUNT', padX + 14, y + 12);
             ctx.textAlign = 'right';
             ctx.fillText(`-${fmtMoney(order.order_discount)}`, width - padX - 14, y + 12);
+            y += 30;
+        }
+
+        if (Number(order.shipping_fee || 0) > 0) {
+            ctx.textBaseline = 'middle';
+            ctx.font = '600 14px Arial, Helvetica, sans-serif';
+            ctx.fillStyle = '#4b5563';
+            ctx.textAlign = 'left';
+            ctx.fillText('SHIPPING FEE', padX + 14, y + 12);
+            ctx.textAlign = 'right';
+            ctx.fillText(fmtMoney(order.shipping_fee), width - padX - 14, y + 12);
             y += 30;
         }
 

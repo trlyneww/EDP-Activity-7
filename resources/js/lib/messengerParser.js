@@ -294,6 +294,7 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
     let orderStatus = null;
     let priceType = null;
     let orderDiscount = null;
+    let shippingFee = null;
     let orderedAt = null;
     let inOrdersSection = false;
     const itemMap = new Map();
@@ -371,7 +372,7 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
 
         // Check labeled fields: "Label: Value"
         const labelMatch = working.match(
-            /^(status|order\s*status|type|fulfillment|tier|price\s*tier|price\s*type|pricing|discount|order\s*discount|less|date|order\s*date|name|pangalan|customer|fb(?:\s*name|\s*account)?|facebook(?:\s*name)?|messenger(?:\s*name)?|sender(?:\s*name)?|contact(?:\s*no\.?|\s*number)?|cp(?:\s*#|\s*no\.?)?|cell(?:phone)?|phone|mobile|number|address|location|loc|brgy|landmark|palatandaan|near|malapit\s*sa|tapat\s*ng|katabi\s*ng|beside|across(?:\s*from)?|in\s*front\s*of|harap\s*ng|kanto\s*ng|order(?:s)?(?:\s*list)?|plants?|items?)\s*[:=-]\s*(.*)$/i,
+            /^(status|order\s*status|type|fulfillment|tier|price\s*tier|price\s*type|pricing|discount|order\s*discount|less|shipping(?:\s*fee)?|delivery\s*fee|sf|date|order\s*date|name|pangalan|customer|fb(?:\s*name|\s*account)?|facebook(?:\s*name)?|messenger(?:\s*name)?|sender(?:\s*name)?|contact(?:\s*no\.?|\s*number)?|cp(?:\s*#|\s*no\.?)?|cell(?:phone)?|phone|mobile|number|address|location|loc|brgy|landmark|palatandaan|near|malapit\s*sa|tapat\s*ng|katabi\s*ng|beside|across(?:\s*from)?|in\s*front\s*of|harap\s*ng|kanto\s*ng|order(?:s)?(?:\s*list)?|plants?|items?)\s*[:=-]\s*(.*)$/i,
         );
 
         if (labelMatch) {
@@ -401,6 +402,18 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
                 const numMatch = val.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
                 if (numMatch) {
                     orderDiscount = Math.max(0, Number.parseFloat(numMatch[1]) || 0);
+                } else {
+                    unmatchedLines.push(line);
+                }
+                continue;
+            }
+
+            if (key === 'shipping' || key === 'shipping fee' || key === 'delivery fee' || key === 'sf') {
+                inOrdersSection = false;
+                if (!val) continue;
+                const numMatch = val.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+                if (numMatch) {
+                    shippingFee = Math.max(0, Number.parseFloat(numMatch[1]) || 0);
                 } else {
                     unmatchedLines.push(line);
                 }
@@ -594,6 +607,7 @@ export function parseMessengerText(rawText, { plants = [], customers = [] } = {}
         orderStatus,
         priceType,
         orderDiscount,
+        shippingFee,
         orderedAt,
         items: Array.from(itemMap.values()),
         matchedCustomer,

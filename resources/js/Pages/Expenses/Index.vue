@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Card from '@/Components/ui/Card.vue';
@@ -43,6 +43,32 @@ const sortDir = ref(props.filters.dir ?? 'desc');
 const showModal = ref(false);
 const editingId = ref(null);
 const showCategoryModal = ref(false);
+const showInlineCategory = ref(false);
+const inlineCategoryNotice = ref('');
+const inlineCategoryInput = ref(null);
+const modalCategoryInput = ref(null);
+let inlineNoticeTimer = null;
+
+const clearInlineNotice = () => {
+    if (inlineNoticeTimer !== null) {
+        clearTimeout(inlineNoticeTimer);
+        inlineNoticeTimer = null;
+    }
+    inlineCategoryNotice.value = '';
+};
+
+const setInlineNotice = (msg) => {
+    clearInlineNotice();
+    inlineCategoryNotice.value = msg;
+    inlineNoticeTimer = setTimeout(() => {
+        inlineCategoryNotice.value = '';
+        inlineNoticeTimer = null;
+    }, 3000);
+};
+
+onBeforeUnmount(() => {
+    clearInlineNotice();
+});
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
@@ -147,9 +173,21 @@ const exportCsvUrl = computed(() => {
     return qs ? `/expenses/export/csv?${qs}` : '/expenses/export/csv';
 });
 
+const closeExpenseModal = () => {
+    showModal.value = false;
+    showInlineCategory.value = false;
+    clearInlineNotice();
+    categoryForm.reset();
+    categoryForm.clearErrors();
+};
+
 const openCreate = () => {
     editingId.value = null;
     form.clearErrors();
+    showInlineCategory.value = false;
+    clearInlineNotice();
+    categoryForm.reset();
+    categoryForm.clearErrors();
     form.expense_date = todayStr();
     form.expense_category_id = props.categories[0]?.id ? String(props.categories[0].id) : '';
     form.delivery_id = '';
@@ -161,6 +199,10 @@ const openCreate = () => {
 const openEdit = (e) => {
     editingId.value = e.id;
     form.clearErrors();
+    showInlineCategory.value = false;
+    clearInlineNotice();
+    categoryForm.reset();
+    categoryForm.clearErrors();
     form.expense_date = e.expense_date ?? todayStr();
     form.expense_category_id = e.expense_category_id ? String(e.expense_category_id) : '';
     form.delivery_id = e.delivery_id ? String(e.delivery_id) : '';
@@ -182,14 +224,14 @@ const submitExpense = () => {
         form.transform(() => payload).put(`/expenses/${editingId.value}`, {
             preserveScroll: true,
             onSuccess: () => {
-                showModal.value = false;
+                closeExpenseModal();
             },
         });
     } else {
         form.transform(() => payload).post('/expenses', {
             preserveScroll: true,
             onSuccess: () => {
-                showModal.value = false;
+                closeExpenseModal();
             },
         });
     }
@@ -213,23 +255,60 @@ const removeExpense = async (e) => {
     router.delete(`/expenses/${e.id}`, { preserveScroll: true });
 };
 
+const closeInlineCategory = () => {
+    showInlineCategory.value = false;
+    categoryForm.reset();
+    categoryForm.clearErrors();
+};
+
+const toggleInlineCategory = () => {
+    if (showInlineCategory.value) {
+        closeInlineCategory();
+        return;
+    }
+    categoryForm.reset();
+    categoryForm.clearErrors();
+    clearInlineNotice();
+    showInlineCategory.value = true;
+    nextTick(() => inlineCategoryInput.value?.focus());
+};
+
+const closeCategoryModal = () => {
+    showCategoryModal.value = false;
+    categoryForm.clearErrors();
+};
+
 const openNewCategoryModal = () => {
+    showInlineCategory.value = false;
     categoryForm.reset();
     categoryForm.clearErrors();
     showCategoryModal.value = true;
+    nextTick(() => modalCategoryInput.value?.focus());
 };
 
 const submitCategory = () => {
-    const addedName = categoryForm.name.trim().toLowerCase();
+    const cleanName = categoryForm.name.trim();
+    if (!cleanName) {
+        categoryForm.setError('name', 'Enter an expense category name.');
+        return;
+    }
+
+    const addedName = cleanName.toLowerCase();
     categoryForm.post('/expenses/categories', {
         preserveScroll: true,
-        onSuccess: () => {
-            const match = props.categories.find((c) => c.name.trim().toLowerCase() === addedName);
+        preserveState: true,
+        onSuccess: (page) => {
+            const updatedCategories = page?.props?.categories ?? props.categories;
+            const match = updatedCategories.find((c) => c.name.trim().toLowerCase() === addedName);
             if (match && showModal.value) {
                 form.expense_category_id = String(match.id);
+                form.clearErrors('expense_category_id');
+                setInlineNotice(`Added & selected "${match.name}".`);
             }
+            showInlineCategory.value = false;
             showCategoryModal.value = false;
             categoryForm.reset();
+            categoryForm.clearErrors();
         },
     });
 };
@@ -477,7 +556,7 @@ const submitCategory = () => {
                     <h3 class="font-display text-base uppercase text-primary">
                         {{ editingId ? 'Edit Expense' : 'Record Daily Expense' }}
                     </h3>
-                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="showModal = false">
+                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="closeExpenseModal">
                         <X class="w-4 h-4" />
                     </button>
                 </div>
@@ -502,18 +581,53 @@ const submitCategory = () => {
                             <span>Category</span>
                             <button
                                 type="button"
-                                class="link link-primary text-[11px] font-semibold"
-                                @click="openNewCategoryModal"
+                                class="link link-primary text-[11px] font-semibold cursor-pointer"
+                                @click="toggleInlineCategory"
                             >
-                                + New category
+                                {{ showInlineCategory ? 'Cancel' : '+ New category' }}
                             </button>
                         </legend>
-                        <select v-model="form.expense_category_id" class="select select-sm w-full bg-base-100 border-primary/30" required>
+                        <select
+                            v-model="form.expense_category_id"
+                            class="select select-sm w-full bg-base-100 border-primary/30"
+                            required
+                            @change="clearInlineNotice"
+                        >
                             <option value="" disabled>Select category...</option>
                             <option v-for="cat in categories" :key="cat.id" :value="String(cat.id)">
                                 {{ cat.name }}
                             </option>
                         </select>
+                        <div
+                            v-if="showInlineCategory"
+                            class="mt-2 rounded-box border border-primary/30 bg-base-200/75 p-2.5 space-y-1.5"
+                        >
+                            <div class="text-[11px] font-semibold text-primary">New Expense Category</div>
+                            <div class="flex items-center gap-1.5">
+                                <input
+                                    ref="inlineCategoryInput"
+                                    v-model="categoryForm.name"
+                                    type="text"
+                                    placeholder="e.g. Fertilizers, Delivery Toll..."
+                                    class="input input-sm flex-1 min-w-0 bg-base-100 text-base-content border-primary/30 focus:border-primary focus:outline-none"
+                                    :disabled="categoryForm.processing"
+                                    @keydown.enter.prevent="submitCategory"
+                                    @keydown.escape.stop.prevent="closeInlineCategory"
+                                />
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    :disabled="categoryForm.processing || !categoryForm.name.trim()"
+                                    @click="submitCategory"
+                                >
+                                    {{ categoryForm.processing ? 'Adding...' : 'Add' }}
+                                </Button>
+                            </div>
+                            <p v-if="categoryForm.errors.name" class="text-xs text-error">{{ categoryForm.errors.name }}</p>
+                        </div>
+                        <p v-if="inlineCategoryNotice" class="text-xs font-medium text-success mt-1">
+                            {{ inlineCategoryNotice }}
+                        </p>
                         <p v-if="form.errors.expense_category_id" class="text-xs text-error mt-1">{{ form.errors.expense_category_id }}</p>
                     </fieldset>
 
@@ -538,22 +652,22 @@ const submitCategory = () => {
                     </fieldset>
 
                     <div class="modal-action">
-                        <Button type="button" variant="outline" size="sm" @click="showModal = false">Cancel</Button>
+                        <Button type="button" variant="outline" size="sm" @click="closeExpenseModal">Cancel</Button>
                         <Button type="submit" size="sm" :disabled="form.processing">
                             {{ form.processing ? 'Saving...' : editingId ? 'Save Changes' : 'Save Expense' }}
                         </Button>
                     </div>
                 </form>
             </div>
-            <div class="modal-backdrop bg-black/45" @click="showModal = false" />
+            <div class="modal-backdrop bg-black/45" @click="closeExpenseModal" />
         </div>
 
         <!-- Add Custom Expense Category Modal -->
-        <div v-if="showCategoryModal" class="modal modal-open modal-bottom sm:modal-middle z-50">
-            <div class="modal-box max-w-sm bg-base-100 text-base-content border border-primary/25 space-y-4">
+        <div v-if="showCategoryModal" class="modal modal-open modal-bottom sm:modal-middle z-[1050]">
+            <div class="modal-box max-w-sm max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
                 <div class="flex items-center justify-between">
                     <h3 class="font-display text-sm uppercase text-primary">New Expense Category</h3>
-                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="showCategoryModal = false">
+                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="closeCategoryModal">
                         <X class="w-4 h-4" />
                     </button>
                 </div>
@@ -561,19 +675,27 @@ const submitCategory = () => {
                 <form class="space-y-3" @submit.prevent="submitCategory">
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Category Name</legend>
-                        <Input v-model="categoryForm.name" placeholder="e.g. Fertilizers, Delivery Toll..." class="input-sm" required />
+                        <input
+                            ref="modalCategoryInput"
+                            v-model="categoryForm.name"
+                            type="text"
+                            placeholder="e.g. Fertilizers, Delivery Toll..."
+                            class="input input-sm w-full bg-base-100 text-base-content border-primary/30 focus:border-primary focus:outline-none"
+                            required
+                            @keydown.escape.prevent="closeCategoryModal"
+                        />
                         <p v-if="categoryForm.errors.name" class="text-xs text-error mt-1">{{ categoryForm.errors.name }}</p>
                     </fieldset>
 
                     <div class="modal-action">
-                        <Button type="button" variant="outline" size="sm" @click="showCategoryModal = false">Cancel</Button>
+                        <Button type="button" variant="outline" size="sm" @click="closeCategoryModal">Cancel</Button>
                         <Button type="submit" size="sm" :disabled="categoryForm.processing">
                             {{ categoryForm.processing ? 'Adding...' : 'Add Category' }}
                         </Button>
                     </div>
                 </form>
             </div>
-            <div class="modal-backdrop bg-black/45" @click="showCategoryModal = false" />
+            <div class="modal-backdrop bg-black/45" @click="closeCategoryModal" />
         </div>
     </AppLayout>
 </template>

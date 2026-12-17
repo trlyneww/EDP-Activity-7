@@ -18,6 +18,7 @@ class Order extends Model
         'status',
         'stock_deducted',
         'order_discount',
+        'shipping_fee',
         'price_type',
         'commission_amount',
         'commission_rate',
@@ -30,6 +31,7 @@ class Order extends Model
         return [
             'stock_deducted' => 'boolean',
             'order_discount' => 'decimal:2',
+            'shipping_fee' => 'decimal:2',
             'commission_amount' => 'decimal:2',
             'commission_rate' => 'decimal:4',
             'secondary_commission_amount' => 'decimal:2',

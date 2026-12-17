@@ -29,12 +29,14 @@ class DashboardService
         $effectiveStatuses = $isRealized ? ['delivered', 'partially_delivered'] : [$status];
         $qtyExpr = $this->reportService->effectiveQuantityExpr($status);
         $discountExpr = $this->reportService->effectiveDiscountExpr($status);
+        $shippingExpr = $this->reportService->effectiveShippingFeeExpr($status);
 
         $orderQuery = DB::table('orders')->whereIn('status', $effectiveStatuses);
 
         $orderTotals = (clone $orderQuery)
             ->selectRaw('COUNT(*) as total_orders')
             ->selectRaw("COALESCE(SUM({$discountExpr}), 0) as total_discounts")
+            ->selectRaw("COALESCE(SUM({$shippingExpr}), 0) as total_shipping_fees")
             ->selectRaw('COALESCE(SUM(COALESCE(commission_amount, 0) + COALESCE(secondary_commission_amount, 0)), 0) as total_commissions')
             ->first();
 
@@ -50,7 +52,8 @@ class DashboardService
 
         $grossRevenue = (float) ($itemTotals->gross_revenue ?? 0);
         $totalDiscounts = (float) ($orderTotals->total_discounts ?? 0);
-        $netRevenue = $grossRevenue - $totalDiscounts;
+        $totalShippingFees = (float) ($orderTotals->total_shipping_fees ?? 0);
+        $netRevenue = max(0.0, $grossRevenue - $totalDiscounts) + $totalShippingFees;
         $totalCost = (float) ($itemTotals->total_cost ?? 0);
         $totalCommissions = (float) ($orderTotals->total_commissions ?? 0);
 
@@ -82,10 +85,15 @@ class DashboardService
             ->keyBy('status');
 
         $remDiscExpr = $this->reportService->effectiveDiscountExpr('partially_delivered');
+        $remShipExpr = $this->reportService->effectiveShippingFeeExpr('partially_delivered');
         $discountByStatus = DB::table('orders')
             ->selectRaw("status, COALESCE(SUM({$remDiscExpr}), 0) as discounts")
             ->groupBy('status')
             ->pluck('discounts', 'status');
+        $shippingByStatus = DB::table('orders')
+            ->selectRaw("status, COALESCE(SUM({$remShipExpr}), 0) as shipping_fees")
+            ->groupBy('status')
+            ->pluck('shipping_fees', 'status');
 
         $statusBreakdown = [];
         $pipelineValue = 0.0;
@@ -94,7 +102,8 @@ class DashboardService
             $row = $statusRows->get($st);
             $gross = (float) ($row->gross_revenue ?? 0);
             $disc = (float) ($discountByStatus->get($st) ?? 0);
-            $net = round($gross - $disc, 2);
+            $ship = (float) ($shippingByStatus->get($st) ?? 0);
+            $net = round(max(0.0, $gross - $disc) + $ship, 2);
             $cnt = (int) ($row->order_count ?? 0);
 
             if (! in_array($st, ['delivered', 'cancelled'], true)) {
@@ -231,6 +240,7 @@ class DashboardService
                 'low_stock_count' => Plant::where('stock_quantity', '<=', 5)->count(),
                 'gross_revenue' => round($grossRevenue, 2),
                 'total_discounts' => round($totalDiscounts, 2),
+                'total_shipping_fees' => round($totalShippingFees, 2),
                 'net_revenue' => round($netRevenue, 2),
                 'total_cost' => round($totalCost, 2),
                 'total_commissions' => round($totalCommissions, 2),

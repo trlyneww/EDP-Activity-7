@@ -32,6 +32,7 @@ class OrderService
         $createdOrder = DB::transaction(function () use ($data): Order {
             $priceType = (string) ($data['price_type'] ?? 'retail');
             $discount = (float) ($data['order_discount'] ?? 0);
+            $shippingFee = max(0.0, round((float) ($data['shipping_fee'] ?? 0), 2));
             $personnelId = ! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null;
             $commissionRate = $this->resolvePersonnelCommissionRate($personnelId, $data['commission_rate'] ?? null);
             $secondaryPersonnelId = ! empty($data['secondary_personnel_id']) ? (int) $data['secondary_personnel_id'] : null;
@@ -104,7 +105,7 @@ class OrderService
                 ];
             }
 
-            $netTotal = max(0.0, $gross - $discount);
+            $netTotal = max(0.0, $gross - $discount) + $shippingFee;
             $commissionAmount = $this->computeCommissionAmount(
                 $status,
                 $personnelId,
@@ -136,6 +137,7 @@ class OrderService
                 'status' => $status,
                 'stock_deducted' => $shouldDeductStock,
                 'order_discount' => $discount,
+                'shipping_fee' => $shippingFee,
                 'price_type' => $priceType,
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
@@ -188,6 +190,7 @@ class OrderService
 
             $priceType = (string) ($data['price_type'] ?? $order->price_type ?? 'retail');
             $discount = (float) ($data['order_discount'] ?? $order->order_discount ?? 0);
+            $shippingFee = max(0.0, round((float) ($data['shipping_fee'] ?? $order->shipping_fee ?? 0), 2));
             $personnelId = array_key_exists('personnel_id', $data)
                 ? (! empty($data['personnel_id']) ? (int) $data['personnel_id'] : null)
                 : $order->personnel_id;
@@ -368,11 +371,12 @@ class OrderService
                 $deliveredGross = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->unit_price ?? 0) * (int) $i->delivered_quantity);
                 $deliveredCost = (float) $order->items->sum(fn (OrderItem $i) => (float) ($i->cost_price ?? $i->plant?->cost_price ?? 0) * (int) $i->delivered_quantity);
                 $appliedDiscount = $gross > 0 ? $discount * ($deliveredGross / $gross) : 0.0;
-                $effectiveNet = max(0.0, $deliveredGross - $appliedDiscount);
+                $appliedShipping = $gross > 0 ? $shippingFee * ($deliveredGross / $gross) : 0.0;
+                $effectiveNet = max(0.0, $deliveredGross - $appliedDiscount) + $appliedShipping;
                 $effectiveCost = $deliveredCost;
                 $commStatus = $deliveredGross > 0 ? 'delivered' : $status;
             } else {
-                $effectiveNet = max(0.0, $gross - $discount);
+                $effectiveNet = max(0.0, $gross - $discount) + $shippingFee;
                 $effectiveCost = $totalCost;
                 $commStatus = $status;
             }
@@ -404,6 +408,7 @@ class OrderService
                 'status' => $status,
                 'stock_deducted' => $stockDeducted,
                 'order_discount' => $discount,
+                'shipping_fee' => $shippingFee,
                 'price_type' => $priceType,
                 'commission_rate' => $commissionRate,
                 'commission_amount' => $commissionAmount,
@@ -950,7 +955,11 @@ class OrderService
         $appliedDiscount = $useDeliveredQty
             ? ($fullGross > 0 ? $discount * ($effectiveGross / $fullGross) : 0.0)
             : $discount;
-        $netTotal = max(0.0, $effectiveGross - $appliedDiscount);
+        $shippingFee = max(0.0, (float) ($order->shipping_fee ?? 0));
+        $appliedShipping = $useDeliveredQty
+            ? ($fullGross > 0 ? $shippingFee * ($effectiveGross / $fullGross) : 0.0)
+            : $shippingFee;
+        $netTotal = max(0.0, $effectiveGross - $appliedDiscount) + $appliedShipping;
         $orderProfit = max(0.0, $netTotal - $effectiveCost);
 
         return [

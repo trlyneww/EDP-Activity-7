@@ -49,9 +49,12 @@ class CustomersTest extends TestCase
             ->get('/customers?search=Bicol')
             ->assertStatus(200)
             ->assertInertia(fn (Assert $page) => $page
+                ->where('totalCustomers', 1)
+                ->missing('leadCounts')
                 ->where('customers.data.0.id', $customer->id)
                 ->where('customers.data.0.fb_name', 'Elena S. Bicol')
                 ->where('customers.data.0.landmark', 'Near Circle')
+                ->missing('customers.data.0.lead_status')
             );
 
         $this->actingAs($user)
@@ -66,7 +69,8 @@ class CustomersTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('customer.id', $customer->id)
             ->assertJsonPath('customer.fb_name', 'Elena S. Bicol')
-            ->assertJsonPath('customer.landmark', 'Near Circle');
+            ->assertJsonPath('customer.landmark', 'Near Circle')
+            ->assertJsonMissingPath('customer.lead_status');
 
         $csvResponse = $this->actingAs($user)
             ->get('/customers/export/csv')
@@ -76,6 +80,7 @@ class CustomersTest extends TestCase
         $csvContent = $csvResponse->getContent();
         $this->assertStringContainsString('FB Name', $csvContent);
         $this->assertStringContainsString('Landmark', $csvContent);
+        $this->assertStringNotContainsString('Lead Status', $csvContent);
         $this->assertStringContainsString('Elena S. Bicol', $csvContent);
         $this->assertStringContainsString('Near Circle', $csvContent);
 
@@ -131,11 +136,11 @@ class CustomersTest extends TestCase
             ->get('/customers?sort=lead_status&dir=asc')
             ->assertStatus(200)
             ->assertInertia(fn (Assert $page) => $page
-                ->where('customers.data.0.lead_status', 'converted')
+                ->where('filters.sort', 'id')
             );
     }
 
-    public function test_can_update_customer_lead_status_via_patch(): void
+    public function test_lead_status_route_is_removed_and_legacy_records_remain_accessible(): void
     {
         $user = User::create([
             'username' => 'admin',
@@ -144,19 +149,35 @@ class CustomersTest extends TestCase
             'password' => 'Secret123!',
             'status' => 'active',
         ]);
-        $customer = Customer::create(['first_name' => 'Maya', 'last_name' => 'Sol', 'lead_status' => 'new']);
+        $legacyNew = Customer::create(['first_name' => 'Maya', 'last_name' => 'Sol', 'lead_status' => 'new']);
+        $legacyNoReply = Customer::create(['first_name' => 'Rico', 'last_name' => 'Tan', 'lead_status' => 'no_reply']);
 
         $this->actingAs($user)
-            ->patch("/customers/{$customer->id}/status", ['lead_status' => 'converted'])
+            ->patch("/customers/{$legacyNew->id}/status", ['lead_status' => 'converted'])
+            ->assertNotFound();
+
+        $this->actingAs($user)
+            ->get('/customers')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('totalCustomers', 2)
+                ->has('customers.data', 2)
+                ->missing('customers.data.0.lead_status')
+                ->missing('customers.data.1.lead_status')
+            );
+
+        $this->actingAs($user)
+            ->put("/customers/{$legacyNoReply->id}", [
+                'first_name' => 'Rico',
+                'last_name' => 'Tan',
+                'fb_name' => 'Rico Plantito',
+                'contact_no' => '09171239999',
+                'address' => 'Albay, Legazpi',
+                'landmark' => '',
+            ])
             ->assertSessionHas('success');
 
-        $this->assertSame('converted', $customer->fresh()->lead_status);
-
-        $this->actingAs($user)
-            ->patch("/customers/{$customer->id}/status", ['lead_status' => 'invalid_status'])
-            ->assertSessionHasErrors('lead_status');
-
-        $this->assertSame('converted', $customer->fresh()->lead_status);
+        $this->assertSame('Rico Plantito', $legacyNoReply->fresh()->fb_name);
     }
 
     public function test_blank_optional_customer_fields_default_to_na_on_store_and_update(): void
@@ -196,7 +217,6 @@ class CustomersTest extends TestCase
                 'contact_no' => '',
                 'address' => 'Sorsogon, Gubat',
                 'landmark' => '',
-                'lead_status' => 'converted',
             ])
             ->assertSessionHas('success');
 
@@ -218,7 +238,6 @@ class CustomersTest extends TestCase
                 'contact_no' => '',
                 'address' => '',
                 'landmark' => '',
-                'lead_status' => 'new',
             ])
             ->assertSessionHas('success');
 

@@ -39,7 +39,6 @@ const props = defineProps({
     byPriceTier: { type: Array, required: true },
     topPlants: { type: Array, required: true },
     topCustomers: { type: Array, required: true },
-    leadFunnel: { type: Object, required: true },
     exportHistory: { type: Array, required: true },
     exportHistoryTotal: { type: Number, default: 0 },
     exportLimit: { type: Number, default: 5 },
@@ -219,7 +218,7 @@ const salesReportStats = computed(() => [
         mobileLabel: 'Revenue',
         value: formatCurrency(props.summary.net_revenue),
         mobileValue: formatCompactCurrency(props.summary.net_revenue),
-        desc: `Gross ${formatCurrency(props.summary.gross_revenue)} · Disc ${formatCurrency(props.summary.discounts)}`,
+        desc: `Gross ${formatCurrency(props.summary.gross_revenue)} · Disc ${formatCurrency(props.summary.discounts)}${Number(props.summary.shipping_fees || 0) > 0 ? ` · Ship ${formatCurrency(props.summary.shipping_fees)}` : ''}`,
         icon: TrendingUp,
         iconClass: 'text-primary',
         title: formatCurrency(props.summary.net_revenue),
@@ -675,68 +674,34 @@ const visibleExports = computed(() =>
             </div>
         </Card>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <Card class="lg:col-span-2">
-                <template #header>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h2 class="text-sm font-semibold text-base-content">
-                            {{ currentBarMeta.label }} Revenue &amp; Profit Trend
-                        </h2>
-                        <div class="join">
-                            <button
-                                v-for="opt in trendOptions"
-                                :key="opt.key"
-                                type="button"
-                                :class="[
-                                    'btn btn-xs join-item',
-                                    barPeriod === opt.key ? 'btn-primary' : 'btn-ghost bg-base-200',
-                                ]"
-                                @click="barPeriod = opt.key"
-                            >
-                                {{ opt.label }}
-                            </button>
-                        </div>
-                    </div>
-                </template>
-                <RevenueChart
-                    :data="activeBarTrend"
-                    :period-label="currentBarMeta.singular"
-                    :undated-count="undatedOrdersCount"
-                />
-            </Card>
-
-            <Card>
-                <template #header>
-                    <div class="flex items-center justify-between">
-                        <h2 class="text-sm font-semibold text-base-content">Customer Lead Funnel</h2>
-                        <Badge variant="success">{{ leadFunnel.conversion_rate_pct }}% converted</Badge>
-                    </div>
-                </template>
-                <div class="space-y-4 text-sm">
-                    <div class="space-y-1.5">
-                        <div class="flex items-center justify-between text-xs">
-                            <Badge variant="success">Converted</Badge>
-                            <span class="font-semibold">{{ leadFunnel.converted }} / {{ leadFunnel.total }}</span>
-                        </div>
-                        <progress class="progress progress-success w-full" :value="leadFunnel.converted" :max="Math.max(1, leadFunnel.total)" />
-                    </div>
-                    <div class="space-y-1.5">
-                        <div class="flex items-center justify-between text-xs">
-                            <Badge variant="warning">No Reply</Badge>
-                            <span class="font-semibold">{{ leadFunnel.no_reply }} / {{ leadFunnel.total }}</span>
-                        </div>
-                        <progress class="progress progress-warning w-full" :value="leadFunnel.no_reply" :max="Math.max(1, leadFunnel.total)" />
-                    </div>
-                    <div class="space-y-1.5">
-                        <div class="flex items-center justify-between text-xs">
-                            <Badge variant="info">New Lead</Badge>
-                            <span class="font-semibold">{{ leadFunnel.new }} / {{ leadFunnel.total }}</span>
-                        </div>
-                        <progress class="progress progress-info w-full" :value="leadFunnel.new" :max="Math.max(1, leadFunnel.total)" />
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-sm font-semibold text-base-content">
+                        {{ currentBarMeta.label }} Revenue &amp; Profit Trend
+                    </h2>
+                    <div class="join">
+                        <button
+                            v-for="opt in trendOptions"
+                            :key="opt.key"
+                            type="button"
+                            :class="[
+                                'btn btn-xs join-item',
+                                barPeriod === opt.key ? 'btn-primary' : 'btn-ghost bg-base-200',
+                            ]"
+                            @click="barPeriod = opt.key"
+                        >
+                            {{ opt.label }}
+                        </button>
                     </div>
                 </div>
-            </Card>
-        </div>
+            </template>
+            <RevenueChart
+                :data="activeBarTrend"
+                :period-label="currentBarMeta.singular"
+                :undated-count="undatedOrdersCount"
+            />
+        </Card>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <Card>

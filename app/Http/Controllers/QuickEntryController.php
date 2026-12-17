@@ -78,7 +78,7 @@ class QuickEntryController extends Controller
     public function index(): Response
     {
         $customers = Customer::query()
-            ->select(['id', 'first_name', 'last_name', 'fb_name', 'contact_no', 'address', 'landmark', 'lead_status'])
+            ->select(['id', 'first_name', 'last_name', 'fb_name', 'contact_no', 'address', 'landmark'])
             ->orderByDesc('id')
             ->get()
             ->map(fn (Customer $c) => [
@@ -92,7 +92,6 @@ class QuickEntryController extends Controller
                 'contact_no' => $c->contact_no,
                 'address' => $c->address,
                 'landmark' => $c->landmark,
-                'lead_status' => $c->lead_status,
             ])
             ->values()
             ->all();
@@ -164,7 +163,6 @@ class QuickEntryController extends Controller
             'contact_no' => ['nullable', 'string', 'max:60'],
             'address' => ['nullable', 'string', 'max:255'],
             'landmark' => ['nullable', 'string', 'max:255'],
-            'lead_status' => ['nullable', Rule::in(CustomerController::LEAD_STATUSES)],
             'update_existing_customer' => ['nullable', 'boolean'],
             'confirm_duplicate' => ['nullable', 'boolean'],
             'confirm_duplicate_order' => ['nullable', 'boolean'],
@@ -177,6 +175,7 @@ class QuickEntryController extends Controller
             'status' => ['nullable', Rule::in(OrderController::STATUSES)],
             'price_type' => ['nullable', Rule::in(OrderController::PRICE_TYPES)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
+            'shipping_fee' => ['nullable', 'numeric', 'min:0'],
             'personnel_id' => [$willCreateOrder ? 'required' : 'nullable', 'integer', 'exists:personnel,id'],
             'commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'secondary_personnel_id' => [
@@ -221,6 +220,8 @@ class QuickEntryController extends Controller
                 (string) ($validated['price_type'] ?? 'retail'),
                 (float) ($validated['order_discount'] ?? 0),
                 (string) ($validated['status'] ?? 'waiting_delivery'),
+                10,
+                max(0.0, (float) ($validated['shipping_fee'] ?? 0)),
             );
 
             if ($orderMatches !== []) {
@@ -300,10 +301,6 @@ class QuickEntryController extends Controller
                     }
                 }
 
-                if ($shouldCreateOrder && $customer->lead_status !== 'converted') {
-                    $updates['lead_status'] = 'converted';
-                }
-
                 if ($updates !== []) {
                     $customer->update($updates);
                     $customer->refresh();
@@ -336,7 +333,6 @@ class QuickEntryController extends Controller
                 'contact_no' => $customer->contact_no,
                 'address' => $customer->address,
                 'landmark' => $customer->landmark,
-                'lead_status' => $customer->lead_status,
             ];
 
             if (! $shouldCreateOrder) {
@@ -357,6 +353,7 @@ class QuickEntryController extends Controller
                 'status' => $orderStatus,
                 'price_type' => $validated['price_type'] ?? 'retail',
                 'order_discount' => $validated['order_discount'] ?? 0,
+                'shipping_fee' => $validated['shipping_fee'] ?? 0,
                 'commission_rate' => $validated['commission_rate'] ?? null,
                 'secondary_commission_rate' => $validated['secondary_commission_rate'] ?? null,
                 'items' => $items,
@@ -366,10 +363,11 @@ class QuickEntryController extends Controller
             $gross = (float) $order->items->sum(fn ($item) => (float) ($item->unit_price ?? $item->plant?->price ?? 0) * (int) $item->quantity);
             $cost = (float) $order->items->sum(fn ($item) => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0) * (int) $item->quantity);
             $discount = (float) ($order->order_discount ?? 0);
+            $shippingFee = max(0.0, (float) ($order->shipping_fee ?? 0));
             $commission = (float) ($order->commission_amount ?? 0);
             $secondaryCommission = (float) ($order->secondary_commission_amount ?? 0);
             $totalCommission = round($commission + $secondaryCommission, 2);
-            $netTotal = max(0.0, $gross - $discount);
+            $netTotal = max(0.0, $gross - $discount) + $shippingFee;
 
             $orderPayload = [
                 'id' => $order->id,
@@ -390,6 +388,7 @@ class QuickEntryController extends Controller
                 'status' => $order->status,
                 'price_type' => $order->price_type,
                 'order_discount' => round($discount, 2),
+                'shipping_fee' => round($shippingFee, 2),
                 'commission_rate' => (float) $order->commission_rate,
                 'commission_amount' => round($commission, 2),
                 'secondary_commission_rate' => (float) ($order->secondary_commission_rate ?? 0),
