@@ -350,6 +350,7 @@ class OrderController extends Controller
         $validated = $request->validate([
             'status' => ['required', Rule::in(self::STATUSES)],
             'record_delivery' => ['nullable', 'boolean'],
+            'skip_stock_deduction' => ['nullable', 'boolean'],
             'delivery_date' => ['nullable', 'date'],
             'area' => ['nullable', 'string', 'max:120'],
             'personnel_id' => ['nullable', 'integer', 'exists:personnel,id'],
@@ -405,6 +406,7 @@ class OrderController extends Controller
             $validated['delivery_date'] ?? null,
             $staffOverrides,
             $validated['sourcing'] ?? [],
+            (bool) ($validated['skip_stock_deduction'] ?? false),
         );
 
         return back()->with('success', "Order #{$order->id} status updated.");

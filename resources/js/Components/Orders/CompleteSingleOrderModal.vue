@@ -28,6 +28,7 @@ const pickupPrimaryRatePct = ref(10);
 const pickupSecondaryId = ref('');
 const pickupSecondaryRatePct = ref(0);
 const showSourcing = ref(false);
+const skipStockDeduction = ref(false);
 const sourcingDraft = ref({});
 const submitting = ref(false);
 const errorMessage = ref('');
@@ -198,9 +199,13 @@ const deliveryCommissionPreview = computed(() => {
     };
 });
 
+const isBlockedByShortages = computed(
+    () => !skipStockDeduction.value && unresolvedShortages.value.length > 0,
+);
+
 const canSubmit = computed(() => {
     if (!props.order || props.order.items.length === 0 || submitting.value) return false;
-    if (unresolvedShortages.value.length > 0) return false;
+    if (isBlockedByShortages.value) return false;
     if (mode.value === 'pickup' && !pickupPrimaryId.value) return false;
     return true;
 });
@@ -276,6 +281,7 @@ watch(
         }
         sourcingDraft.value = draft;
         showSourcing.value = shortageFound;
+        skipStockDeduction.value = false;
     },
     { immediate: true },
 );
@@ -353,6 +359,7 @@ const submit = () => {
     const payload = {
         status: 'delivered',
         record_delivery: isDeliveryMode,
+        skip_stock_deduction: Boolean(skipStockDeduction.value),
         delivery_date: deliveryDate.value || new Date().toISOString().slice(0, 10),
         sourcing,
         ...(isDeliveryMode
@@ -676,7 +683,7 @@ const submit = () => {
                 <div
                     :class="[
                         'rounded-box border overflow-hidden',
-                        unresolvedShortages.length > 0 ? 'border-error/50 bg-error/5' : 'border-primary/20 bg-base-200/50',
+                        isBlockedByShortages ? 'border-error/50 bg-error/5' : 'border-primary/20 bg-base-200/50',
                     ]"
                 >
                     <button
@@ -685,10 +692,13 @@ const submit = () => {
                         @click="showSourcing = !showSourcing"
                     >
                         <span class="flex items-center gap-1.5 min-w-0">
-                            <Store :class="['w-3.5 h-3.5 shrink-0', unresolvedShortages.length > 0 ? 'text-error' : 'text-primary']" />
+                            <Store :class="['w-3.5 h-3.5 shrink-0', isBlockedByShortages ? 'text-error' : 'text-primary']" />
                             <span class="truncate">Plant Stock &amp; Supplier Sourcing</span>
-                            <Badge v-if="unresolvedShortages.length > 0" variant="destructive">
+                            <Badge v-if="isBlockedByShortages" variant="destructive">
                                 {{ unresolvedShortages.length }} Unresolved
+                            </Badge>
+                            <Badge v-else-if="skipStockDeduction && unresolvedShortages.length > 0" variant="info">
+                                Past Entry
                             </Badge>
                             <Badge v-else-if="hasShortage" variant="success">Suppliers Resolved</Badge>
                         </span>
@@ -840,8 +850,22 @@ const submit = () => {
                     </div>
                 </div>
 
+                <label class="flex items-start gap-2.5 rounded-box border border-primary/30 bg-primary/5 px-3 py-2.5 cursor-pointer">
+                    <input
+                        v-model="skipStockDeduction"
+                        type="checkbox"
+                        class="checkbox checkbox-primary checkbox-sm mt-0.5 shrink-0"
+                    />
+                    <span class="text-xs leading-snug">
+                        <span class="block font-semibold text-base-content">Past delivery / pick-up (already happened — keep current stock unchanged)</span>
+                        <span class="block text-[11px] text-base-content/70 mt-0.5">
+                            Skip the stock shortage check and don't deduct from today's shelf count. Still assign any external suppliers above.
+                        </span>
+                    </span>
+                </label>
+
                 <div
-                    v-if="unresolvedShortages.length > 0"
+                    v-if="isBlockedByShortages"
                     role="alert"
                     class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2"
                 >

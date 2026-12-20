@@ -457,7 +457,8 @@ class DeliveryService
 
             if ($status === 'completed') {
                 $deliveredMap = $this->normalizeDeliveredItemsMap($data['delivered_items'] ?? null);
-                $this->finalizeAndCompleteDelivery($delivery, $deliveredMap);
+                $skipStockDeduction = (bool) ($data['skip_stock_deduction'] ?? false);
+                $this->finalizeAndCompleteDelivery($delivery, $deliveredMap, $skipStockDeduction);
             }
 
             return $delivery->fresh(['personnel', 'orders', 'sourcingItems.supplier']);
@@ -487,8 +488,9 @@ class DeliveryService
         ?float $driverFee = null,
         ?float $otherExpenses = null,
         ?array $deliveredItems = null,
+        bool $skipStockDeduction = false,
     ): Delivery {
-        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows, $driverFee, $otherExpenses, $deliveredItems): Delivery {
+        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows, $driverFee, $otherExpenses, $deliveredItems, $skipStockDeduction): Delivery {
             $effectivePersonnelId = $personnelId ?? $delivery->personnel_id;
             $driver = $effectivePersonnelId ? Personnel::find($effectivePersonnelId) : null;
 
@@ -548,7 +550,7 @@ class DeliveryService
             }
 
             $deliveredMap = $this->normalizeDeliveredItemsMap($deliveredItems);
-            $this->finalizeAndCompleteDelivery($delivery, $deliveredMap);
+            $this->finalizeAndCompleteDelivery($delivery, $deliveredMap, $skipStockDeduction);
 
             return $delivery->fresh(['personnel', 'orders', 'sourcingItems.supplier', 'deliveryOrderItems']);
         });
@@ -589,6 +591,7 @@ class DeliveryService
             $sourcingRows = ! empty($data['sourcing']) && is_array($data['sourcing'])
                 ? $data['sourcing']
                 : null;
+            $skipStockDeduction = (bool) ($data['skip_stock_deduction'] ?? false);
 
             if ($order->delivery_id !== null && $order->delivery?->status === 'scheduled') {
                 $linkedCount = Order::query()
@@ -608,6 +611,8 @@ class DeliveryService
                         $sourcingRows,
                         $driverFee,
                         $otherExpenses,
+                        null,
+                        $skipStockDeduction,
                     );
                 }
 
@@ -622,6 +627,7 @@ class DeliveryService
                 'driver_fee' => $driverFee,
                 'other_expenses' => $otherExpenses,
                 'status' => 'completed',
+                'skip_stock_deduction' => $skipStockDeduction,
                 'notes' => $notes,
                 'order_ids' => [$order->id],
                 'sourcing' => $sourcingRows ?? [],
@@ -1118,7 +1124,7 @@ class DeliveryService
         return $map;
     }
 
-    private function finalizeAndCompleteDelivery(Delivery $delivery, array $deliveredMap = []): void
+    private function finalizeAndCompleteDelivery(Delivery $delivery, array $deliveredMap = [], bool $skipStockDeduction = false): void
     {
         $delivery->refresh()->load(['orders.items.plant', 'orders.personnel', 'orders.secondaryPersonnel', 'sourcingItems']);
 
@@ -1192,7 +1198,7 @@ class DeliveryService
         }
 
         // Block completion if any plant being newly delivered exceeds available own stock + external supplier sourcing
-        if ($freshDeliveryNeedByPlant !== []) {
+        if (! $skipStockDeduction && $freshDeliveryNeedByPlant !== []) {
             $this->orderService->assertStockResolvedForPlants(
                 $freshDeliveryNeedByPlant,
                 $sourcedQtyByPlant,
@@ -1212,7 +1218,7 @@ class DeliveryService
 
             if ($totalUnfulfilled > 0) {
                 $ownQtyNeeded = max(0, $totalUnfulfilled - min($totalUnfulfilled, $sourcedQty));
-                $fifo = ($plant && $ownQtyNeeded > 0)
+                $fifo = (! $skipStockDeduction && $plant && $ownQtyNeeded > 0)
                     ? $this->stockLots->consumeFifo($plant, $ownQtyNeeded)
                     : ['deducted_qty' => 0, 'total_cost' => 0.0, 'allocations' => []];
 
@@ -1258,9 +1264,13 @@ class DeliveryService
                         ? round(($prevCostTotal + ($qtyForTrip * $blendedCost)) / $newTotalDelivered, 2)
                         : $blendedCost;
 
+                    $nextStockDeductedQty = ($skipStockDeduction && $prevDelivered === 0)
+                        ? 0
+                        : (int) ($orderItem->stock_deducted_qty ?? 0) + $assignedQty;
+
                     $orderItem->update([
                         'delivered_quantity' => $newTotalDelivered,
-                        'stock_deducted_qty' => (int) ($orderItem->stock_deducted_qty ?? 0) + $assignedQty,
+                        'stock_deducted_qty' => $nextStockDeductedQty,
                         'cost_price' => $cumulativeCost,
                     ]);
 

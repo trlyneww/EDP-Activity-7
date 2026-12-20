@@ -441,9 +441,9 @@ class OrderService
         });
     }
 
-    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null, array $staffOverrides = [], array $sourcingRows = []): Order
+    public function updateStatus(Order $order, string $status, ?string $deliveredAt = null, array $staffOverrides = [], array $sourcingRows = [], bool $skipStockDeduction = false): Order
     {
-        return DB::transaction(function () use ($order, $status, $deliveredAt, $staffOverrides, $sourcingRows): Order {
+        return DB::transaction(function () use ($order, $status, $deliveredAt, $staffOverrides, $sourcingRows, $skipStockDeduction): Order {
             $order->load('items.plant', 'items.lotAllocations.stockLot', 'personnel', 'secondaryPersonnel', 'delivery');
 
             $stockDeducted = (bool) $order->stock_deducted;
@@ -485,7 +485,7 @@ class OrderService
                     }
                 }
 
-                if ($order->status !== 'delivered' && $needByPlant !== []) {
+                if (! $skipStockDeduction && $order->status !== 'delivered' && $needByPlant !== []) {
                     $this->assertStockResolvedForPlants(
                         $needByPlant,
                         $sourcedQtyByPlant,
@@ -520,7 +520,7 @@ class OrderService
 
                         $ownNeededForItem = max(0, $remaining - $sourcedForItem);
                         $fallbackCost = (float) ($item->plant->cost_price ?? 0);
-                        $fifo = $ownNeededForItem > 0
+                        $fifo = (! $skipStockDeduction && $ownNeededForItem > 0)
                             ? $this->stockLots->consumeFifo($item->plant, $ownNeededForItem)
                             : ['deducted_qty' => 0, 'total_cost' => 0.0, 'allocations' => []];
                         $unfulfilledOwn = max(0, $ownNeededForItem - $fifo['deducted_qty']);
@@ -530,7 +530,9 @@ class OrderService
 
                         $item->update([
                             'delivered_quantity' => $qty,
-                            'stock_deducted_qty' => (int) ($item->stock_deducted_qty ?? 0) + $fifo['deducted_qty'],
+                            'stock_deducted_qty' => ($skipStockDeduction && $alreadyDelivered === 0)
+                                ? 0
+                                : (int) ($item->stock_deducted_qty ?? 0) + $fifo['deducted_qty'],
                             'cost_price' => $blendedUnitCost,
                         ]);
 

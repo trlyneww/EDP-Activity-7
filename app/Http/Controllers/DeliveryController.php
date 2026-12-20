@@ -19,6 +19,7 @@ class DeliveryController extends Controller
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],
             'status' => ['required', Rule::in(['scheduled', 'completed'])],
+            'skip_stock_deduction' => ['nullable', 'boolean'],
             'notes' => ['nullable', 'string', 'max:500'],
             'order_ids' => ['required', 'array', 'min:1'],
             'order_ids.*' => ['integer', 'exists:orders,id'],
@@ -53,6 +54,7 @@ class DeliveryController extends Controller
             'delivery_date' => ['nullable', 'date'],
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],
+            'skip_stock_deduction' => ['nullable', 'boolean'],
             ...$this->deliveredItemsRules(),
             ...$this->sourcingRules(),
         ]);
@@ -65,6 +67,7 @@ class DeliveryController extends Controller
             ? (float) $validated['other_expenses']
             : null;
         $deliveredItems = $this->extractDeliveredItemsMap($validated['delivered_items'] ?? null);
+        $skipStockDeduction = (bool) ($validated['skip_stock_deduction'] ?? false);
 
         $completed = $service->completeDelivery(
             $delivery,
@@ -74,6 +77,7 @@ class DeliveryController extends Controller
             $driverFee,
             $otherExpenses,
             $deliveredItems,
+            $skipStockDeduction,
         );
 
         return redirect()

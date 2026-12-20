@@ -48,6 +48,7 @@ const plannerSearch = ref('');
 const customTripArea = ref('');
 const deliveryDate = ref(new Date().toISOString().slice(0, 10));
 const deliveryMode = ref('scheduled');
+const skipStockDeduction = ref(false);
 const selectedPersonnelId = ref('');
 const driverFee = ref('');
 const otherExpenses = ref('');
@@ -92,6 +93,7 @@ const completingId = ref(null);
 const completeSourcingDraft = ref({});
 const completeDeliveredDraft = ref({});
 const showAdjustDelivered = ref(false);
+const completeSkipStockDeduction = ref(false);
 const completeModalError = ref('');
 
 const driverPersonnel = computed(() => props.personnel.filter((p) => p.role === 'driver'));
@@ -326,6 +328,8 @@ const resolvedTripArea = computed(() => {
 const onModeChange = () => {
     if (deliveryMode.value === 'completed') {
         includeDeliveredOrders.value = true;
+    } else {
+        skipStockDeduction.value = false;
     }
 };
 
@@ -593,17 +597,25 @@ const plannerUnresolvedShortages = computed(() => {
     return list;
 });
 
+const plannerBlockedByShortages = computed(
+    () => deliveryMode.value === 'completed' && !skipStockDeduction.value && plannerUnresolvedShortages.value.length > 0,
+);
+
 const submitDelivery = async () => {
     if (selectedOrders.value.length === 0 || !deliveryDate.value) return;
-    if (deliveryMode.value === 'completed' && plannerUnresolvedShortages.value.length > 0) return;
+    if (plannerBlockedByShortages.value) return;
 
     plannerError.value = '';
     const isCompleted = deliveryMode.value === 'completed';
+    const isSkipStock = isCompleted && Boolean(skipStockDeduction.value);
     const promotedCount = selectedOrders.value.filter((o) => o.status === 'will_order').length;
     const sourcingPayload = buildSourcingPayload(plannerSourcing.value, loadSummary.value.loadList);
     const details = [
         `${selectedOrders.value.length} order(s) · ${loadSummary.value.totalPlants} plants · ${formatCurrency(loadSummary.value.totalRevenue)}`,
     ];
+    if (isSkipStock) {
+        details.push('Past delivery mode: current nursery stock will stay unchanged.');
+    }
     if (sourcingPayload.length > 0) {
         details.push(`${sourcingPayload.length} external supplier purchase(s) totaling ${formatCurrency(loadSummary.value.totalSourcingCost)}.`);
     }
@@ -636,6 +648,7 @@ const submitDelivery = async () => {
             driver_fee: driverFee.value === '' || driverFee.value === null ? null : Math.max(0, Number(driverFee.value)),
             other_expenses: otherExpenses.value === '' || otherExpenses.value === null ? 0 : Math.max(0, Number(otherExpenses.value)),
             status: deliveryMode.value,
+            skip_stock_deduction: isSkipStock,
             notes: notes.value || null,
             order_ids: selectedOrderIds.value,
             sourcing: sourcingPayload,
@@ -649,6 +662,7 @@ const submitDelivery = async () => {
                 driverFee.value = '';
                 otherExpenses.value = '';
                 notes.value = '';
+                skipStockDeduction.value = false;
                 plannerError.value = '';
             },
             onError: (errors) => {
@@ -734,6 +748,7 @@ const openCompleteModal = (trip) => {
     completeDate.value = trip.delivery_date ?? new Date().toISOString().slice(0, 10);
     completeSourcingDraft.value = createDraftFromTrip(trip);
     showAdjustDelivered.value = false;
+    completeSkipStockDeduction.value = false;
     completeModalError.value = '';
 
     const draft = {};
@@ -829,9 +844,13 @@ const completeUnresolvedShortages = computed(() =>
     completeModalRows.value.filter((row) => row.unresolved_qty > 0),
 );
 
+const completeBlockedByShortages = computed(
+    () => !completeSkipStockDeduction.value && completeUnresolvedShortages.value.length > 0,
+);
+
 const submitCompleteTrip = async () => {
     if (!completeModalTrip.value) return;
-    if (completeUnresolvedShortages.value.length > 0 || completeDeliveryStats.value.totalDelivering <= 0) return;
+    if (completeBlockedByShortages.value || completeDeliveryStats.value.totalDelivering <= 0) return;
 
     completeModalError.value = '';
     const trip = completeModalTrip.value;
@@ -851,15 +870,18 @@ const submitCompleteTrip = async () => {
         }
     }
     const { forgotten, totalDelivering, totalRemaining } = completeDeliveryStats.value;
+    const isSkipStock = Boolean(completeSkipStockDeduction.value);
 
     const ok = await confirmAction({
         title: `Complete Delivery #${trip.id}?`,
         message: forgotten > 0
             ? `Record ${totalDelivering} of ${totalRemaining} remaining plants delivered (${forgotten} forgotten)?`
             : `Mark all ${trip.orders_count} order(s) in ${trip.area} as Delivered?`,
-        detail: forgotten > 0
-            ? 'Forgotten plants will stay undelivered on each order (Partially Delivered) so they re-appear in your Delivery Planner for the next trip.'
-            : 'Own nursery stock will now be deducted (excluding supplier-bought units) and trip totals finalized.',
+        detail: isSkipStock
+            ? 'Past delivery mode: current nursery stock will stay unchanged while trip totals and supplier costs are finalized.'
+            : forgotten > 0
+                ? 'Forgotten plants will stay undelivered on each order (Partially Delivered) so they re-appear in your Delivery Planner for the next trip.'
+                : 'Own nursery stock will now be deducted (excluding supplier-bought units) and trip totals finalized.',
         confirmText: 'Proceed',
         cancelText: 'No',
         variant: 'warning',
@@ -874,6 +896,7 @@ const submitCompleteTrip = async () => {
             driver_fee: completeDriverFee.value === '' || completeDriverFee.value === null ? 0 : Math.max(0, Number(completeDriverFee.value)),
             other_expenses: completeOtherExpenses.value === '' || completeOtherExpenses.value === null ? 0 : Math.max(0, Number(completeOtherExpenses.value)),
             delivery_date: completeDate.value || null,
+            skip_stock_deduction: isSkipStock,
             delivered_items: deliveredItemsPayload,
             sourcing: sourcingPayload,
         },
@@ -1386,8 +1409,25 @@ const formatCurrency = (value) =>
                                 <span>{{ plannerError }}</span>
                             </div>
 
+                            <label
+                                v-if="deliveryMode === 'completed'"
+                                class="flex items-start gap-2.5 rounded-box border border-primary/30 bg-primary/5 px-3 py-2.5 cursor-pointer"
+                            >
+                                <input
+                                    v-model="skipStockDeduction"
+                                    type="checkbox"
+                                    class="checkbox checkbox-primary checkbox-sm mt-0.5 shrink-0"
+                                />
+                                <span class="text-xs leading-snug">
+                                    <span class="block font-semibold text-base-content">Past delivery (already happened — keep current stock unchanged)</span>
+                                    <span class="block text-[11px] text-base-content/70 mt-0.5">
+                                        Skip the stock shortage check and don't deduct from today's shelf count. Own-stock plants still record as Own Nursery at their own cost; still assign external suppliers above.
+                                    </span>
+                                </span>
+                            </label>
+
                             <div
-                                v-if="deliveryMode === 'completed' && plannerUnresolvedShortages.length > 0"
+                                v-if="plannerBlockedByShortages"
                                 role="alert"
                                 class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2"
                             >
@@ -1404,7 +1444,7 @@ const formatCurrency = (value) =>
 
                             <Button
                                 class="w-full"
-                                :disabled="submitting || selectedOrders.length === 0 || !deliveryDate || (deliveryMode === 'completed' && plannerUnresolvedShortages.length > 0)"
+                                :disabled="submitting || selectedOrders.length === 0 || !deliveryDate || plannerBlockedByShortages"
                                 @click="submitDelivery"
                             >
                                 <Truck class="w-4 h-4" />
@@ -1999,7 +2039,7 @@ const formatCurrency = (value) =>
                             Lacking Stock &amp; Supplier Purchases
                         </div>
 
-                        <div v-if="completeUnresolvedShortages.length > 0" role="alert" class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2">
+                        <div v-if="completeBlockedByShortages" role="alert" class="rounded-box border border-error/45 bg-error/10 px-3 py-2 text-xs text-error flex items-start gap-2">
                             <AlertTriangle class="w-4 h-4 shrink-0 mt-0.5" />
                             <div>
                                 <div class="font-bold">
@@ -2103,11 +2143,25 @@ const formatCurrency = (value) =>
                     </div>
                 </div>
 
+                <label class="flex items-start gap-2.5 rounded-box border border-primary/30 bg-primary/5 px-3 py-2.5 cursor-pointer">
+                    <input
+                        v-model="completeSkipStockDeduction"
+                        type="checkbox"
+                        class="checkbox checkbox-primary checkbox-sm mt-0.5 shrink-0"
+                    />
+                    <span class="text-xs leading-snug">
+                        <span class="block font-semibold text-base-content">Past delivery (already happened — keep current stock unchanged)</span>
+                        <span class="block text-[11px] text-base-content/70 mt-0.5">
+                            Skip the stock shortage check and don't deduct from today's shelf count. Own-stock plants still record as Own Nursery at their own cost; still assign external suppliers above.
+                        </span>
+                    </span>
+                </label>
+
                 <div class="modal-action">
                     <Button variant="outline" size="sm" @click="completeModalTrip = null">Cancel</Button>
                     <Button
                         size="sm"
-                        :disabled="completingId === completeModalTrip.id || completeUnresolvedShortages.length > 0 || completeDeliveryStats.totalDelivering <= 0"
+                        :disabled="completingId === completeModalTrip.id || completeBlockedByShortages || completeDeliveryStats.totalDelivering <= 0"
                         @click="submitCompleteTrip"
                     >
                         <CheckCircle2 class="w-4 h-4" />

@@ -577,4 +577,344 @@ class DeliveryStockGuardTest extends TestCase
         $this->assertSame(1, (int) $item->fresh()->delivered_quantity);
         $this->assertSame(0, $shortPlant->fresh()->stock_quantity);
     }
+
+    public function test_past_delivery_skip_stock_deduction_allows_zero_stock_bulk_delivery_with_own_and_supplier_split_and_clean_revert(): void
+    {
+        extract($this->seedActors());
+
+        $plantA = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Legacy Zero Stock Chico',
+            'price' => 200,
+            'cost_price' => 60,
+            'stock_quantity' => 0,
+        ]);
+
+        $plantB = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Legacy Partial Stock Mango',
+            'price' => 250,
+            'cost_price' => 90,
+            'stock_quantity' => 2,
+        ]);
+
+        // Mirror legacy V1 migrated waiting_delivery order: stock_deducted=true and stock_deducted_qty=qty while delivered_quantity=0
+        $order = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-11-10',
+            'status' => 'waiting_delivery',
+            'stock_deducted' => true,
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $itemA = $order->items()->create([
+            'plant_id' => $plantA->id,
+            'quantity' => 5,
+            'delivered_quantity' => 0,
+            'stock_deducted_qty' => 5,
+            'unit_price' => 200,
+            'cost_price' => 60,
+        ]);
+        $itemB = $order->items()->create([
+            'plant_id' => $plantB->id,
+            'quantity' => 4,
+            'delivered_quantity' => 0,
+            'stock_deducted_qty' => 4,
+            'unit_price' => 250,
+            'cost_price' => 90,
+        ]);
+
+        // Default (skip_stock_deduction omitted/false) still blocks
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-11-14',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 500,
+                'status' => 'completed',
+                'order_ids' => [$order->id],
+                'sourcing' => [
+                    [
+                        'plant_id' => $plantA->id,
+                        'supplier_id' => $supplierA->id,
+                        'quantity' => 2,
+                        'unit_cost' => 80,
+                    ],
+                ],
+            ])
+            ->assertSessionHasErrors('sourcing');
+
+        $this->assertSame('waiting_delivery', $order->fresh()->status);
+
+        // Past delivery mode allows 3 Own + 2 Supplier A for Plant A, and 4 Own for Plant B, without touching shelf stock
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-11-14',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 500,
+                'status' => 'completed',
+                'skip_stock_deduction' => true,
+                'order_ids' => [$order->id],
+                'sourcing' => [
+                    [
+                        'plant_id' => $plantA->id,
+                        'supplier_id' => $supplierA->id,
+                        'quantity' => 2,
+                        'unit_cost' => 80,
+                    ],
+                ],
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $order->refresh();
+        $itemA->refresh();
+        $itemB->refresh();
+
+        $this->assertSame('delivered', $order->status);
+        $this->assertSame(0, $plantA->fresh()->stock_quantity);
+        $this->assertSame(2, $plantB->fresh()->stock_quantity); // untouched
+        $this->assertSame(0, (int) $itemA->stock_deducted_qty);
+        $this->assertSame(0, (int) $itemB->stock_deducted_qty);
+        // Plant A blended cost: (3*60 + 2*80) / 5 = 340 / 5 = 68.0
+        $this->assertEquals(68.0, (float) $itemA->cost_price);
+        // Plant B cost stays at own cost: 90.0
+        $this->assertEquals(90.0, (float) $itemB->cost_price);
+        // Revenue: 5*200 + 4*250 = 2000; Cost: 340 + 360 = 700; Profit: 1300; Commission (10%): 130.0
+        $this->assertEquals(130.0, (float) $order->commission_amount);
+
+        // Verify Delivery Revenue Sheet splits Plant A cleanly into Own Nursery (3 @ 60) + Supplier A (2 @ 80) and Plant B into Own Nursery (4 @ 90)
+        $delivery = Delivery::firstOrFail();
+        $sheet = app(\App\Services\DeliveryService::class)->buildTripRevenueSheet($delivery);
+        $rowsByKey = collect($sheet['rows'])->keyBy(fn (array $r) => "{$r['plant_id']}:{$r['source_key']}");
+
+        $this->assertCount(3, $sheet['rows']);
+        $ownA = $rowsByKey->get("{$plantA->id}:own");
+        $supA = $rowsByKey->get("{$plantA->id}:supplier_{$supplierA->id}");
+        $ownB = $rowsByKey->get("{$plantB->id}:own");
+
+        $this->assertNotNull($ownA);
+        $this->assertSame(3, $ownA['qty']);
+        $this->assertEquals(60.0, $ownA['unit_cost']);
+        $this->assertNotNull($supA);
+        $this->assertSame(2, $supA['qty']);
+        $this->assertEquals(80.0, $supA['unit_cost']);
+        $this->assertNotNull($ownB);
+        $this->assertSame(4, $ownB['qty']);
+        $this->assertEquals(90.0, $ownB['unit_cost']);
+
+        // Reverting back to waiting_delivery must NOT restore phantom stock
+        $this->actingAs($user)
+            ->patch("/orders/{$order->id}/status", [
+                'status' => 'waiting_delivery',
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame(0, $plantA->fresh()->stock_quantity);
+        $this->assertSame(2, $plantB->fresh()->stock_quantity);
+        $this->assertEquals(0.0, (float) $order->fresh()->commission_amount);
+    }
+
+    public function test_scheduled_trip_and_single_order_delivery_and_pickup_support_skip_stock_deduction(): void
+    {
+        extract($this->seedActors());
+
+        $zeroPlant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Past Mode Lanzones',
+            'price' => 200,
+            'pickup_price' => 180,
+            'cost_price' => 90,
+            'stock_quantity' => 0,
+        ]);
+
+        $partialPlant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Past Mode Rambutan',
+            'price' => 220,
+            'pickup_price' => 200,
+            'cost_price' => 60,
+            'stock_quantity' => 3,
+        ]);
+
+        // 1. Scheduled trip completion with skip_stock_deduction=true
+        $schedOrder = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-11-11',
+            'status' => 'waiting_delivery',
+            'stock_deducted' => true,
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $schedOrder->items()->create([
+            'plant_id' => $zeroPlant->id,
+            'quantity' => 2,
+            'delivered_quantity' => 0,
+            'stock_deducted_qty' => 2,
+            'unit_price' => 200,
+            'cost_price' => 90,
+        ]);
+
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-11-15',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'status' => 'scheduled',
+                'order_ids' => [$schedOrder->id],
+            ])
+            ->assertRedirect('/orders?tab=deliveries');
+
+        $scheduled = Delivery::firstOrFail();
+
+        // Default complete still blocks
+        $this->actingAs($user)
+            ->post("/deliveries/{$scheduled->id}/complete", [
+                'personnel_id' => $driver->id,
+                'driver_fee' => 400,
+                'delivery_date' => '2026-11-15',
+            ])
+            ->assertSessionHasErrors('sourcing');
+
+        // Completing with skip_stock_deduction=true succeeds and leaves stock at 0
+        $this->actingAs($user)
+            ->post("/deliveries/{$scheduled->id}/complete", [
+                'personnel_id' => $driver->id,
+                'driver_fee' => 400,
+                'delivery_date' => '2026-11-15',
+                'skip_stock_deduction' => true,
+            ])
+            ->assertRedirect('/orders?tab=deliveries')
+            ->assertSessionHas('success');
+
+        $this->assertSame('completed', $scheduled->fresh()->status);
+        $this->assertSame('delivered', $schedOrder->fresh()->status);
+        $this->assertSame(0, $zeroPlant->fresh()->stock_quantity);
+        $this->assertSame(0, (int) $schedOrder->items()->first()->stock_deducted_qty);
+
+        // 2. Single-order Delivery Trip with skip_stock_deduction=true
+        $singleOrder = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-11-12',
+            'status' => 'waiting_delivery',
+            'stock_deducted' => true,
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+        ]);
+        $singleOrder->items()->create([
+            'plant_id' => $partialPlant->id,
+            'quantity' => 5,
+            'delivered_quantity' => 0,
+            'stock_deducted_qty' => 5,
+            'unit_price' => 220,
+            'cost_price' => 60,
+        ]);
+
+        // Default single-order delivery still blocks
+        $this->actingAs($user)
+            ->patch("/orders/{$singleOrder->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'delivery_date' => '2026-11-16',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 300,
+            ])
+            ->assertSessionHasErrors('sourcing');
+
+        $this->actingAs($user)
+            ->patch("/orders/{$singleOrder->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'skip_stock_deduction' => true,
+                'delivery_date' => '2026-11-16',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 300,
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame('delivered', $singleOrder->fresh()->status);
+        $this->assertNotNull($singleOrder->fresh()->delivery_id);
+        $this->assertSame(3, $partialPlant->fresh()->stock_quantity); // unchanged
+        $this->assertSame(0, (int) $singleOrder->items()->first()->stock_deducted_qty);
+
+        // 3. Single-order Nursery Pick-up with skip_stock_deduction=true + Own & Supplier A split
+        $pickupOrder = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $handler->id,
+            'ordered_at' => '2026-11-13',
+            'status' => 'will_pickup',
+            'stock_deducted' => true,
+            'price_type' => 'pickup',
+            'commission_rate' => 0.10,
+        ]);
+        $pickupOrder->items()->create([
+            'plant_id' => $partialPlant->id,
+            'quantity' => 5,
+            'delivered_quantity' => 0,
+            'stock_deducted_qty' => 5,
+            'unit_price' => 200,
+            'cost_price' => 60,
+        ]);
+
+        // Default pick-up still blocks
+        $this->actingAs($user)
+            ->patch("/orders/{$pickupOrder->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => false,
+                'delivery_date' => '2026-11-17',
+                'primary_personnel_id' => $handler->id,
+                'primary_commission_rate' => 0.10,
+            ])
+            ->assertSessionHasErrors('sourcing');
+
+        $this->actingAs($user)
+            ->patch("/orders/{$pickupOrder->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => false,
+                'skip_stock_deduction' => true,
+                'delivery_date' => '2026-11-17',
+                'primary_personnel_id' => $handler->id,
+                'primary_commission_rate' => 0.10,
+                'secondary_personnel_id' => $helper->id,
+                'secondary_commission_rate' => 0.05,
+                'sourcing' => [
+                    [
+                        'plant_id' => $partialPlant->id,
+                        'supplier_id' => $supplierA->id,
+                        'quantity' => 2,
+                        'unit_cost' => 100,
+                    ],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $pickupOrder->refresh();
+        $pickupItem = $pickupOrder->items()->first();
+
+        $this->assertSame('delivered', $pickupOrder->status);
+        $this->assertSame(3, $partialPlant->fresh()->stock_quantity); // untouched
+        $this->assertSame(0, (int) $pickupItem->stock_deducted_qty);
+        // Blended cost: (3*60 + 2*100) / 5 = 380 / 5 = 76.0
+        $this->assertEquals(76.0, (float) $pickupItem->cost_price);
+        // Revenue: 5*200 = 1000; Cost: 380; Profit: 620 -> Primary 10% = 62.0, Secondary 5% = 31.0
+        $this->assertEquals(62.0, (float) $pickupOrder->commission_amount);
+        $this->assertEquals(31.0, (float) $pickupOrder->secondary_commission_amount);
+
+        // Reverting pick-up restores 0 stock (shelf stays at 3)
+        $this->actingAs($user)
+            ->patch("/orders/{$pickupOrder->id}/status", [
+                'status' => 'will_pickup',
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame(3, $partialPlant->fresh()->stock_quantity);
+        $this->assertEquals(0.0, (float) $pickupOrder->fresh()->commission_amount);
+        $this->assertEquals(0.0, (float) $pickupOrder->fresh()->secondary_commission_amount);
+    }
 }
