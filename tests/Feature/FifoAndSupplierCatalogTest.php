@@ -12,6 +12,7 @@ use App\Models\Personnel;
 use App\Models\Plant;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
+use App\Models\SupplierPlantPrice;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -61,6 +62,64 @@ class FifoAndSupplierCatalogTest extends TestCase
         // Existing plant cost_price must NOT be overwritten
         $this->assertEquals(95.0, (float) $mango->fresh()->cost_price);
         $this->assertEquals(130.0, (float) $atis->fresh()->cost_price);
+    }
+
+    public function test_import_ate_bb_command_uses_previous_cost_when_present_and_current_cost_otherwise(): void
+    {
+        $cat = Classification::create(['name' => 'Grafted']);
+        $santol = Plant::create([
+            'classification_id' => $cat->id,
+            'name' => 'Bangkok Santol',
+            'price' => 250,
+            'cost_price' => 60,
+            'previous_cost_price' => 180,
+            'stock_quantity' => 4,
+        ]);
+        $lemon = Plant::create([
+            'classification_id' => $cat->id,
+            'name' => 'American Lemon',
+            'price' => 200,
+            'cost_price' => 120,
+            'previous_cost_price' => null,
+            'stock_quantity' => 0,
+        ]);
+        $unpriced = Plant::create([
+            'classification_id' => $cat->id,
+            'name' => 'Unpriced Variety',
+            'price' => 100,
+            'cost_price' => null,
+            'previous_cost_price' => null,
+            'stock_quantity' => 0,
+        ]);
+
+        $this->artisan('rootstock:import-ate-bb')->assertExitCode(0);
+
+        $supplier = Supplier::where('name', 'Ate BB')->firstOrFail();
+        $this->assertSame('active', $supplier->status);
+
+        $this->assertDatabaseHas('supplier_plant_prices', [
+            'supplier_id' => $supplier->id,
+            'plant_id' => $santol->id,
+            'unit_price' => 180,
+        ]);
+        $this->assertDatabaseHas('supplier_plant_prices', [
+            'supplier_id' => $supplier->id,
+            'plant_id' => $lemon->id,
+            'unit_price' => 120,
+        ]);
+        $this->assertDatabaseMissing('supplier_plant_prices', [
+            'supplier_id' => $supplier->id,
+            'plant_id' => $unpriced->id,
+        ]);
+
+        // Existing plant cost fields must remain untouched.
+        $this->assertEquals(60.0, (float) $santol->fresh()->cost_price);
+        $this->assertEquals(180.0, (float) $santol->fresh()->previous_cost_price);
+
+        // Idempotent when re-run.
+        $this->artisan('rootstock:import-ate-bb')->assertExitCode(0);
+        $this->assertSame(1, Supplier::where('name', 'Ate BB')->count());
+        $this->assertSame(2, SupplierPlantPrice::count());
     }
 
     public function test_fifo_lots_consume_oldest_first_calculate_exact_profit_and_restore_on_undo(): void
