@@ -40,7 +40,7 @@ class OrderService
                 $secondaryPersonnelId = null;
             }
             $secondaryCommissionRate = $secondaryPersonnelId !== null
-                ? $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate'] ?? null)
+                ? $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate'] ?? null, true)
                 : 0.0;
             $status = (string) ($data['status'] ?? 'will_order');
             $shouldDeductStock = $status === 'delivered';
@@ -208,9 +208,9 @@ class OrderService
             if ($secondaryPersonnelId === null) {
                 $secondaryCommissionRate = 0.0;
             } elseif (array_key_exists('secondary_commission_rate', $data) && $data['secondary_commission_rate'] !== null && $data['secondary_commission_rate'] !== '') {
-                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate']);
+                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $data['secondary_commission_rate'], true);
             } elseif ($secondaryPersonnelId !== $order->secondary_personnel_id) {
-                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null);
+                $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null, true);
             } else {
                 $secondaryCommissionRate = (float) ($order->secondary_commission_rate ?? 0.0);
             }
@@ -634,16 +634,16 @@ class OrderService
                 if ($secondaryPersonnelId === null) {
                     $secondaryCommissionRate = 0.0;
                 } elseif (array_key_exists('secondary_commission_rate', $staffOverrides) && $staffOverrides['secondary_commission_rate'] !== null && $staffOverrides['secondary_commission_rate'] !== '') {
-                    $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate']);
+                    $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate'], true);
                     if (abs($nextSRate - $secondaryCommissionRate) > 0.00001) {
                         $secondaryStaffOverridden = true;
                     }
                     $secondaryCommissionRate = $nextSRate;
                 } elseif ($secondaryStaffOverridden) {
-                    $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null);
+                    $secondaryCommissionRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, null, true);
                 }
             } elseif (array_key_exists('secondary_commission_rate', $staffOverrides) && $staffOverrides['secondary_commission_rate'] !== null && $staffOverrides['secondary_commission_rate'] !== '' && $secondaryPersonnelId !== null) {
-                $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate']);
+                $nextSRate = $this->resolvePersonnelCommissionRate($secondaryPersonnelId, $staffOverrides['secondary_commission_rate'], true);
                 if (abs($nextSRate - $secondaryCommissionRate) > 0.00001) {
                     $secondaryStaffOverridden = true;
                 }
@@ -972,7 +972,7 @@ class OrderService
         ];
     }
 
-    public function resolvePersonnelCommissionRate(?int $personnelId, mixed $explicitRate = null): float
+    public function resolvePersonnelCommissionRate(?int $personnelId, mixed $explicitRate = null, bool $allowZeroDefault = false): float
     {
         if ($explicitRate !== null && $explicitRate !== '') {
             return max(0.0, min(1.0, (float) $explicitRate));
@@ -981,11 +981,13 @@ class OrderService
         if ($personnelId !== null) {
             $person = Personnel::find($personnelId);
             if ($person) {
-                return max(0.0, min(1.0, (float) ($person->default_commission_rate ?? 0.10)));
+                $defaultRate = max(0.0, min(1.0, (float) ($person->default_commission_rate ?? 0.10)));
+
+                return $allowZeroDefault || $defaultRate > 0.0 ? $defaultRate : 0.10;
             }
         }
 
-        return 0.10;
+        return $allowZeroDefault ? 0.0 : 0.10;
     }
 
     /**

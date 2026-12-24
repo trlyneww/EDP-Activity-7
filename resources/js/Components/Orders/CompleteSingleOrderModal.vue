@@ -48,7 +48,12 @@ const onPickupPrimaryChange = () => {
         pickupSecondaryId.value = '';
         pickupSecondaryRatePct.value = 0;
     }
-    pickupPrimaryRatePct.value = pickupPrimaryId.value ? resolvePersonCommissionPct(pickupPrimaryId.value) : 0;
+    if (pickupPrimaryId.value) {
+        const pct = resolvePersonCommissionPct(pickupPrimaryId.value);
+        pickupPrimaryRatePct.value = pct > 0 ? pct : 10;
+    } else {
+        pickupPrimaryRatePct.value = 0;
+    }
 };
 
 const onPickupSecondaryChange = () => {

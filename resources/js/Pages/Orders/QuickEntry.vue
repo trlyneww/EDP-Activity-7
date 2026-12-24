@@ -73,6 +73,19 @@ const activePersonnel = computed(() =>
     props.personnel.filter((p) => p.status === 'active'),
 );
 
+const DEFAULT_COMMISSION_RATE = 0.1;
+
+const parseCommissionRate = (value, fallback = DEFAULT_COMMISSION_RATE) => {
+    if (value === '' || value === null || value === undefined) {
+        return fallback;
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) {
+        return fallback;
+    }
+    return Math.max(0, Math.min(1, parsed));
+};
+
 // Sticky defaults preserved across entries
 const orderedAt = ref(getTodayLocal());
 const dateNa = ref(false);
@@ -81,6 +94,7 @@ const priceType = ref('retail');
 const orderDiscount = ref(0);
 const shippingFee = ref(0);
 const personnelId = ref('');
+const commissionRate = ref(DEFAULT_COMMISSION_RATE);
 const secondaryPersonnelId = ref('');
 
 const selectedHandler = computed(() =>
@@ -98,6 +112,12 @@ const isPickupContext = computed(
 const onPrimaryHandlerChange = () => {
     if (personnelId.value && Number(personnelId.value) === Number(secondaryPersonnelId.value)) {
         secondaryPersonnelId.value = '';
+    }
+    const person = props.personnel.find((p) => Number(p.id) === Number(personnelId.value));
+    if (person && Number(person.default_commission_rate) > 0) {
+        commissionRate.value = Number(person.default_commission_rate);
+    } else {
+        commissionRate.value = DEFAULT_COMMISSION_RATE;
     }
 };
 
@@ -308,7 +328,7 @@ const orderTotals = computed(() => {
     const netTotal = Math.max(0, gross - discount) + shipping;
     const estProfit = netTotal - cost;
     const positiveProfit = Math.max(0, estProfit);
-    const pRate = selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0) : 0;
+    const pRate = selectedHandler.value ? parseCommissionRate(commissionRate.value, DEFAULT_COMMISSION_RATE) : 0;
     const sRate = selectedSecondaryHandler.value ? Number(selectedSecondaryHandler.value.default_commission_rate ?? 0) : 0;
     const estCommission = Number((positiveProfit * pRate + positiveProfit * sRate).toFixed(2));
 
@@ -536,7 +556,7 @@ const saveAndNext = async (options = {}) => {
                 order_discount: Number(orderDiscount.value || 0),
                 shipping_fee: Math.max(0, Number(shippingFee.value || 0)),
                 personnel_id: personnelId.value ? Number(personnelId.value) : null,
-                commission_rate: selectedHandler.value ? Number(selectedHandler.value.default_commission_rate ?? 0.1) : null,
+                commission_rate: personnelId.value ? parseCommissionRate(commissionRate.value, DEFAULT_COMMISSION_RATE) : null,
                 secondary_personnel_id: secondaryPersonnelId.value ? Number(secondaryPersonnelId.value) : null,
                 secondary_commission_rate: selectedSecondaryHandler.value
                     ? Number(selectedSecondaryHandler.value.default_commission_rate ?? 0)
@@ -1293,29 +1313,45 @@ onBeforeUnmount(() => {
                             </div>
 
                             <div :class="['grid grid-cols-1 gap-3', isPickupContext ? 'sm:grid-cols-2' : '']">
-                                <fieldset class="fieldset">
-                                    <legend class="fieldset-legend text-xs font-semibold">
-                                        {{ isPickupContext ? 'Staff 1 · Selling' : 'Sales Handler' }} <span class="text-error">*</span>
-                                    </legend>
-                                    <select
-                                        v-model="personnelId"
-                                        :class="[
-                                            'select select-xs w-full bg-base-100',
-                                            personnelId ? 'border-primary/30' : 'border-warning/80',
-                                        ]"
-                                        @change="onPrimaryHandlerChange"
-                                    >
-                                        <option value="">Select sales handler...</option>
-                                        <option
-                                            v-for="person in activePersonnel"
-                                            :key="person.id"
-                                            :value="person.id"
-                                            :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
+                                <div class="grid grid-cols-3 gap-2">
+                                    <fieldset class="fieldset col-span-2">
+                                        <legend class="fieldset-legend text-xs font-semibold">
+                                            {{ isPickupContext ? 'Staff 1 · Selling' : 'Sales Handler' }} <span class="text-error">*</span>
+                                        </legend>
+                                        <select
+                                            v-model="personnelId"
+                                            :class="[
+                                                'select select-xs w-full bg-base-100',
+                                                personnelId ? 'border-primary/30' : 'border-warning/80',
+                                            ]"
+                                            @change="onPrimaryHandlerChange"
                                         >
-                                            {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
-                                        </option>
-                                    </select>
-                                </fieldset>
+                                            <option value="">Select sales handler...</option>
+                                            <option
+                                                v-for="person in activePersonnel"
+                                                :key="person.id"
+                                                :value="person.id"
+                                                :disabled="Boolean(secondaryPersonnelId) && Number(secondaryPersonnelId) === Number(person.id)"
+                                            >
+                                                {{ person.name }}{{ person.role === 'sales_handler' ? ` (${Math.round((person.default_commission_rate ?? 0.1) * 100)}%)` : '' }}
+                                            </option>
+                                        </select>
+                                    </fieldset>
+                                    <fieldset class="fieldset col-span-1">
+                                        <legend class="fieldset-legend text-xs font-semibold">Comm Rate</legend>
+                                        <input
+                                            v-model="commissionRate"
+                                            type="number"
+                                            inputmode="decimal"
+                                            step="0.01"
+                                            min="0"
+                                            max="1"
+                                            placeholder="0.1"
+                                            class="input input-xs w-full bg-base-100 border-primary/30 focus:border-primary focus:outline-none"
+                                            @blur="commissionRate = parseCommissionRate(commissionRate, DEFAULT_COMMISSION_RATE)"
+                                        />
+                                    </fieldset>
+                                </div>
                                 <fieldset v-if="isPickupContext" class="fieldset">
                                     <legend class="fieldset-legend text-xs font-semibold text-primary">
                                         Staff 2 · Pick-up / Tending (optional)

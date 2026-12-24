@@ -204,9 +204,10 @@ const trendTotals = computed(() => {
     const orders = normalizedTrendData.value.reduce((s, r) => s + r.order_count, 0);
     const units = normalizedTrendData.value.reduce((s, r) => s + r.units_sold, 0);
     const revenue = normalizedTrendData.value.reduce((s, r) => s + r.revenue, 0);
+    const expenses = normalizedTrendData.value.reduce((s, r) => s + r.expenses, 0);
     const profit = normalizedTrendData.value.reduce((s, r) => s + r.profit, 0);
     const margin = revenue > 0 ? Number(((profit / revenue) * 100).toFixed(1)) : 0;
-    return { orders, units, revenue, profit, margin };
+    return { orders, units, revenue, expenses, profit, margin };
 });
 
 const formatCurrency = (value) =>
@@ -616,6 +617,14 @@ const visibleExports = computed(() =>
                                 @sort="toggleTrendSort"
                             />
                             <SortableHeader
+                                label="Expenses"
+                                column="expenses"
+                                align="right"
+                                :active-sort="trendSort.col"
+                                :direction="trendSort.dir"
+                                @sort="toggleTrendSort"
+                            />
+                            <SortableHeader
                                 label="Net Profit"
                                 column="profit"
                                 align="right"
@@ -641,6 +650,14 @@ const visibleExports = computed(() =>
                             <td class="text-right font-medium">{{ formatCurrency(row.revenue) }}</td>
                             <td
                                 :class="[
+                                    'text-right font-medium',
+                                    row.expenses > 0 ? 'text-error' : 'text-base-content/50',
+                                ]"
+                            >
+                                {{ formatCurrency(row.expenses) }}
+                            </td>
+                            <td
+                                :class="[
                                     'text-right font-semibold',
                                     row.profit >= 0 ? 'text-primary' : 'text-error',
                                 ]"
@@ -656,6 +673,7 @@ const visibleExports = computed(() =>
                             <td class="text-right">{{ trendTotals.orders }}</td>
                             <td class="text-right">{{ trendTotals.units }}</td>
                             <td class="text-right">{{ formatCurrency(trendTotals.revenue) }}</td>
+                            <td class="text-right text-error">{{ formatCurrency(trendTotals.expenses) }}</td>
                             <td class="text-right text-primary">{{ formatCurrency(trendTotals.profit) }}</td>
                             <td class="text-right">{{ trendTotals.margin }}%</td>
                         </tr>
@@ -678,7 +696,7 @@ const visibleExports = computed(() =>
             <template #header>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <h2 class="text-sm font-semibold text-base-content">
-                        {{ currentBarMeta.label }} Revenue &amp; Profit Trend
+                        {{ currentBarMeta.label }} Revenue, Expenses &amp; Profit
                     </h2>
                     <div class="join">
                         <button

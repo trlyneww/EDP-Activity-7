@@ -46,6 +46,19 @@ const customersById = computed(() => {
     return map;
 });
 
+const DEFAULT_COMMISSION_RATE = 0.1;
+
+const parseCommissionRate = (value, fallback = DEFAULT_COMMISSION_RATE) => {
+    if (value === '' || value === null || value === undefined) {
+        return fallback;
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) {
+        return fallback;
+    }
+    return Math.max(0, Math.min(1, parsed));
+};
+
 const form = useForm({
     customer_id: '',
     personnel_id: '',
@@ -55,7 +68,7 @@ const form = useForm({
     price_type: 'retail',
     order_discount: 0,
     shipping_fee: 0,
-    commission_rate: 0.1,
+    commission_rate: DEFAULT_COMMISSION_RATE,
     commission_amount: '',
     secondary_commission_rate: 0,
     secondary_commission_amount: '',
@@ -91,9 +104,9 @@ const resetForOpen = () => {
         form.price_type = order.price_type === 'reseller' ? 'pickup' : order.price_type;
         form.order_discount = Number(order.order_discount ?? 0);
         form.shipping_fee = Number(order.shipping_fee ?? 0);
-        form.commission_rate = Number(order.commission_rate ?? 0.1);
+        form.commission_rate = parseCommissionRate(order.commission_rate, DEFAULT_COMMISSION_RATE);
         form.commission_amount = '';
-        form.secondary_commission_rate = Number(order.secondary_commission_rate ?? 0);
+        form.secondary_commission_rate = parseCommissionRate(order.secondary_commission_rate, 0);
         form.secondary_commission_amount = '';
         form.items = (order.items ?? []).map((item) => ({
             plant_id: item.plant_id,
@@ -119,7 +132,7 @@ const resetForOpen = () => {
         form.price_type = 'retail';
         form.order_discount = 0;
         form.shipping_fee = 0;
-        form.commission_rate = 0.1;
+        form.commission_rate = DEFAULT_COMMISSION_RATE;
         form.commission_amount = '';
         form.secondary_commission_rate = 0;
         form.secondary_commission_amount = '';
@@ -271,8 +284,8 @@ const livePreview = computed(() => {
     const discount = Number(form.order_discount || 0);
     const shippingFee = Math.max(0, Number(form.shipping_fee || 0));
     const net = Math.max(0, gross - discount) + shippingFee;
-    const rate = Number(form.commission_rate || 0);
-    const secondaryRate = Number(form.secondary_commission_rate || 0);
+    const rate = parseCommissionRate(form.commission_rate, DEFAULT_COMMISSION_RATE);
+    const secondaryRate = form.secondary_personnel_id ? parseCommissionRate(form.secondary_commission_rate, 0) : 0;
     const grossProfit = Math.max(0, net - cost);
     const primaryCommission =
         form.status === 'delivered' && form.personnel_id
@@ -305,8 +318,10 @@ const onPersonnelChange = () => {
         form.secondary_commission_rate = 0;
     }
     const person = props.personnel.find((p) => Number(p.id) === Number(form.personnel_id));
-    if (person && person.default_commission_rate !== undefined && person.default_commission_rate !== null) {
+    if (person && Number(person.default_commission_rate) > 0) {
         form.commission_rate = Number(person.default_commission_rate);
+    } else {
+        form.commission_rate = DEFAULT_COMMISSION_RATE;
     }
 };
 
@@ -428,9 +443,9 @@ const submitOrder = async () => {
         price_type: form.price_type,
         order_discount: Number(form.order_discount || 0),
         shipping_fee: Math.max(0, Number(form.shipping_fee || 0)),
-        commission_rate: Number(form.commission_rate ?? 0.1),
+        commission_rate: parseCommissionRate(form.commission_rate, DEFAULT_COMMISSION_RATE),
         commission_amount: form.commission_amount === '' ? null : Number(form.commission_amount),
-        secondary_commission_rate: form.secondary_personnel_id ? Number(form.secondary_commission_rate ?? 0) : 0,
+        secondary_commission_rate: form.secondary_personnel_id ? parseCommissionRate(form.secondary_commission_rate, 0) : 0,
         secondary_commission_amount: form.secondary_commission_amount === '' ? null : Number(form.secondary_commission_amount),
         confirm_duplicate_order: confirmDuplicateOrder,
         items: form.items.map((item) => ({
@@ -872,7 +887,17 @@ const openMobileCustomerPicker = () => {
                                 <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-0.5">
                                     {{ showSecondaryPersonnel ? 'Rate 1' : 'Comm Rate' }}
                                 </label>
-                                <Input v-model.number="form.commission_rate" type="number" step="0.01" min="0" max="1" class="input-xs bg-white dark:bg-base-100" />
+                                <input
+                                    v-model="form.commission_rate"
+                                    type="number"
+                                    inputmode="decimal"
+                                    step="0.01"
+                                    min="0"
+                                    max="1"
+                                    placeholder="0.1"
+                                    class="input input-xs w-full bg-white dark:bg-base-100 border-primary/30 focus:border-primary focus:outline-none"
+                                    @blur="form.commission_rate = parseCommissionRate(form.commission_rate, DEFAULT_COMMISSION_RATE)"
+                                />
                             </div>
                         </div>
 
@@ -904,14 +929,17 @@ const openMobileCustomerPicker = () => {
                                 <label class="block text-[10px] font-semibold uppercase text-primary mb-0.5">
                                     Rate 2
                                 </label>
-                                <Input
-                                    v-model.number="form.secondary_commission_rate"
+                                <input
+                                    v-model="form.secondary_commission_rate"
                                     type="number"
+                                    inputmode="decimal"
                                     step="0.01"
                                     min="0"
                                     max="1"
+                                    placeholder="0"
                                     :disabled="!form.secondary_personnel_id"
-                                    class="input-xs bg-white dark:bg-base-100"
+                                    class="input input-xs w-full bg-white dark:bg-base-100 border-primary/30 focus:border-primary focus:outline-none"
+                                    @blur="form.secondary_commission_rate = parseCommissionRate(form.secondary_commission_rate, 0)"
                                 />
                             </div>
                         </div>

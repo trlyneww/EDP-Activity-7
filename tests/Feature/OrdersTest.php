@@ -1440,4 +1440,102 @@ class OrdersTest extends TestCase
             ->assertStatus(201)
             ->assertJsonPath('mode', 'customer_only');
     }
+
+    public function test_primary_commission_rate_defaults_to_point_one_when_omitted_for_zero_rate_staff(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Fruit']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Rambutan',
+            'price' => 200,
+            'cost_price' => 80,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Rosa',
+            'last_name' => 'Diaz',
+            'lead_status' => 'converted',
+        ]);
+        $helper = Personnel::create([
+            'first_name' => 'CJ',
+            'last_name' => 'Tuazon',
+            'role' => 'family_helper',
+            'default_commission_rate' => 0.0,
+            'status' => 'active',
+        ]);
+        $seller = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.15,
+            'status' => 'active',
+        ]);
+
+        // 1. POST /orders with family_helper (default 0.0) and omitted commission_rate -> 0.10
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $helper->id,
+                'ordered_at' => '2026-12-24',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'items' => [['plant_id' => $plant->id, 'quantity' => 1]],
+            ])
+            ->assertSessionHas('success');
+        $order1 = Order::orderByDesc('id')->firstOrFail();
+        $this->assertEquals(0.10, (float) $order1->commission_rate);
+
+        // 2. POST /orders/quick-entry with family_helper (default 0.0) and null commission_rate -> 0.10
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $helper->id,
+                'commission_rate' => null,
+                'ordered_at' => '2026-12-24',
+                'status' => 'will_pickup',
+                'price_type' => 'pickup',
+                'confirm_duplicate_order' => true,
+                'items' => [['plant_id' => $plant->id, 'quantity' => 1]],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('order.commission_rate', 0.1);
+
+        // 3. Explicit commission_rate => 0 is respected when manually overridden
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $helper->id,
+                'commission_rate' => 0,
+                'ordered_at' => '2026-12-24',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'confirm_duplicate_order' => true,
+                'items' => [['plant_id' => $plant->id, 'quantity' => 2]],
+            ])
+            ->assertSessionHas('success');
+        $order3 = Order::orderByDesc('id')->firstOrFail();
+        $this->assertEquals(0.0, (float) $order3->commission_rate);
+
+        // 4. Sales handler with positive default rate (0.15) keeps 0.15 when commission_rate is omitted
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $seller->id,
+                'ordered_at' => '2026-12-24',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'confirm_duplicate_order' => true,
+                'items' => [['plant_id' => $plant->id, 'quantity' => 3]],
+            ])
+            ->assertSessionHas('success');
+        $order4 = Order::orderByDesc('id')->firstOrFail();
+        $this->assertEquals(0.15, (float) $order4->commission_rate);
+    }
 }

@@ -34,13 +34,14 @@ const normalized = computed(() =>
             shortLabel: d.shortLabel ?? d.short_label ?? fallbackKey,
             order_count: Number(d.order_count || 0),
             revenue: Number(d.revenue || 0),
+            expenses: Number(d.expenses || 0),
             profit: Number(d.profit || 0),
         };
     }),
 );
 
 const maxVal = computed(() => {
-    const vals = normalized.value.flatMap((d) => [d.revenue, Math.max(0, d.profit)]);
+    const vals = normalized.value.flatMap((d) => [d.revenue, d.expenses, Math.max(0, d.profit)]);
     return Math.max(1000, ...vals);
 });
 
@@ -56,7 +57,11 @@ const formatCurrency = (value) =>
     }).format(Number(value || 0));
 
 const barHeight = (value) => {
-    const ratio = Math.max(0, Number(value || 0)) / maxVal.value;
+    const numeric = Number(value || 0);
+    if (numeric <= 0) {
+        return 0;
+    }
+    const ratio = numeric / maxVal.value;
     return Math.max(4, Math.round(ratio * 140));
 };
 </script>
@@ -64,15 +69,19 @@ const barHeight = (value) => {
 <template>
     <div>
         <div v-if="normalized.length === 0" class="py-10 text-center text-sm text-base-content/60">
-            No dated orders match the selected filter.
+            No dated orders or expenses match the selected filter.
         </div>
 
         <div v-else class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70">
-                <div class="flex items-center gap-4">
+                <div class="flex flex-wrap items-center gap-4">
                     <span class="inline-flex items-center gap-1.5">
                         <span class="w-2.5 h-2.5 rounded-xs bg-primary inline-block" />
                         Net Revenue
+                    </span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="w-2.5 h-2.5 rounded-xs bg-error inline-block" />
+                        Expenses
                     </span>
                     <span class="inline-flex items-center gap-1.5">
                         <span class="w-2.5 h-2.5 rounded-xs bg-accent inline-block" />
@@ -92,9 +101,10 @@ const barHeight = (value) => {
                     <div
                         v-for="(point, idx) in normalized"
                         :key="point.key"
-                        class="flex-1 min-w-16 flex flex-col items-center group relative pt-16"
+                        class="flex-1 min-w-20 flex flex-col items-center group relative pt-20"
                         @mouseenter="hoveredIndex = idx"
                         @mouseleave="hoveredIndex = null"
+                        @click="hoveredIndex = hoveredIndex === idx ? null : idx"
                     >
                         <div
                             v-if="hoveredIndex === idx"
@@ -109,16 +119,21 @@ const barHeight = (value) => {
                         >
                             <div class="font-semibold">{{ point.label }} · {{ point.order_count }} order(s)</div>
                             <div>Rev: {{ formatCurrency(point.revenue) }}</div>
+                            <div>Exp: {{ formatCurrency(point.expenses) }}</div>
                             <div>Profit: {{ formatCurrency(point.profit) }}</div>
                         </div>
 
-                        <div class="h-40 w-full flex items-end justify-center gap-1.5 px-2 border-b border-primary/20">
+                        <div class="h-40 w-full flex items-end justify-center gap-1 px-1.5 border-b border-primary/20">
                             <div
-                                class="w-5 sm:w-6 rounded-t-md bg-primary group-hover:bg-primary/80 transition-all"
+                                class="w-3.5 sm:w-4 rounded-t-md bg-primary group-hover:bg-primary/80 transition-all"
                                 :style="{ height: `${barHeight(point.revenue)}px` }"
                             />
                             <div
-                                class="w-5 sm:w-6 rounded-t-md bg-accent group-hover:bg-accent/80 transition-all"
+                                class="w-3.5 sm:w-4 rounded-t-md bg-error group-hover:bg-error/80 transition-all"
+                                :style="{ height: `${barHeight(point.expenses)}px` }"
+                            />
+                            <div
+                                class="w-3.5 sm:w-4 rounded-t-md bg-accent group-hover:bg-accent/80 transition-all"
                                 :style="{ height: `${barHeight(point.profit)}px` }"
                             />
                         </div>

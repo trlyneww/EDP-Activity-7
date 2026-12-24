@@ -131,7 +131,7 @@ class ReportService
 
         $netProfit = $net - $cost - $commissions - $totalDeliveryCosts - $generalExpenses;
 
-        $trends = $this->buildMultiPeriodTrends($applyOrderFilters, $status);
+        $trends = $this->buildMultiPeriodTrends($applyOrderFilters, $status, $dateFrom, $dateTo);
 
         $undatedQuery = DB::table('orders')
             ->whereRaw("ordered_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*'");
@@ -346,15 +346,19 @@ class ReportService
      *     yearly_trend: array<int, array<string, int|float|string>>
      * }
      */
-    public function buildMultiPeriodTrends(callable $applyOrderFilters, string $status = 'delivered'): array
-    {
-        $dailyTrend = $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*', 10, 'date', $status);
+    public function buildMultiPeriodTrends(
+        callable $applyOrderFilters,
+        string $status = 'delivered',
+        string $dateFrom = '',
+        string $dateTo = '',
+    ): array {
+        $dailyTrend = $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*', 10, 'date', $status, $dateFrom, $dateTo);
 
         return [
             'daily_trend' => $dailyTrend,
             'weekly_trend' => $this->aggregateWeeklyFromDaily($dailyTrend),
-            'monthly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]*', 7, 'month', $status),
-            'yearly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]*', 4, 'year', $status),
+            'monthly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]-[0-9][0-9]*', 7, 'month', $status, $dateFrom, $dateTo),
+            'yearly_trend' => $this->aggregateByDatePrefix($applyOrderFilters, '[0-9][0-9][0-9][0-9]*', 4, 'year', $status, $dateFrom, $dateTo),
         ];
     }
 
@@ -369,6 +373,8 @@ class ReportService
         int $prefixLength,
         string $keyName,
         string $status = 'delivered',
+        string $dateFrom = '',
+        string $dateTo = '',
     ): array {
         $qtyExpr = $this->effectiveQuantityExpr($status);
         $discountExpr = $this->effectiveDiscountExpr($status);
@@ -402,8 +408,47 @@ class ReportService
             ->get()
             ->keyBy('period_key');
 
+        if ($status === 'delivered') {
+            $deliveryExpenseRows = DB::table('deliveries')
+                ->where('status', 'completed')
+                ->whereRaw("delivery_date GLOB '{$globPattern}'")
+                ->when($dateFrom !== '', fn ($q) => $q->where('delivery_date', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('delivery_date', '<=', $dateTo))
+                ->selectRaw("substr(delivery_date, 1, {$prefixLength}) as period_key")
+                ->selectRaw('COALESCE(SUM(COALESCE(driver_fee, 0) + COALESCE(other_expenses, 0)), 0) as delivery_costs')
+                ->groupBy('period_key')
+                ->havingRaw('COALESCE(SUM(COALESCE(driver_fee, 0) + COALESCE(other_expenses, 0)), 0) > 0')
+                ->orderBy('period_key')
+                ->get()
+                ->keyBy('period_key');
+
+            $generalExpenseRows = DB::table('expenses')
+                ->whereNull('delivery_id')
+                ->whereRaw("expense_date GLOB '{$globPattern}'")
+                ->when($dateFrom !== '', fn ($q) => $q->where('expense_date', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('expense_date', '<=', $dateTo))
+                ->selectRaw("substr(expense_date, 1, {$prefixLength}) as period_key")
+                ->selectRaw('COALESCE(SUM(COALESCE(amount, 0)), 0) as general_expenses')
+                ->groupBy('period_key')
+                ->havingRaw('COALESCE(SUM(COALESCE(amount, 0)), 0) > 0')
+                ->orderBy('period_key')
+                ->get()
+                ->keyBy('period_key');
+        } else {
+            $deliveryExpenseRows = collect();
+            $generalExpenseRows = collect();
+        }
+
+        $periodKeys = array_values(array_unique(array_merge(
+            $orderRows->keys()->map(fn ($k) => (string) $k)->all(),
+            $deliveryExpenseRows->keys()->map(fn ($k) => (string) $k)->all(),
+            $generalExpenseRows->keys()->map(fn ($k) => (string) $k)->all(),
+        )));
+        sort($periodKeys, SORT_STRING);
+
         $trend = [];
-        foreach ($orderRows as $key => $ord) {
+        foreach ($periodKeys as $key) {
+            $ord = $orderRows->get($key);
             $itemRow = $itemRows->get($key);
             $grossRev = (float) ($itemRow->gross_revenue ?? 0);
             $disc = (float) ($ord->discounts ?? 0);
@@ -411,13 +456,17 @@ class ReportService
             $netRev = max(0.0, $grossRev - $disc) + $ship;
             $cost = (float) ($itemRow->cost ?? 0);
             $comm = (float) ($ord->commissions ?? 0);
-            $profit = $netRev - $cost - $comm;
+            $deliveryExp = (float) ($deliveryExpenseRows->get($key)->delivery_costs ?? 0);
+            $generalExp = (float) ($generalExpenseRows->get($key)->general_expenses ?? 0);
+            $expenses = $deliveryExp + $generalExp;
+            $profit = $netRev - $cost - $comm - $expenses;
 
             $trend[] = [
                 $keyName => (string) $key,
-                'order_count' => (int) $ord->order_count,
+                'order_count' => (int) ($ord->order_count ?? 0),
                 'units_sold' => (int) ($itemRow->units_sold ?? 0),
                 'revenue' => round($netRev, 2),
+                'expenses' => round($expenses, 2),
                 'profit' => round($profit, 2),
                 'margin_pct' => $netRev > 0 ? round(($profit / $netRev) * 100, 1) : 0.0,
             ];
@@ -456,6 +505,7 @@ class ReportService
                     'order_count' => 0,
                     'units_sold' => 0,
                     'revenue' => 0.0,
+                    'expenses' => 0.0,
                     'profit' => 0.0,
                 ];
             }
@@ -463,6 +513,7 @@ class ReportService
             $buckets[$weekKey]['order_count'] += (int) $day['order_count'];
             $buckets[$weekKey]['units_sold'] += (int) $day['units_sold'];
             $buckets[$weekKey]['revenue'] += (float) $day['revenue'];
+            $buckets[$weekKey]['expenses'] += (float) ($day['expenses'] ?? 0);
             $buckets[$weekKey]['profit'] += (float) $day['profit'];
         }
 
@@ -470,8 +521,10 @@ class ReportService
 
         return array_values(array_map(function (array $row): array {
             $rev = round($row['revenue'], 2);
+            $exp = round($row['expenses'], 2);
             $prof = round($row['profit'], 2);
             $row['revenue'] = $rev;
+            $row['expenses'] = $exp;
             $row['profit'] = $prof;
             $row['margin_pct'] = $rev > 0 ? round(($prof / $rev) * 100, 1) : 0.0;
 

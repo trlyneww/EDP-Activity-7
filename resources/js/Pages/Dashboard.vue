@@ -247,7 +247,7 @@ const selectStatus = (status) => {
                 <template #header>
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <h2 class="text-sm font-semibold text-base-content">
-                            {{ currentBarMeta.label }} Revenue &amp; Profit Trend
+                            {{ currentBarMeta.label }} Revenue, Expenses &amp; Profit
                         </h2>
                         <div class="join">
                             <button

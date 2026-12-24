@@ -266,4 +266,153 @@ class ExpenseTest extends TestCase
                 $this->assertSame('Other', end($names));
             });
     }
+
+    public function test_trend_series_include_non_double_counted_expenses_expense_only_periods_and_filters(): void
+    {
+        $user = $this->createUser();
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Lanzones',
+            'price' => 300,
+            'cost_price' => 100,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Ben',
+            'last_name' => 'Santos',
+            'address' => 'Albay, Legazpi',
+            'lead_status' => 'converted',
+        ]);
+
+        // Delivered order on 2026-12-10: rev 600, cost 200, gross profit 400
+        $deliveredOrder = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_amount' => 0,
+        ]);
+        $deliveredOrder->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 2,
+            'unit_price' => 300,
+            'cost_price' => 100,
+        ]);
+
+        // Pipeline order on 2026-12-10 (waiting_delivery)
+        $pipelineOrder = Order::create([
+            'customer_id' => $customer->id,
+            'ordered_at' => '2026-12-10',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+            'commission_amount' => 0,
+        ]);
+        $pipelineOrder->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 1,
+            'unit_price' => 300,
+            'cost_price' => 100,
+        ]);
+
+        // Completed delivery on 2026-12-10 with driver_fee=120 and other_expenses=80 (linked expense row should NOT double-count)
+        $delivery = Delivery::create([
+            'delivery_date' => '2026-12-10',
+            'area' => 'Albay',
+            'status' => 'completed',
+            'driver_fee' => 120,
+            'other_expenses' => 80,
+        ]);
+        $cat = ExpenseCategory::firstOrCreate(['name' => 'Fuel / Gas']);
+        Expense::create([
+            'expense_date' => '2026-12-10',
+            'expense_category_id' => $cat->id,
+            'delivery_id' => $delivery->id,
+            'amount' => 80,
+            'description' => 'Linked trip fuel',
+        ]);
+
+        // General daily expense on 2026-12-10 (50) -> total Dec 10 expenses = 120 + 80 + 50 = 250; profit = 400 - 250 = 150
+        Expense::create([
+            'expense_date' => '2026-12-10',
+            'expense_category_id' => $cat->id,
+            'delivery_id' => null,
+            'amount' => 50,
+            'description' => 'Morning supplies',
+        ]);
+
+        // Expense-only day on 2026-12-22 (0 orders, 90 general expense) -> profit = -90
+        Expense::create([
+            'expense_date' => '2026-12-22',
+            'expense_category_id' => $cat->id,
+            'delivery_id' => null,
+            'amount' => 90,
+            'description' => 'Pot restock',
+        ]);
+
+        // Dashboard reflects both days, weekly rollup, monthly rollup, and yearly rollup
+        $this->actingAs($user)
+            ->get('/')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('analytics.kpis.net_revenue', 600)
+                ->where('analytics.kpis.total_delivery_costs', 200)
+                ->where('analytics.kpis.total_general_expenses', 140)
+                ->where('analytics.kpis.net_profit', 60)
+                ->has('analytics.daily_trend', 2)
+                ->where('analytics.daily_trend.0.date', '2026-12-10')
+                ->where('analytics.daily_trend.0.order_count', 1)
+                ->where('analytics.daily_trend.0.revenue', 600)
+                ->where('analytics.daily_trend.0.expenses', 250)
+                ->where('analytics.daily_trend.0.profit', 150)
+                ->where('analytics.daily_trend.1.date', '2026-12-22')
+                ->where('analytics.daily_trend.1.order_count', 0)
+                ->where('analytics.daily_trend.1.revenue', 0)
+                ->where('analytics.daily_trend.1.expenses', 90)
+                ->where('analytics.daily_trend.1.profit', -90)
+                ->has('analytics.weekly_trend', 2)
+                ->where('analytics.weekly_trend.0.expenses', 250)
+                ->where('analytics.weekly_trend.0.profit', 150)
+                ->where('analytics.weekly_trend.1.expenses', 90)
+                ->where('analytics.weekly_trend.1.profit', -90)
+                ->has('analytics.monthly_trend', 1)
+                ->where('analytics.monthly_trend.0.month', '2026-12')
+                ->where('analytics.monthly_trend.0.expenses', 340)
+                ->where('analytics.monthly_trend.0.profit', 60)
+                ->has('analytics.yearly_trend', 1)
+                ->where('analytics.yearly_trend.0.year', '2026')
+                ->where('analytics.yearly_trend.0.expenses', 340)
+                ->where('analytics.yearly_trend.0.profit', 60)
+            );
+
+        // Reports date filter isolates only the expense-only day when filtered to 2026-12-22
+        $this->actingAs($user)
+            ->get('/reports?date_from=2026-12-22&date_to=2026-12-22')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.net_revenue', 0)
+                ->where('summary.delivery_costs', 0)
+                ->where('summary.general_expenses', 90)
+                ->where('summary.net_profit', -90)
+                ->has('dailyTrend', 1)
+                ->where('dailyTrend.0.date', '2026-12-22')
+                ->where('dailyTrend.0.expenses', 90)
+                ->where('dailyTrend.0.profit', -90)
+                ->has('monthlyTrend', 1)
+                ->where('monthlyTrend.0.expenses', 90)
+                ->where('monthlyTrend.0.profit', -90)
+            );
+
+        // Non-delivered pipeline view reports 0 expenses and omits expense-only periods
+        $this->actingAs($user)
+            ->get('/reports?status=waiting_delivery')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('dailyTrend', 1)
+                ->where('dailyTrend.0.date', '2026-12-10')
+                ->where('dailyTrend.0.revenue', 300)
+                ->where('dailyTrend.0.expenses', 0)
+                ->where('dailyTrend.0.profit', 200)
+            );
+    }
 }
