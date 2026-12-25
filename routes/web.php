@@ -72,6 +72,9 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/personnel', [PersonnelController::class, 'index'])->name('personnel.index');
     Route::post('/personnel', [PersonnelController::class, 'store'])->name('personnel.store');
+    Route::post('/personnel/payouts', [PersonnelController::class, 'storePayout'])->name('personnel.payouts.store');
+    Route::put('/personnel/payouts/{payout}', [PersonnelController::class, 'updatePayout'])->name('personnel.payouts.update');
+    Route::delete('/personnel/payouts/{payout}', [PersonnelController::class, 'destroyPayout'])->name('personnel.payouts.destroy');
     Route::get('/personnel/{personnel}', [PersonnelController::class, 'show'])->name('personnel.show');
     Route::get('/personnel/{personnel}/export/csv', [PersonnelController::class, 'exportCsv'])->name('personnel.export');
     Route::put('/personnel/{personnel}', [PersonnelController::class, 'update'])->name('personnel.update');

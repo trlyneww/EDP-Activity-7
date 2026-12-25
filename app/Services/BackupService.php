@@ -23,6 +23,7 @@ class BackupService
         'restocks',
         'restock_items',
         'personnel',
+        'personnel_payouts',
         'deliveries',
         'delivery_sourcing_items',
         'delivery_order_items',

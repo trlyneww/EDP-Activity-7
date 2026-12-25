@@ -35,7 +35,7 @@ class DeliveryScheduleTest extends TestCase
         $service = app(DeliveryService::class);
 
         $this->assertSame(
-            ['area' => 'Camarines Sur', 'municipality' => 'Naga', 'is_na' => false],
+            ['area' => 'Camarines Sur', 'municipality' => 'Naga City', 'is_na' => false],
             $service->resolveLocation('Cam Sur, Naga')
         );
         $this->assertSame(
@@ -55,7 +55,7 @@ class DeliveryScheduleTest extends TestCase
             $service->resolveLocation('Albay, Malilipot, San Jose')
         );
         $this->assertSame(
-            ['area' => 'Camarines Sur', 'municipality' => 'San Jose', 'is_na' => false],
+            ['area' => 'Camarines Sur', 'municipality' => 'Nabua', 'is_na' => false],
             $service->resolveLocation('Nabua, San Jose')
         );
         $this->assertSame(
@@ -83,8 +83,64 @@ class DeliveryScheduleTest extends TestCase
             $service->resolveLocation('Sorsogon, Bulan')
         );
         $this->assertSame(
-            ['area' => 'Camarines Sur', 'municipality' => 'Iriga', 'is_na' => false],
+            ['area' => 'Camarines Sur', 'municipality' => 'Iriga City', 'is_na' => false],
             $service->resolveLocation('Iriga')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Iriga City', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Iriga, San Vicente Sur')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Iriga City', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Iriga City')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Naga City', 'is_na' => false],
+            $service->resolveLocation('Naga, San Felipe')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Naga City', 'is_na' => false],
+            $service->resolveLocation('Naga, Concepcion Grande, Pepsi Plant')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Legazpi City', 'is_na' => false],
+            $service->resolveLocation('Albay, Legazpi, Old Albay')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Pio Duran', 'is_na' => false],
+            $service->resolveLocation('Albay, Pioduran')
+        );
+        $this->assertSame(
+            ['area' => 'Albay', 'municipality' => 'Guinobatan', 'is_na' => false],
+            $service->resolveLocation('Albay, guinobatan')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur (Partido)', 'municipality' => 'Sagñay', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Sagñay')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur (Partido)', 'municipality' => 'Sagñay', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, SagÃ±ay')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Norte', 'municipality' => 'Labo', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Labo Police Station')
+        );
+        $this->assertSame(
+            ['area' => 'Sorsogon', 'municipality' => 'Sorsogon City', 'is_na' => false],
+            $service->resolveLocation('Sorsogon, Sorsogon City, Talisay')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Canaman', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Canaman, Baras, Leticia Heights')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Sipocot', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Sipocot / Albay, Ligao')
+        );
+        $this->assertSame(
+            ['area' => 'Camarines Sur', 'municipality' => 'Ocampo / Iriga', 'is_na' => false],
+            $service->resolveLocation('Camarines Sur, Ocampo / Iriga')
         );
         $this->assertSame(
             ['area' => 'Other', 'municipality' => 'Unspecified (N/A)', 'is_na' => true],
@@ -451,15 +507,15 @@ class DeliveryScheduleTest extends TestCase
             $service->resolveLocation('Sorsogon, Gubat ,naagtan purok2')
         );
         $this->assertSame(
-            ['area' => 'Sorsogon', 'municipality' => 'Naagtan', 'is_na' => false],
+            ['area' => 'Sorsogon', 'municipality' => 'Gubat', 'is_na' => false],
             $service->resolveLocation('Gubat, Naagtan')
         );
         $this->assertSame(
-            ['area' => 'Albay', 'municipality' => 'Sto. Domingo', 'is_na' => false],
+            ['area' => 'Albay', 'municipality' => 'Santo Domingo', 'is_na' => false],
             $service->resolveLocation('Albay, Sto. Domingo')
         );
         $this->assertSame(
-            ['area' => 'Sorsogon', 'municipality' => 'Sta. Magdalena', 'is_na' => false],
+            ['area' => 'Sorsogon', 'municipality' => 'Santa Magdalena', 'is_na' => false],
             $service->resolveLocation('Sorsogon, Sta. Magdalena')
         );
         $this->assertSame(

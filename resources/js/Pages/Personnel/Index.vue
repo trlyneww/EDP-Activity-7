@@ -9,6 +9,9 @@ import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
+import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
+import IncomeBreakdownTab from '@/Components/Personnel/IncomeBreakdownTab.vue';
+import RecordPayoutModal from '@/Components/Personnel/RecordPayoutModal.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { useConfirm } from '@/composables/useConfirm';
 import {
@@ -18,14 +21,32 @@ import {
     PERSONNEL_ROLE_LABELS,
     PERSONNEL_ROLE_BADGE_VARIANT,
 } from '@/lib/statusStyles';
-import { Calculator, Check, Eye, Plus, Search, Edit3, Trash2, X, Phone } from 'lucide-vue-next';
+import { Calculator, Check, Eye, Plus, Search, Edit3, Trash2, Wallet, X, Phone } from 'lucide-vue-next';
 
 const props = defineProps({
     personnel: { type: Array, required: true },
     summary: { type: Object, required: true },
     roles: { type: Array, default: () => ['sales_handler', 'driver', 'family_helper'] },
     filters: { type: Object, required: true },
+    activeTab: { type: String, default: 'staff' },
+    allPersonnelOptions: { type: Array, default: () => [] },
+    incomeBreakdown: { type: Object, default: () => ({ summary: {}, trends: {}, staff_breakdown: [], order_entries: [], trip_entries: [], payouts: [] }) },
 });
+
+const currentTab = ref(props.activeTab === 'breakdown' ? 'breakdown' : 'staff');
+const breakdownPersonnelId = ref(props.filters.breakdown_personnel_id ?? null);
+watch(
+    () => props.activeTab,
+    (next) => {
+        currentTab.value = next === 'breakdown' ? 'breakdown' : 'staff';
+    },
+);
+watch(
+    () => props.filters.breakdown_personnel_id,
+    (next) => {
+        breakdownPersonnelId.value = next ?? null;
+    },
+);
 
 const searchInput = ref(props.filters.search ?? '');
 const statusFilter = ref(props.filters.status ?? '');
@@ -37,6 +58,38 @@ const sortDir = ref(props.filters.dir ?? 'desc');
 const showModal = ref(false);
 const editingId = ref(null);
 const commissionPercent = ref(10);
+
+const showPayoutModal = ref(false);
+const editingPayout = ref(null);
+const payoutInitialPersonnelId = ref(null);
+const receiptOrder = ref(null);
+
+const hasDateFilter = computed(() => Boolean(dateFrom.value || dateTo.value));
+
+const openRecordPayout = (personnelId = null) => {
+    editingPayout.value = null;
+    payoutInitialPersonnelId.value = personnelId;
+    showPayoutModal.value = true;
+};
+
+const openEditPayout = (payout) => {
+    editingPayout.value = payout;
+    payoutInitialPersonnelId.value = payout.personnel_id;
+    showPayoutModal.value = true;
+};
+
+const deletePayout = async (payout) => {
+    const ok = await confirmAction({
+        title: 'Delete Payout Record?',
+        message: `Remove payout of ${formatCurrency(payout.amount)} for ${payout.personnel_name} (${payout.payout_date})?`,
+        detail: 'This amount will be added back to the staff member’s unpaid balance.',
+        confirmText: 'Proceed',
+        cancelText: 'Cancel',
+        variant: 'destructive',
+    });
+    if (!ok) return;
+    router.delete(`/personnel/payouts/${payout.id}`, { preserveScroll: true });
+};
 
 const { confirmAction } = useConfirm();
 
@@ -174,6 +227,8 @@ const applyFilters = () => {
     router.get(
         '/personnel',
         {
+            tab: currentTab.value !== 'staff' ? currentTab.value : undefined,
+            breakdown_personnel_id: currentTab.value === 'breakdown' && breakdownPersonnelId.value ? breakdownPersonnelId.value : undefined,
             search: searchInput.value || undefined,
             status: statusFilter.value || undefined,
             role: roleFilter.value || undefined,
@@ -184,6 +239,17 @@ const applyFilters = () => {
         },
         { preserveState: true, replace: true },
     );
+};
+
+const switchTab = (tab) => {
+    currentTab.value = tab;
+    applyFilters();
+};
+
+const selectBreakdownPersonnel = (personnelId) => {
+    breakdownPersonnelId.value = personnelId || null;
+    currentTab.value = 'breakdown';
+    applyFilters();
 };
 
 const clearDateFilters = () => {
@@ -200,7 +266,7 @@ const profileHref = (personId) => {
     return qs ? `/personnel/${personId}?${qs}` : `/personnel/${personId}`;
 };
 
-const descDefaultCols = new Set(['orders_count', 'trips_count', 'net_sales', 'commission_total', 'driver_fee_total', 'total_earnings']);
+const descDefaultCols = new Set(['orders_count', 'trips_count', 'net_sales', 'commission_total', 'driver_fee_total', 'total_earnings', 'unpaid_balance']);
 const toggleSort = (col) => {
     if (sortBy.value === col) {
         sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
@@ -299,13 +365,13 @@ const personnelStats = computed(() => [
         title: formatCurrency(props.summary.total_driver_fees),
     },
     {
-        label: 'Total Staff Pay',
-        mobileLabel: 'Total Pay',
-        value: formatCurrency(props.summary.total_earnings),
-        mobileValue: formatCompactCurrency(props.summary.total_earnings),
-        valueClass: 'text-primary',
-        desc: 'Commissions + driver contracts',
-        title: formatCurrency(props.summary.total_earnings),
+        label: 'Unpaid Balance',
+        mobileLabel: 'Unpaid',
+        value: formatCurrency(props.summary.total_unpaid_balance),
+        mobileValue: formatCompactCurrency(props.summary.total_unpaid_balance),
+        valueClass: Number(props.summary.total_unpaid_balance || 0) > 0 ? 'text-warning' : 'text-success',
+        desc: `Earned ${formatCurrency(props.summary.total_earnings)} · Paid ${formatCurrency(props.summary.total_paid)}`,
+        title: formatCurrency(props.summary.total_unpaid_balance),
     },
 ]);
 </script>
@@ -319,34 +385,66 @@ const personnelStats = computed(() => [
         </template>
 
         <template #actions>
-            <Button size="sm" @click="openCreate">
-                <Plus class="w-4 h-4" />
-                Add Personnel
-            </Button>
+            <div class="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div class="join">
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'staff' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="switchTab('staff')"
+                    >
+                        Staff &amp; Balances
+                    </button>
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'breakdown' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="switchTab('breakdown')"
+                    >
+                        Income Breakdown
+                    </button>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button size="xs" class="sm:btn-sm" variant="outline" @click="openRecordPayout(breakdownPersonnelId)">
+                        <Wallet class="w-3.5 h-3.5" />
+                        <span class="hidden sm:inline">Record Payout</span>
+                        <span class="sm:hidden">Pay</span>
+                    </Button>
+                    <Button size="xs" class="sm:btn-sm" @click="openCreate">
+                        <Plus class="w-3.5 h-3.5" />
+                        <span class="hidden sm:inline">Add Personnel</span>
+                        <span class="sm:hidden">Add</span>
+                    </Button>
+                </div>
+            </div>
         </template>
 
-        <CompactStatStrip :items="personnelStats" />
+        <CompactStatStrip v-if="currentTab === 'staff'" :items="personnelStats" />
 
         <Card>
             <div class="flex flex-wrap items-end gap-3">
-                <form class="w-full sm:flex-1 sm:min-w-56 flex gap-2" @submit.prevent="applyFilters">
-                    <label class="input input-sm bg-base-100 border-primary/30 flex items-center gap-2 flex-1 min-w-0">
-                        <Search class="w-4 h-4 text-base-content/50 shrink-0" />
-                        <input v-model="searchInput" type="search" placeholder="Search name, contact, email..." class="grow min-w-0" />
-                    </label>
-                    <Button type="submit" size="sm" variant="secondary">Search</Button>
-                </form>
+                <template v-if="currentTab === 'staff'">
+                    <form class="w-full sm:flex-1 sm:min-w-56 flex gap-2" @submit.prevent="applyFilters">
+                        <label class="input input-sm bg-base-100 border-primary/30 flex items-center gap-2 flex-1 min-w-0">
+                            <Search class="w-4 h-4 text-base-content/50 shrink-0" />
+                            <input v-model="searchInput" type="search" placeholder="Search name, contact, email..." class="grow min-w-0" />
+                        </label>
+                        <Button type="submit" size="sm" variant="secondary">Search</Button>
+                    </form>
 
-                <select v-model="roleFilter" class="select select-sm bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
-                    <option value="">All Roles</option>
-                    <option v-for="r in roles" :key="r" :value="r">{{ PERSONNEL_ROLE_LABELS[r] ?? r }}</option>
-                </select>
+                    <select v-model="roleFilter" class="select select-sm bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
+                        <option value="">All Roles</option>
+                        <option v-for="r in roles" :key="r" :value="r">{{ PERSONNEL_ROLE_LABELS[r] ?? r }}</option>
+                    </select>
 
-                <select v-model="statusFilter" class="select select-sm bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
-                    <option value="">All Statuses</option>
-                    <option value="active">Active</option>
-                    <option value="inactive">Inactive</option>
-                </select>
+                    <select v-model="statusFilter" class="select select-sm bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
+                        <option value="">All Statuses</option>
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                    </select>
+                </template>
+                <div v-else class="text-xs font-semibold text-base-content/75 flex-1 min-w-44">
+                    Filter earnings, chart, trips &amp; payouts by date:
+                </div>
 
                 <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <input v-model="dateFrom" type="date" aria-label="From Date" class="input input-sm bg-base-100 border-primary/30 flex-1 sm:w-auto" @change="applyFilters" />
@@ -356,6 +454,20 @@ const personnelStats = computed(() => [
                 </div>
             </div>
         </Card>
+
+        <IncomeBreakdownTab
+            v-if="currentTab === 'breakdown'"
+            :breakdown="incomeBreakdown"
+            :personnel-options="allPersonnelOptions"
+            :has-date-filter="hasDateFilter"
+            @select-personnel="selectBreakdownPersonnel"
+            @record-payout="openRecordPayout"
+            @edit-payout="openEditPayout"
+            @delete-payout="deletePayout"
+            @view-invoice="receiptOrder = $event"
+        />
+
+        <template v-else>
 
         <Card v-if="previewHandler" class="border-info/30 bg-info/5">
             <template #header>
@@ -473,7 +585,7 @@ const personnelStats = computed(() => [
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-3 gap-2 rounded-box bg-base-200/70 p-2 text-xs text-center">
+                    <div class="grid grid-cols-2 gap-2 rounded-box bg-base-200/70 p-2 text-xs text-center tabular-nums">
                         <div>
                             <div class="text-[10px] uppercase text-base-content/60">Sales Comm</div>
                             <div class="font-semibold text-info">{{ formatCurrency(p.commission_total) }}</div>
@@ -483,8 +595,14 @@ const personnelStats = computed(() => [
                             <div class="font-semibold text-warning">{{ formatCurrency(p.driver_fee_total) }}</div>
                         </div>
                         <div>
-                            <div class="text-[10px] uppercase text-base-content/60">Total</div>
+                            <div class="text-[10px] uppercase text-base-content/60">Earned</div>
                             <div class="font-bold text-primary">{{ formatCurrency(p.total_earnings) }}</div>
+                        </div>
+                        <div>
+                            <div class="text-[10px] uppercase text-base-content/60">Unpaid (All-Time)</div>
+                            <div :class="['font-bold', p.unpaid_balance > 0 ? 'text-warning' : 'text-success']">
+                                {{ formatCurrency(p.unpaid_balance) }}
+                            </div>
                         </div>
                     </div>
 
@@ -500,6 +618,15 @@ const personnelStats = computed(() => [
                         />
 
                         <div class="flex items-center gap-1">
+                            <Button
+                                v-if="p.unpaid_balance > 0"
+                                size="xs"
+                                variant="primary"
+                                title="Record Payout"
+                                @click="openRecordPayout(p.id)"
+                            >
+                                Pay
+                            </Button>
                             <Link
                                 :href="profileHref(p.id)"
                                 class="btn btn-ghost btn-xs gap-1 text-primary"
@@ -532,12 +659,13 @@ const personnelStats = computed(() => [
                             <SortableHeader label="Sales Comm" column="commission_total" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Driver Fees" column="driver_fee_total" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Total Earned" column="total_earnings" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Unpaid Balance" column="unpaid_balance" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <th class="text-right">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr v-if="personnel.length === 0">
-                            <td colspan="9" class="py-8 text-center text-sm text-base-content/65">
+                            <td colspan="10" class="py-8 text-center text-sm text-base-content/65">
                                 No personnel records match this filter. Click <span class="font-semibold">Add Personnel</span> to register staff or drivers.
                             </td>
                         </tr>
@@ -583,7 +711,22 @@ const personnelStats = computed(() => [
                             <td class="text-right font-medium text-info">{{ formatCurrency(p.commission_total) }}</td>
                             <td class="text-right font-medium text-warning">{{ formatCurrency(p.driver_fee_total) }}</td>
                             <td class="text-right font-bold text-primary">{{ formatCurrency(p.total_earnings) }}</td>
+                            <td class="text-right tabular-nums">
+                                <div :class="['font-bold', p.unpaid_balance > 0 ? 'text-warning' : 'text-success']">
+                                    {{ formatCurrency(p.unpaid_balance) }}
+                                </div>
+                                <div class="text-[10px] text-base-content/60">Paid {{ formatCurrency(p.lifetime_paid) }}</div>
+                            </td>
                             <td class="text-right whitespace-nowrap space-x-1">
+                                <Button
+                                    v-if="p.unpaid_balance > 0"
+                                    size="xs"
+                                    variant="primary"
+                                    title="Record Payout"
+                                    @click="openRecordPayout(p.id)"
+                                >
+                                    Pay
+                                </Button>
                                 <Link
                                     :href="profileHref(p.id)"
                                     class="btn btn-ghost btn-xs text-primary"
@@ -603,6 +746,17 @@ const personnelStats = computed(() => [
                 </table>
             </div>
         </Card>
+        </template>
+
+        <RecordPayoutModal
+            :open="showPayoutModal"
+            :editing-payout="editingPayout"
+            :personnel-options="allPersonnelOptions"
+            :initial-personnel-id="payoutInitialPersonnelId"
+            @close="showPayoutModal = false; editingPayout = null"
+        />
+
+        <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />
 
         <div v-if="showModal" class="modal modal-open modal-bottom sm:modal-middle">
             <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">

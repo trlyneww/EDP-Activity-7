@@ -47,4 +47,9 @@ class Personnel extends Model
     {
         return $this->hasMany(Delivery::class, 'personnel_id');
     }
+
+    public function payouts(): HasMany
+    {
+        return $this->hasMany(PersonnelPayout::class);
+    }
 }

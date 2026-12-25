@@ -16,63 +16,158 @@ use Illuminate\Validation\ValidationException;
 
 class DeliveryService
 {
-    private const CAM_NORTE_TOWNS = [
-        'daet', 'labo', 'santa elena', 'sta. elena', 'sta elena', 'basud', 'capalonga', 'jose panganiban',
-        'mercedes', 'paracale', 'san lorenzo ruiz', 'talisay', 'san vicente', 'vinzons',
+    private const PROVINCE_ALIASES = [
+        'albay' => 'Albay',
+        'sorsogon' => 'Sorsogon',
+        'camarines sur' => 'Camarines Sur',
+        'cam sur' => 'Camarines Sur',
+        'camsur' => 'Camarines Sur',
+        'camarines norte' => 'Camarines Norte',
+        'cam norte' => 'Camarines Norte',
+        'camnorte' => 'Camarines Norte',
+        'catanduanes' => 'Catanduanes',
+        'masbate' => 'Masbate',
     ];
 
-    private const PARTIDO_TOWNS = [
-        'partido', 'goa', 'tigaon', 'tinambac', 'lagonoy', 'sagnay',
-        'presentacion', 'garchitorena', 'caramoan', 'siruma',
+    /**
+     * Canonical Bicol city/municipality catalog mapped to delivery area.
+     * Each entry is [area, canonical municipality name, normalized aliases...].
+     *
+     * @var array<int, array{0: string, 1: string, 2?: array<int, string>}>
+     */
+    private const TOWN_CATALOG = [
+        // Albay
+        ['Albay', 'Bacacay'],
+        ['Albay', 'Camalig'],
+        ['Albay', 'Daraga'],
+        ['Albay', 'Guinobatan'],
+        ['Albay', 'Jovellar'],
+        ['Albay', 'Legazpi City', ['legazpi']],
+        ['Albay', 'Libon'],
+        ['Albay', 'Ligao City', ['ligao']],
+        ['Albay', 'Malilipot'],
+        ['Albay', 'Malinao'],
+        ['Albay', 'Manito'],
+        ['Albay', 'Oas'],
+        ['Albay', 'Pio Duran', ['pioduran']],
+        ['Albay', 'Polangui'],
+        ['Albay', 'Rapu-Rapu', ['rapu rapu', 'rapurapu']],
+        ['Albay', 'Santo Domingo', ['sto domingo']],
+        ['Albay', 'Tabaco City', ['tabaco']],
+        ['Albay', 'Tiwi'],
+
+        // Camarines Norte
+        ['Camarines Norte', 'Basud'],
+        ['Camarines Norte', 'Capalonga'],
+        ['Camarines Norte', 'Daet'],
+        ['Camarines Norte', 'Jose Panganiban'],
+        ['Camarines Norte', 'Labo'],
+        ['Camarines Norte', 'Mercedes'],
+        ['Camarines Norte', 'Paracale'],
+        ['Camarines Norte', 'San Lorenzo Ruiz'],
+        ['Camarines Norte', 'San Vicente'],
+        ['Camarines Norte', 'Santa Elena', ['sta elena']],
+        ['Camarines Norte', 'Talisay'],
+        ['Camarines Norte', 'Vinzons'],
+
+        // Camarines Sur (Partido)
+        ['Camarines Sur (Partido)', 'Caramoan'],
+        ['Camarines Sur (Partido)', 'Garchitorena'],
+        ['Camarines Sur (Partido)', 'Goa'],
+        ['Camarines Sur (Partido)', 'Lagonoy'],
+        ['Camarines Sur (Partido)', 'Partido'],
+        ['Camarines Sur (Partido)', 'Presentacion'],
+        ['Camarines Sur (Partido)', 'Sagñay', ['sagnay']],
+        ['Camarines Sur (Partido)', 'San Jose'],
+        ['Camarines Sur (Partido)', 'Siruma'],
+        ['Camarines Sur (Partido)', 'Tigaon'],
+        ['Camarines Sur (Partido)', 'Tinambac'],
+
+        // Camarines Sur
+        ['Camarines Sur', 'Baao'],
+        ['Camarines Sur', 'Balatan'],
+        ['Camarines Sur', 'Bato'],
+        ['Camarines Sur', 'Bombon'],
+        ['Camarines Sur', 'Buhi'],
+        ['Camarines Sur', 'Bula'],
+        ['Camarines Sur', 'Cabusao'],
+        ['Camarines Sur', 'Calabanga'],
+        ['Camarines Sur', 'Camaligan'],
+        ['Camarines Sur', 'Canaman'],
+        ['Camarines Sur', 'Del Gallego'],
+        ['Camarines Sur', 'Gainza'],
+        ['Camarines Sur', 'Iriga City', ['iriga']],
+        ['Camarines Sur', 'Libmanan'],
+        ['Camarines Sur', 'Lupi'],
+        ['Camarines Sur', 'Magarao'],
+        ['Camarines Sur', 'Milaor'],
+        ['Camarines Sur', 'Minalabac'],
+        ['Camarines Sur', 'Nabua'],
+        ['Camarines Sur', 'Naga City', ['naga']],
+        ['Camarines Sur', 'Ocampo'],
+        ['Camarines Sur', 'Pamplona'],
+        ['Camarines Sur', 'Pasacao'],
+        ['Camarines Sur', 'Pili'],
+        ['Camarines Sur', 'Ragay'],
+        ['Camarines Sur', 'San Fernando'],
+        ['Camarines Sur', 'Sipocot'],
+
+        // Catanduanes
+        ['Catanduanes', 'Bagamanoc'],
+        ['Catanduanes', 'Baras'],
+        ['Catanduanes', 'Bato'],
+        ['Catanduanes', 'Caramoran'],
+        ['Catanduanes', 'Gigmoto'],
+        ['Catanduanes', 'Pandan'],
+        ['Catanduanes', 'Panganiban'],
+        ['Catanduanes', 'San Andres'],
+        ['Catanduanes', 'San Miguel'],
+        ['Catanduanes', 'Viga'],
+        ['Catanduanes', 'Virac'],
+
+        // Masbate
+        ['Masbate', 'Aroroy'],
+        ['Masbate', 'Baleno'],
+        ['Masbate', 'Balud'],
+        ['Masbate', 'Batuan'],
+        ['Masbate', 'Cataingan'],
+        ['Masbate', 'Cawayan'],
+        ['Masbate', 'Claveria'],
+        ['Masbate', 'Dimasalang'],
+        ['Masbate', 'Esperanza'],
+        ['Masbate', 'Mandaon'],
+        ['Masbate', 'Masbate City', ['masbate city']],
+        ['Masbate', 'Milagros'],
+        ['Masbate', 'Mobo'],
+        ['Masbate', 'Monreal'],
+        ['Masbate', 'Palanas'],
+        ['Masbate', 'Pio V. Corpuz', ['pio v corpuz']],
+        ['Masbate', 'Placer'],
+        ['Masbate', 'San Fernando'],
+        ['Masbate', 'San Jacinto'],
+        ['Masbate', 'San Pascual'],
+        ['Masbate', 'Uson'],
+
+        // Sorsogon
+        ['Sorsogon', 'Barcelona'],
+        ['Sorsogon', 'Bulan'],
+        ['Sorsogon', 'Bulusan'],
+        ['Sorsogon', 'Casiguran'],
+        ['Sorsogon', 'Castilla'],
+        ['Sorsogon', 'Donsol'],
+        ['Sorsogon', 'Gubat'],
+        ['Sorsogon', 'Irosin'],
+        ['Sorsogon', 'Juban'],
+        ['Sorsogon', 'Magallanes'],
+        ['Sorsogon', 'Matnog'],
+        ['Sorsogon', 'Pilar'],
+        ['Sorsogon', 'Prieto Diaz'],
+        ['Sorsogon', 'Santa Magdalena', ['sta magdalena']],
+        ['Sorsogon', 'Sorsogon City', ['sorsogon city']],
     ];
 
-    private const CAM_SUR_TOWNS = [
-        'naga', 'iriga', 'pili', 'baao', 'nabua', 'libmanan', 'sipocot',
-        'bato', 'milaor', 'bula', 'calabanga', 'buhi', 'canaman',
-        'magarao', 'bombon', 'pamplona', 'pasacao', 'ocampo', 'ragay',
-        'lupi', 'del gallego', 'cabusao', 'gainza', 'camaligan',
-        'minalabac', 'san fernando', 'balatan',
-    ];
-
-    private const ALBAY_TOWNS = [
-        'legazpi', 'daraga', 'tabaco', 'ligao', 'guinobatan', 'camalig',
-        'polangui', 'tiwi', 'bacacay', 'malinao', 'malilipot', 'manito',
-        'oas', 'libon', 'jovellar', 'pio duran', 'rapu-rapu', 'santo domingo',
-        'sto. domingo', 'sto domingo',
-    ];
-
-    private const SORSOGON_TOWNS = [
-        'sorsogon city', 'bulan', 'casiguran', 'pilar', 'castilla', 'juban', 'gubat',
-        'irosin', 'matnog', 'bulusan', 'donsol', 'magallanes', 'barcelona',
-        'prieto diaz', 'santa magdalena', 'sta. magdalena', 'sta magdalena',
-    ];
-
-    private const CATANDUANES_TOWNS = [
-        'virac', 'bagamanoc', 'baras', 'caramoran', 'gigmoto',
-        'pandan', 'panganiban', 'san andres', 'san miguel', 'viga',
-    ];
-
-    private const MASBATE_TOWNS = [
-        'cataingan', 'masbate city', 'aroroy', 'baleno', 'balud', 'batuan',
-        'cawayan', 'claveria', 'dimasalang', 'esperanza', 'mandaon', 'milagros',
-        'mobo', 'monreal', 'palanas', 'pio v. corpuz', 'placer', 'san jacinto',
-        'san pascual', 'uson',
-    ];
-
-    private const PROVINCE_PART_TOKENS = [
-        'albay',
-        'sorsogon',
-        'camarines sur',
-        'cam sur',
-        'cam. sur',
-        'camsur',
-        'camarines norte',
-        'cam norte',
-        'cam. norte',
-        'camnorte',
-        'catanduanes',
-        'masbate',
-    ];
+    /** @var array<int, array{area: string, name: string, token: string}>|null */
+    private static ?array $compiledTownIndex = null;
 
     public function __construct(
         private readonly OrderService $orderService,
@@ -82,13 +177,13 @@ class DeliveryService
     }
 
     /**
-     * Resolve customer address into a primary delivery area, municipality, and N/A flag.
+     * Resolve customer address into a primary delivery area, canonical municipality, and N/A flag.
      *
      * @return array{area: string, municipality: string, is_na: bool}
      */
     public function resolveLocation(?string $address): array
     {
-        $raw = trim((string) $address);
+        $raw = $this->repairMojibake(trim((string) $address));
         if ($raw === '' || strtoupper($raw) === 'N/A') {
             return [
                 'area' => 'Other',
@@ -97,98 +192,257 @@ class DeliveryService
             ];
         }
 
-        $lower = mb_strtolower($raw);
-        $area = $this->detectArea($lower);
-
         $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), fn (string $v) => $v !== ''));
-        if (count($parts) >= 2) {
-            $firstIsProvince = in_array(mb_strtolower($parts[0]), self::PROVINCE_PART_TOKENS, true);
-            $secondIsProvince = in_array(mb_strtolower($parts[1]), self::PROVINCE_PART_TOKENS, true);
-            if ($firstIsProvince) {
-                $municipality = $parts[1];
-            } elseif ($secondIsProvince) {
-                $municipality = $parts[0];
-            } else {
-                $municipality = $parts[1];
-            }
-        } else {
-            $municipality = $parts[0] ?? 'General';
+        if ($parts === []) {
+            return [
+                'area' => 'Other',
+                'municipality' => 'Unspecified (N/A)',
+                'is_na' => true,
+            ];
         }
-        if (strtoupper($municipality) === 'N/A') {
-            $municipality = 'Unspecified (N/A)';
+
+        $explicitProvince = null;
+        $muniCandidate = null;
+
+        $firstProvince = $this->matchProvinceAlias($parts[0]);
+        $secondProvince = isset($parts[1]) ? $this->matchProvinceAlias($parts[1]) : null;
+
+        if ($firstProvince !== null) {
+            $explicitProvince = $firstProvince;
+            $muniCandidate = $parts[1] ?? null;
+        } elseif ($secondProvince !== null) {
+            $explicitProvince = $secondProvince;
+            $muniCandidate = $parts[0];
+        } else {
+            if ($this->matchTownEntry($parts[0], null) !== null) {
+                $muniCandidate = $parts[0];
+            } elseif (isset($parts[1]) && $this->matchTownEntry($parts[1], null) !== null) {
+                $muniCandidate = $parts[1];
+            } else {
+                $muniCandidate = $parts[0];
+            }
+        }
+
+        if ($muniCandidate === null || strtoupper($muniCandidate) === 'N/A') {
+            return [
+                'area' => $explicitProvince ?? 'Other',
+                'municipality' => $explicitProvince ?? 'Unspecified (N/A)',
+                'is_na' => $explicitProvince === null,
+            ];
+        }
+
+        // Handle compound slash entries like "Sipocot / Albay" or "Ocampo / Iriga"
+        if (str_contains($muniCandidate, '/')) {
+            $slashParts = array_values(array_filter(array_map('trim', explode('/', $muniCandidate)), fn (string $v) => $v !== ''));
+            if (count($slashParts) >= 2) {
+                $firstTown = $this->matchTownEntry($slashParts[0], $explicitProvince);
+                $secondIsProvince = $this->matchProvinceAlias($slashParts[1]) !== null;
+                if ($secondIsProvince && $firstTown !== null) {
+                    return [
+                        'area' => $firstTown['area'],
+                        'municipality' => $firstTown['name'],
+                        'is_na' => false,
+                    ];
+                }
+                $anyTown = $firstTown ?? $this->matchTownEntry($slashParts[1], $explicitProvince);
+                if ($anyTown !== null) {
+                    return [
+                        'area' => $anyTown['area'],
+                        'municipality' => implode(' / ', $slashParts),
+                        'is_na' => false,
+                    ];
+                }
+            }
+        }
+
+        // Match strictly against the municipality segment so barangay names in $parts[2+] never hijack the province/area.
+        $matchedTown = $this->matchTownEntry($muniCandidate, $explicitProvince);
+        if ($matchedTown !== null) {
+            return [
+                'area' => $matchedTown['area'],
+                'municipality' => $matchedTown['name'],
+                'is_na' => false,
+            ];
+        }
+
+        if ($explicitProvince !== null) {
+            return [
+                'area' => $explicitProvince,
+                'municipality' => $this->formatFallbackMunicipality($muniCandidate),
+                'is_na' => false,
+            ];
+        }
+
+        // Single-segment freeform fallback (province alias first, then unambiguous town)
+        $fullNormalized = $this->normalizeGeoToken($raw);
+        foreach (self::PROVINCE_ALIASES as $alias => $provinceName) {
+            if ($this->containsTown($fullNormalized, $alias)) {
+                return [
+                    'area' => $provinceName,
+                    'municipality' => $this->formatFallbackMunicipality($muniCandidate),
+                    'is_na' => false,
+                ];
+            }
         }
 
         return [
-            'area' => $area,
-            'municipality' => $municipality,
+            'area' => 'Other',
+            'municipality' => $this->formatFallbackMunicipality($muniCandidate),
             'is_na' => false,
         ];
     }
 
-    private function detectArea(string $lower): string
+    /**
+     * Repair common double-encoded UTF-8 sequences (e.g. "SagÃ±ay" -> "Sagñay").
+     */
+    private function repairMojibake(string $value): string
     {
-        if (
-            str_contains($lower, 'camarines norte')
-            || str_contains($lower, 'cam norte')
-            || str_contains($lower, 'cam. norte')
-            || str_contains($lower, 'camnorte')
-            || (! str_contains($lower, 'sorsogon') && ! str_contains($lower, 'albay') && $this->matchesAnyTown($lower, self::CAM_NORTE_TOWNS))
-        ) {
-            return 'Camarines Norte';
+        if (! str_contains($value, 'Ã') && ! str_contains($value, 'Â')) {
+            return $value;
         }
 
-        $hasMainlandProvince = str_contains($lower, 'sorsogon')
-            || str_contains($lower, 'albay')
-            || str_contains($lower, 'camarines');
-
-        if (str_contains($lower, 'catanduanes') || (! $hasMainlandProvince && $this->matchesAnyTown($lower, self::CATANDUANES_TOWNS))) {
-            return 'Catanduanes';
+        $converted = @iconv('UTF-8', 'ISO-8859-1//IGNORE', $value);
+        if ($converted !== false && mb_check_encoding($converted, 'UTF-8')) {
+            return $converted;
         }
 
-        if (str_contains($lower, 'masbate') || (! $hasMainlandProvince && $this->matchesAnyTown($lower, self::MASBATE_TOWNS))) {
-            return 'Masbate';
-        }
-
-        $isPartidoSanJose = $this->containsTown($lower, 'san jose')
-            && ! str_contains($lower, 'albay')
-            && ! str_contains($lower, 'sorsogon')
-            && ! $this->containsTown($lower, 'malilipot')
-            && ! $this->containsTown($lower, 'nabua');
-
-        if ($this->matchesAnyTown($lower, self::PARTIDO_TOWNS) || $isPartidoSanJose) {
-            return 'Camarines Sur (Partido)';
-        }
-
-        if (str_contains($lower, 'sorsogon') || $this->matchesAnyTown($lower, self::SORSOGON_TOWNS)) {
-            return 'Sorsogon';
-        }
-
-        if (str_contains($lower, 'albay') || $this->matchesAnyTown($lower, self::ALBAY_TOWNS)) {
-            return 'Albay';
-        }
-
-        if (
-            str_contains($lower, 'camarines sur')
-            || str_contains($lower, 'cam sur')
-            || str_contains($lower, 'cam. sur')
-            || str_contains($lower, 'camsur')
-            || $this->matchesAnyTown($lower, self::CAM_SUR_TOWNS)
-        ) {
-            return 'Camarines Sur';
-        }
-
-        return 'Other';
+        return strtr($value, [
+            'Ã±' => 'ñ',
+            'Ã‘' => 'Ñ',
+            'Ã¡' => 'á',
+            'Ã©' => 'é',
+            'Ã­' => 'í',
+            'Ã³' => 'ó',
+            'Ãº' => 'ú',
+        ]);
     }
 
-    private function matchesAnyTown(string $haystack, array $towns): bool
+    private function normalizeGeoToken(string $value): string
     {
-        foreach ($towns as $town) {
-            if ($this->containsTown($haystack, $town)) {
-                return true;
+        $repaired = $this->repairMojibake($value);
+        $ascii = strtr($repaired, [
+            'ñ' => 'n', 'Ñ' => 'n',
+            'á' => 'a', 'à' => 'a', 'ä' => 'a', 'â' => 'a', 'Á' => 'a', 'À' => 'a',
+            'é' => 'e', 'è' => 'e', 'ë' => 'e', 'ê' => 'e', 'É' => 'e', 'È' => 'e',
+            'í' => 'i', 'ì' => 'i', 'ï' => 'i', 'î' => 'i', 'Í' => 'i', 'Ì' => 'i',
+            'ó' => 'o', 'ò' => 'o', 'ö' => 'o', 'ô' => 'o', 'Ó' => 'o', 'Ò' => 'o',
+            'ú' => 'u', 'ù' => 'u', 'ü' => 'u', 'û' => 'u', 'Ú' => 'u', 'Ù' => 'u',
+        ]);
+
+        $lower = mb_strtolower($ascii);
+        $lower = (string) preg_replace('/\bsta\.?\b/', 'santa', $lower);
+        $lower = (string) preg_replace('/\bsto\.?\b/', 'santo', $lower);
+        $lower = (string) preg_replace('/[.,()]+/', ' ', $lower);
+        $lower = (string) preg_replace('/\s+/', ' ', $lower);
+
+        return trim($lower);
+    }
+
+    private function matchProvinceAlias(string $segment): ?string
+    {
+        $norm = $this->normalizeGeoToken($segment);
+
+        return self::PROVINCE_ALIASES[$norm] ?? null;
+    }
+
+    /**
+     * @return array{area: string, name: string, token: string}|null
+     */
+    private function matchTownEntry(string $segment, ?string $preferredProvince): ?array
+    {
+        $norm = $this->normalizeGeoToken($segment);
+        if ($norm === '') {
+            return null;
+        }
+
+        $index = self::compiledTownIndex();
+        $matchesPreferredProvince = static function (string $area, ?string $province): bool {
+            if ($province === null) {
+                return false;
+            }
+
+            return $area === $province
+                || ($province === 'Camarines Sur' && $area === 'Camarines Sur (Partido)');
+        };
+
+        // 1. Exact match (prefer matching province first)
+        $exactOther = null;
+        foreach ($index as $entry) {
+            if ($entry['token'] !== $norm) {
+                continue;
+            }
+            if ($matchesPreferredProvince($entry['area'], $preferredProvince)) {
+                return $entry;
+            }
+            if ($exactOther === null) {
+                $exactOther = $entry;
+            }
+        }
+        if ($exactOther !== null) {
+            return $exactOther;
+        }
+
+        // 2. Prefix match (longest token first) for entries like "Labo Police Station" or "Sorsogon City (Sentro)"
+        $prefixOther = null;
+        foreach ($index as $entry) {
+            if (! str_starts_with($norm, $entry['token'].' ')) {
+                continue;
+            }
+            if ($matchesPreferredProvince($entry['area'], $preferredProvince)) {
+                return $entry;
+            }
+            if ($prefixOther === null) {
+                $prefixOther = $entry;
             }
         }
 
-        return false;
+        return $prefixOther;
+    }
+
+    /**
+     * @return array<int, array{area: string, name: string, token: string}>
+     */
+    private static function compiledTownIndex(): array
+    {
+        if (self::$compiledTownIndex !== null) {
+            return self::$compiledTownIndex;
+        }
+
+        $entries = [];
+        foreach (self::TOWN_CATALOG as $row) {
+            $area = $row[0];
+            $canonical = $row[1];
+            $aliases = $row[2] ?? [];
+            $tokens = array_unique(array_merge([mb_strtolower(strtr($canonical, ['ñ' => 'n', 'Ñ' => 'n']))], $aliases));
+
+            foreach ($tokens as $tok) {
+                $cleanTok = trim((string) preg_replace('/\s+/', ' ', (string) preg_replace('/[.,()]+/', ' ', mb_strtolower($tok))));
+                if ($cleanTok === '') {
+                    continue;
+                }
+                $entries[] = [
+                    'area' => $area,
+                    'name' => $canonical,
+                    'token' => $cleanTok,
+                ];
+            }
+        }
+
+        usort($entries, static fn (array $a, array $b): int => strlen($b['token']) <=> strlen($a['token']));
+
+        self::$compiledTownIndex = $entries;
+
+        return self::$compiledTownIndex;
+    }
+
+    private function formatFallbackMunicipality(string $value): string
+    {
+        $trimmed = trim($value);
+        if ($trimmed !== '' && $trimmed === mb_strtolower($trimmed)) {
+            return mb_convert_case($trimmed, MB_CASE_TITLE, 'UTF-8');
+        }
+
+        return $trimmed;
     }
 
     private function containsTown(string $haystack, string $town): bool

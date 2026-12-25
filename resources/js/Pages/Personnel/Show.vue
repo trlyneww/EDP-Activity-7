@@ -9,6 +9,9 @@ import Input from '@/Components/ui/Input.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import ReceiptModal from '@/Components/Orders/ReceiptModal.vue';
+import IncomeTrendChart from '@/Components/Personnel/IncomeTrendChart.vue';
+import OrderMathDrawer from '@/Components/Personnel/OrderMathDrawer.vue';
+import RecordPayoutModal from '@/Components/Personnel/RecordPayoutModal.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { formatMonthLabel } from '@/lib/trendSeries';
 import { useConfirm } from '@/composables/useConfirm';
@@ -31,8 +34,10 @@ import {
     Mail,
     MapPin,
     Phone,
+    Plus,
     Receipt,
     Search,
+    Trash2,
     Truck,
     Users,
     Wallet,
@@ -43,9 +48,12 @@ const props = defineProps({
     person: { type: Object, required: true },
     summary: { type: Object, required: true },
     lifetime: { type: Object, required: true },
+    incomeTrends: { type: Object, default: () => ({ daily: [], weekly: [], monthly: [], yearly: [] }) },
     monthlyBreakdown: { type: Array, default: () => [] },
     commissionHistory: { type: Array, default: () => [] },
     tripHistory: { type: Array, default: () => [] },
+    payouts: { type: Array, default: () => [] },
+    allTimePayoutsCount: { type: Number, default: 0 },
     roles: { type: Array, default: () => ['sales_handler', 'driver', 'family_helper'] },
     filters: { type: Object, required: true },
 });
@@ -56,10 +64,49 @@ const dateFrom = ref(props.filters.date_from ?? '');
 const dateTo = ref(props.filters.date_to ?? '');
 const historyScope = ref('earned'); // 'earned' | 'pending' | 'all'
 const historySearch = ref('');
+const expandedOrderId = ref(null);
 const showAllMonths = ref(false);
 const receiptOrder = ref(null);
 const showEditModal = ref(false);
+const showPayoutModal = ref(false);
+const editingPayout = ref(null);
 const commissionPercent = ref(Number((Number(props.person.default_commission_rate ?? 0) * 100).toFixed(2)));
+
+const lockedPersonnelOptions = computed(() => [
+    {
+        id: props.person.id,
+        full_name: props.person.full_name,
+        role: props.person.role,
+        unpaid_balance: Number(props.lifetime.unpaid_balance ?? props.summary.unpaid_balance ?? 0),
+    },
+]);
+
+const openRecordPayout = () => {
+    editingPayout.value = null;
+    showPayoutModal.value = true;
+};
+
+const openEditPayout = (payout) => {
+    editingPayout.value = payout;
+    showPayoutModal.value = true;
+};
+
+const deletePayout = async (payout) => {
+    const ok = await confirmAction({
+        title: 'Delete Payout Record?',
+        message: `Remove payout of ${formatCurrency(payout.amount)} (${payout.payout_date})?`,
+        detail: `This amount will be added back to ${props.person.full_name}’s unpaid balance.`,
+        confirmText: 'Proceed',
+        cancelText: 'Cancel',
+        variant: 'destructive',
+    });
+    if (!ok) return;
+    router.delete(`/personnel/payouts/${payout.id}`, { preserveScroll: true });
+};
+
+const toggleOrderMath = (orderId) => {
+    expandedOrderId.value = expandedOrderId.value === orderId ? null : orderId;
+};
 
 const editForm = useForm({
     first_name: props.person.first_name ?? '',
@@ -170,49 +217,57 @@ const formatRatePct = (rate) => `${Number((Number(rate || 0) * 100).toFixed(1))}
 
 const formatMonth = (key) => (key === 'Undated' ? 'Undated Orders' : formatMonthLabel(key));
 
-const profileStats = computed(() => [
-    {
-        label: hasDateFilter.value ? 'Period Earnings' : 'Total Earnings',
-        mobileLabel: 'Earned',
-        value: formatCurrency(props.summary.total_earnings),
-        mobileValue: formatCompactCurrency(props.summary.total_earnings),
-        valueClass: 'text-primary',
-        desc: hasDateFilter.value
-            ? `All-time: ${formatCurrency(props.lifetime.total_earnings)}`
-            : 'Commissions + driver fees',
-        title: formatCurrency(props.summary.total_earnings),
-    },
-    {
-        label: 'Sales Commissions',
-        mobileLabel: 'Comm.',
-        value: formatCurrency(props.summary.commission_total),
-        mobileValue: formatCompactCurrency(props.summary.commission_total),
-        valueClass: 'text-info',
-        desc:
-            props.summary.pending_orders_count > 0
-                ? `${props.summary.orders_count} completed · ${props.summary.pending_orders_count} pending`
-                : `${props.summary.orders_count} completed order(s)`,
-        title: formatCurrency(props.summary.commission_total),
-    },
-    {
-        label: 'Driver Trip Fees',
-        mobileLabel: 'Trips',
-        value: formatCurrency(props.summary.driver_fee_total),
-        mobileValue: formatCompactCurrency(props.summary.driver_fee_total),
-        valueClass: 'text-warning',
-        desc: `${props.summary.trips_count} completed trip(s)`,
-        title: formatCurrency(props.summary.driver_fee_total),
-    },
-    {
-        label: 'Order Profit Handled',
-        mobileLabel: 'Profit',
-        value: formatCurrency(props.summary.eligible_profit),
-        mobileValue: formatCompactCurrency(props.summary.eligible_profit),
-        valueClass: 'text-base-content',
-        desc: `Net sales: ${formatCurrency(props.summary.net_sales)}`,
-        title: formatCurrency(props.summary.eligible_profit),
-    },
-]);
+const profileStats = computed(() => {
+    const primaryComm = Number(props.summary.primary_commission_total || 0);
+    const secondaryComm = Number(props.summary.secondary_commission_total || 0);
+    const commDesc =
+        secondaryComm > 0
+            ? `Primary ${formatCurrency(primaryComm)} · Assists ${formatCurrency(secondaryComm)}`
+            : props.summary.pending_orders_count > 0
+              ? `${props.summary.orders_count} completed · ${props.summary.pending_orders_count} pending`
+              : `${props.summary.orders_count} completed order(s)`;
+
+    return [
+        {
+            label: hasDateFilter.value ? 'Period Earnings' : 'Total Earnings',
+            mobileLabel: 'Earned',
+            value: formatCurrency(props.summary.total_earnings),
+            mobileValue: formatCompactCurrency(props.summary.total_earnings),
+            valueClass: 'text-primary',
+            desc: hasDateFilter.value
+                ? `All-time: ${formatCurrency(props.lifetime.total_earnings)}`
+                : 'Commissions + driver fees',
+            title: formatCurrency(props.summary.total_earnings),
+        },
+        {
+            label: 'Unpaid Balance',
+            mobileLabel: 'Unpaid',
+            value: formatCurrency(props.lifetime.unpaid_balance),
+            mobileValue: formatCompactCurrency(props.lifetime.unpaid_balance),
+            valueClass: Number(props.lifetime.unpaid_balance || 0) > 0 ? 'text-warning' : 'text-success',
+            desc: `All-time paid: ${formatCurrency(props.lifetime.total_paid)}`,
+            title: formatCurrency(props.lifetime.unpaid_balance),
+        },
+        {
+            label: 'Sales Commissions',
+            mobileLabel: 'Comm.',
+            value: formatCurrency(props.summary.commission_total),
+            mobileValue: formatCompactCurrency(props.summary.commission_total),
+            valueClass: 'text-info',
+            desc: commDesc,
+            title: formatCurrency(props.summary.commission_total),
+        },
+        {
+            label: 'Driver Trip Fees',
+            mobileLabel: 'Trips',
+            value: formatCurrency(props.summary.driver_fee_total),
+            mobileValue: formatCompactCurrency(props.summary.driver_fee_total),
+            valueClass: 'text-warning',
+            desc: `${props.summary.trips_count} completed trip(s)`,
+            title: formatCurrency(props.summary.driver_fee_total),
+        },
+    ];
+});
 
 const earnedCount = computed(() => props.commissionHistory.filter((r) => r.is_realized).length);
 const pendingCount = computed(() => props.commissionHistory.filter((r) => r.is_pending).length);
@@ -269,6 +324,11 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
 
         <template #actions>
             <div class="flex flex-wrap items-center gap-2">
+                <Button size="sm" @click="openRecordPayout">
+                    <Wallet class="w-4 h-4" />
+                    <span class="hidden sm:inline">Record Payout</span>
+                    <span class="sm:hidden">Pay</span>
+                </Button>
                 <a :href="exportCsvUrl" class="btn btn-sm btn-outline btn-primary gap-1.5">
                     <Download class="w-4 h-4" />
                     <span class="hidden sm:inline">Export CSV</span>
@@ -276,7 +336,8 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
                 </a>
                 <Button size="sm" variant="secondary" @click="openEdit">
                     <Edit3 class="w-4 h-4" />
-                    Edit Profile
+                    <span class="hidden sm:inline">Edit Profile</span>
+                    <span class="sm:hidden">Edit</span>
                 </Button>
             </div>
         </template>
@@ -376,6 +437,20 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
         </Card>
 
         <CompactStatStrip :items="profileStats" />
+
+        <!-- Income Breakdown Chart -->
+        <Card>
+            <template #header>
+                <div>
+                    <h2 class="text-sm font-bold text-base-content">Income Breakdown Chart</h2>
+                    <p class="text-xs text-base-content/65">
+                        Primary sales commissions, pick-up assists, and driver trip fees by delivery / pick-up date
+                    </p>
+                </div>
+            </template>
+
+            <IncomeTrendChart :trends="incomeTrends" default-period="monthly" />
+        </Card>
 
         <!-- Monthly Earnings Breakdown -->
         <Card v-if="monthlyBreakdown.length > 0">
@@ -506,69 +581,82 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
                     <div
                         v-for="row in filteredCommissionHistory"
                         :key="`mob-ord-${row.order_id}`"
-                        class="rounded-box border border-primary/20 bg-base-100 p-3 space-y-2 shadow-2xs"
+                        class="rounded-box border border-primary/20 bg-base-100 overflow-hidden shadow-2xs"
                     >
-                        <div class="flex items-start justify-between gap-2">
-                            <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="font-bold text-sm text-primary">#{{ row.order_id }}</span>
-                                    <span class="font-semibold text-sm text-base-content truncate">{{ row.customer_name }}</span>
+                        <div class="p-3 space-y-2 cursor-pointer" @click="toggleOrderMath(row.order_id)">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <span class="font-bold text-sm text-primary">#{{ row.order_id }}</span>
+                                        <span class="font-semibold text-sm text-base-content truncate">{{ row.customer_name }}</span>
+                                    </div>
+                                    <div class="text-[11px] text-base-content/65 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                        <span>{{ row.earned_date || row.ordered_at }}</span>
+                                        <span v-if="row.delivered_at" class="text-success font-medium">· Done {{ row.delivered_at }}</span>
+                                        <span>· {{ PRICE_TYPE_LABELS[row.price_type] ?? row.price_type }}</span>
+                                    </div>
                                 </div>
-                                <div class="text-[11px] text-base-content/65 mt-0.5 flex flex-wrap items-center gap-1.5">
-                                    <span>{{ row.ordered_at }}</span>
-                                    <span v-if="row.delivered_at" class="text-success font-medium">· Done {{ row.delivered_at }}</span>
-                                    <span>· {{ PRICE_TYPE_LABELS[row.price_type] ?? row.price_type }}</span>
+                                <div class="flex items-center gap-0.5 shrink-0">
+                                    <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        title="View Invoice"
+                                        @click.stop="receiptOrder = row.invoice_order"
+                                    >
+                                        <Receipt class="w-4 h-4" />
+                                    </Button>
+                                    <ChevronDown
+                                        :class="[
+                                            'w-4 h-4 text-base-content/60 transition-transform',
+                                            expandedOrderId === row.order_id ? 'rotate-180 text-primary' : '',
+                                        ]"
+                                    />
                                 </div>
                             </div>
-                            <Button
-                                size="xs"
-                                variant="ghost"
-                                title="View Invoice"
-                                class="shrink-0"
-                                @click="receiptOrder = row.invoice_order"
-                            >
-                                <Receipt class="w-4 h-4" />
-                            </Button>
+
+                            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <Badge :variant="ORDER_STATUS_BADGE_VARIANT[row.status] ?? 'default'">
+                                    {{ ORDER_STATUS_LABELS[row.status] ?? row.status }}
+                                </Badge>
+                                <Badge :variant="row.assignment_role === 'secondary' ? 'purple' : 'info'">
+                                    {{ row.assignment_role === 'secondary' ? '2nd Staff (Pick-up)' : 'Primary Handler' }}
+                                </Badge>
+                                <span v-if="row.co_staff_name" class="text-base-content/65 inline-flex items-center gap-1">
+                                    <Users class="w-3 h-3" />
+                                    w/ {{ row.co_staff_name }}
+                                </span>
+                            </div>
+
+                            <div class="grid grid-cols-3 gap-2 rounded-box bg-base-200/70 p-2 text-xs text-center tabular-nums">
+                                <div>
+                                    <div class="text-[10px] uppercase text-base-content/60">Order Profit</div>
+                                    <div class="font-semibold text-base-content">{{ formatCurrency(row.order_profit) }}</div>
+                                </div>
+                                <div>
+                                    <div class="text-[10px] uppercase text-base-content/60">Rate</div>
+                                    <div class="font-semibold text-base-content">{{ formatRatePct(row.commission_rate) }}</div>
+                                </div>
+                                <div>
+                                    <div class="text-[10px] uppercase text-base-content/60">
+                                        {{ row.is_realized ? 'Earned' : 'Pending' }}
+                                    </div>
+                                    <div
+                                        :class="[
+                                            'font-bold',
+                                            row.is_realized ? 'text-primary' : 'text-base-content/55',
+                                        ]"
+                                    >
+                                        {{ formatCurrency(row.commission_amount) }}
+                                    </div>
+                                    <div v-if="row.is_pending && row.projected_commission > 0" class="text-[10px] text-base-content/55">
+                                        Est. {{ formatCurrency(row.projected_commission) }}
+                                    </div>
+                                </div>
+                            </div>
                         </div>
 
-                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <Badge :variant="ORDER_STATUS_BADGE_VARIANT[row.status] ?? 'default'">
-                                {{ ORDER_STATUS_LABELS[row.status] ?? row.status }}
-                            </Badge>
-                            <Badge :variant="row.assignment_role === 'secondary' ? 'purple' : 'info'">
-                                {{ row.assignment_role === 'secondary' ? '2nd Staff (Pick-up)' : 'Primary Handler' }}
-                            </Badge>
-                            <span v-if="row.co_staff_name" class="text-base-content/65 inline-flex items-center gap-1">
-                                <Users class="w-3 h-3" />
-                                w/ {{ row.co_staff_name }}
-                            </span>
-                        </div>
-
-                        <div class="grid grid-cols-3 gap-2 rounded-box bg-base-200/70 p-2 text-xs text-center tabular-nums">
-                            <div>
-                                <div class="text-[10px] uppercase text-base-content/60">Order Profit</div>
-                                <div class="font-semibold text-base-content">{{ formatCurrency(row.order_profit) }}</div>
-                            </div>
-                            <div>
-                                <div class="text-[10px] uppercase text-base-content/60">Rate</div>
-                                <div class="font-semibold text-base-content">{{ formatRatePct(row.commission_rate) }}</div>
-                            </div>
-                            <div>
-                                <div class="text-[10px] uppercase text-base-content/60">
-                                    {{ row.is_realized ? 'Earned' : 'Pending' }}
-                                </div>
-                                <div
-                                    :class="[
-                                        'font-bold',
-                                        row.is_realized ? 'text-primary' : 'text-base-content/55',
-                                    ]"
-                                >
-                                    {{ formatCurrency(row.commission_amount) }}
-                                </div>
-                                <div v-if="row.is_pending && row.projected_commission > 0" class="text-[10px] text-base-content/55">
-                                    Est. {{ formatCurrency(row.projected_commission) }}
-                                </div>
-                            </div>
+                        <div v-if="expandedOrderId === row.order_id" class="px-3 pb-3">
+                            <OrderMathDrawer :row="row" @view-invoice="receiptOrder = $event" />
                         </div>
                     </div>
                 </div>
@@ -586,66 +674,82 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
                                 <th class="text-right">Order Profit</th>
                                 <th class="text-right">Rate</th>
                                 <th class="text-right">Commission</th>
-                                <th class="text-right">Invoice</th>
+                                <th class="text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="row in filteredCommissionHistory" :key="row.order_id">
-                                <td class="whitespace-nowrap">
-                                    <div class="font-bold text-primary">#{{ row.order_id }}</div>
-                                    <div class="text-[11px] text-base-content/65">{{ row.ordered_at }}</div>
-                                    <div v-if="row.delivered_at" class="text-[11px] text-success font-medium">
-                                        Done: {{ row.delivered_at }}
-                                    </div>
-                                </td>
-                                <td>
-                                    <div class="font-semibold text-base-content">{{ row.customer_name }}</div>
-                                    <div class="text-[11px] text-base-content/65">
-                                        {{ PRICE_TYPE_LABELS[row.price_type] ?? row.price_type }}
-                                        <span v-if="row.total_qty > 0"> · {{ row.total_qty }} plant(s)</span>
-                                    </div>
-                                </td>
-                                <td class="text-xs">
-                                    <Badge :variant="row.assignment_role === 'secondary' ? 'purple' : 'info'">
-                                        {{ row.assignment_role === 'secondary' ? '2nd Staff (Pick-up)' : 'Primary Handler' }}
-                                    </Badge>
-                                    <div v-if="row.co_staff_name" class="text-[11px] text-base-content/65 mt-0.5">
-                                        w/ {{ row.co_staff_name }}
-                                    </div>
-                                </td>
-                                <td class="whitespace-nowrap">
-                                    <Badge :variant="ORDER_STATUS_BADGE_VARIANT[row.status] ?? 'default'">
-                                        {{ ORDER_STATUS_LABELS[row.status] ?? row.status }}
-                                    </Badge>
-                                </td>
-                                <td class="text-right tabular-nums whitespace-nowrap">
-                                    {{ formatCurrency(row.net_total) }}
-                                </td>
-                                <td class="text-right font-medium tabular-nums whitespace-nowrap">
-                                    {{ formatCurrency(row.order_profit) }}
-                                </td>
-                                <td class="text-right text-xs tabular-nums whitespace-nowrap">
-                                    {{ formatRatePct(row.commission_rate) }}
-                                </td>
-                                <td class="text-right whitespace-nowrap tabular-nums">
-                                    <div :class="['font-bold', row.is_realized ? 'text-primary' : 'text-base-content/50']">
-                                        {{ formatCurrency(row.commission_amount) }}
-                                    </div>
-                                    <div v-if="row.is_pending && row.projected_commission > 0" class="text-[11px] text-base-content/55">
-                                        Pending (Est. {{ formatCurrency(row.projected_commission) }})
-                                    </div>
-                                </td>
-                                <td class="text-right">
-                                    <Button
-                                        size="xs"
-                                        variant="ghost"
-                                        title="View Invoice"
-                                        @click="receiptOrder = row.invoice_order"
-                                    >
-                                        <Receipt class="w-3.5 h-3.5" />
-                                    </Button>
-                                </td>
-                            </tr>
+                            <template v-for="row in filteredCommissionHistory" :key="row.order_id">
+                                <tr
+                                    class="cursor-pointer hover:bg-base-200/80 transition-colors"
+                                    @click="toggleOrderMath(row.order_id)"
+                                >
+                                    <td class="whitespace-nowrap">
+                                        <div class="font-bold text-primary">#{{ row.order_id }}</div>
+                                        <div class="text-[11px] text-base-content/65">{{ row.ordered_at }}</div>
+                                        <div v-if="row.delivered_at" class="text-[11px] text-success font-medium">
+                                            Done: {{ row.delivered_at }}
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <div class="font-semibold text-base-content">{{ row.customer_name }}</div>
+                                        <div class="text-[11px] text-base-content/65">
+                                            {{ PRICE_TYPE_LABELS[row.price_type] ?? row.price_type }}
+                                            <span v-if="row.total_qty > 0"> · {{ row.total_qty }} plant(s)</span>
+                                        </div>
+                                    </td>
+                                    <td class="text-xs">
+                                        <Badge :variant="row.assignment_role === 'secondary' ? 'purple' : 'info'">
+                                            {{ row.assignment_role === 'secondary' ? '2nd Staff (Pick-up)' : 'Primary Handler' }}
+                                        </Badge>
+                                        <div v-if="row.co_staff_name" class="text-[11px] text-base-content/65 mt-0.5">
+                                            w/ {{ row.co_staff_name }}
+                                        </div>
+                                    </td>
+                                    <td class="whitespace-nowrap">
+                                        <Badge :variant="ORDER_STATUS_BADGE_VARIANT[row.status] ?? 'default'">
+                                            {{ ORDER_STATUS_LABELS[row.status] ?? row.status }}
+                                        </Badge>
+                                    </td>
+                                    <td class="text-right tabular-nums whitespace-nowrap">
+                                        {{ formatCurrency(row.net_total) }}
+                                    </td>
+                                    <td class="text-right font-medium tabular-nums whitespace-nowrap">
+                                        {{ formatCurrency(row.order_profit) }}
+                                    </td>
+                                    <td class="text-right text-xs tabular-nums whitespace-nowrap">
+                                        {{ formatRatePct(row.commission_rate) }}
+                                    </td>
+                                    <td class="text-right whitespace-nowrap tabular-nums">
+                                        <div :class="['font-bold', row.is_realized ? 'text-primary' : 'text-base-content/50']">
+                                            {{ formatCurrency(row.commission_amount) }}
+                                        </div>
+                                        <div v-if="row.is_pending && row.projected_commission > 0" class="text-[11px] text-base-content/55">
+                                            Pending (Est. {{ formatCurrency(row.projected_commission) }})
+                                        </div>
+                                    </td>
+                                    <td class="text-right whitespace-nowrap space-x-0.5">
+                                        <Button
+                                            size="xs"
+                                            variant="ghost"
+                                            title="View Invoice"
+                                            @click.stop="receiptOrder = row.invoice_order"
+                                        >
+                                            <Receipt class="w-3.5 h-3.5" />
+                                        </Button>
+                                        <ChevronDown
+                                            :class="[
+                                                'w-4 h-4 text-base-content/60 inline-block transition-transform',
+                                                expandedOrderId === row.order_id ? 'rotate-180 text-primary' : '',
+                                            ]"
+                                        />
+                                    </td>
+                                </tr>
+                                <tr v-if="expandedOrderId === row.order_id" class="bg-base-200/40">
+                                    <td colspan="9" class="p-3">
+                                        <OrderMathDrawer :row="row" @view-invoice="receiptOrder = $event" />
+                                    </td>
+                                </tr>
+                            </template>
                         </tbody>
                     </table>
                 </div>
@@ -738,6 +842,88 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
             </template>
         </Card>
 
+        <!-- Payout History -->
+        <Card>
+            <template #header>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <Wallet class="w-4 h-4 text-primary shrink-0" />
+                        <h2 class="text-sm font-bold text-base-content">Payout History</h2>
+                        <Badge variant="outline">{{ payouts.length }}</Badge>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <span class="text-xs text-base-content/70">
+                            Unpaid:
+                            <strong :class="Number(lifetime.unpaid_balance || 0) > 0 ? 'text-warning' : 'text-success'">
+                                {{ formatCurrency(lifetime.unpaid_balance) }}
+                            </strong>
+                        </span>
+                        <Button size="xs" @click="openRecordPayout">
+                            <Plus class="w-3.5 h-3.5" />
+                            Record Payout
+                        </Button>
+                    </div>
+                </div>
+            </template>
+
+            <div v-if="payouts.length === 0" class="py-8 text-center text-sm text-base-content/60">
+                No payouts recorded for {{ person.full_name }} in this period yet.
+            </div>
+
+            <template v-else>
+                <div class="md:hidden space-y-2">
+                    <div
+                        v-for="p in payouts"
+                        :key="`mob-pay-${p.id}`"
+                        class="rounded-box border border-primary/20 bg-base-100 p-3 space-y-1.5"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-semibold text-sm text-base-content">{{ p.payout_date }}</span>
+                            <span class="font-bold text-primary tabular-nums">{{ formatCurrency(p.amount) }}</span>
+                        </div>
+                        <div v-if="p.notes" class="text-xs text-base-content/75">{{ p.notes }}</div>
+                        <div class="flex justify-end gap-1 pt-1 border-t border-base-200">
+                            <Button size="xs" variant="ghost" title="Edit payout" @click="openEditPayout(p)">
+                                <Edit3 class="w-3.5 h-3.5" />
+                            </Button>
+                            <Button size="xs" variant="ghost" title="Delete payout" @click="deletePayout(p)">
+                                <Trash2 class="w-3.5 h-3.5 text-error" />
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="hidden md:block overflow-x-auto">
+                    <table class="table table-zebra table-sm w-full">
+                        <thead>
+                            <tr class="text-xs uppercase tracking-wider text-base-content/70">
+                                <th>Payout Date</th>
+                                <th>Note</th>
+                                <th class="text-right">Amount Paid</th>
+                                <th class="text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody class="tabular-nums">
+                            <tr v-for="p in payouts" :key="p.id">
+                                <td class="whitespace-nowrap font-medium">{{ p.payout_date }}</td>
+                                <td class="text-xs text-base-content/75">{{ p.notes || '—' }}</td>
+                                <td class="text-right font-bold text-primary">{{ formatCurrency(p.amount) }}</td>
+                                <td class="text-right whitespace-nowrap space-x-1">
+                                    <Button size="xs" variant="ghost" title="Edit payout" @click="openEditPayout(p)">
+                                        <Edit3 class="w-3.5 h-3.5" />
+                                    </Button>
+                                    <Button size="xs" variant="ghost" title="Delete payout" @click="deletePayout(p)">
+                                        <Trash2 class="w-3.5 h-3.5 text-error" />
+                                    </Button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </template>
+        </Card>
+
         <!-- Edit Personnel Modal -->
         <div v-if="showEditModal" class="modal modal-open modal-bottom sm:modal-middle">
             <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-primary/25 space-y-4">
@@ -820,6 +1006,14 @@ const showTripsSection = computed(() => props.person.role === 'driver' || props.
             </div>
             <div class="modal-backdrop" @click="showEditModal = false" />
         </div>
+
+        <RecordPayoutModal
+            :open="showPayoutModal"
+            :editing-payout="editingPayout"
+            :personnel-options="lockedPersonnelOptions"
+            :locked-personnel-id="person.id"
+            @close="showPayoutModal = false; editingPayout = null"
+        />
 
         <ReceiptModal :order="receiptOrder" @close="receiptOrder = null" />
     </AppLayout>

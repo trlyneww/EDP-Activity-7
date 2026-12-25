@@ -401,4 +401,219 @@ class PersonnelTest extends TestCase
         $this->assertStringNotContainsString("#{$oNov->id}", $csvContent);
         $this->assertStringNotContainsString("#{$oPending->id}", $csvContent);
     }
+
+    public function test_income_breakdown_completion_date_grouping_math_items_and_payout_tracking(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+
+        $seller = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+        $assistant = Personnel::create([
+            'first_name' => 'CJ',
+            'last_name' => 'Tuazon',
+            'role' => 'family_helper',
+            'default_commission_rate' => 0.05,
+            'status' => 'active',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Kuya',
+            'last_name' => 'Orgo',
+            'role' => 'driver',
+            'default_commission_rate' => 0.0,
+            'default_trip_fee' => 1000,
+            'status' => 'active',
+        ]);
+
+        $class = Classification::create(['name' => 'Fruit']);
+        $mango = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Mango',
+            'price' => 300,
+            'cost_price' => 100,
+            'stock_quantity' => 50,
+        ]);
+        $customer = Customer::create(['first_name' => 'Liza', 'last_name' => 'Reyes', 'lead_status' => 'converted']);
+
+        // Order 1: ordered 2026-11-29, delivered 2026-12-02 -> MUST group into 2026-12!
+        // Gross = 4*300 = 1200, disc = 100, ship = 50 -> net = 1150, cost = 400 -> profit = 750
+        // Primary (10%) = 75, Secondary (5%) = 37.50
+        $oCrossMonth = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $seller->id,
+            'secondary_personnel_id' => $assistant->id,
+            'ordered_at' => '2026-11-29',
+            'delivered_at' => '2026-12-02',
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'order_discount' => 100,
+            'shipping_fee' => 50,
+            'commission_rate' => 0.10,
+            'commission_amount' => 75,
+            'secondary_commission_rate' => 0.05,
+            'secondary_commission_amount' => 37.50,
+        ]);
+        $oCrossMonth->items()->create([
+            'plant_id' => $mango->id,
+            'quantity' => 4,
+            'unit_price' => 300,
+            'cost_price' => 100,
+        ]);
+
+        // Order 2: older delivered order with delivered_at = null -> falls back to ordered_at (2026-11-10)
+        // Gross = 2*300 = 600, cost = 200 -> profit = 400 -> Primary (10%) = 40
+        $oLegacy = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $seller->id,
+            'ordered_at' => '2026-11-10',
+            'delivered_at' => null,
+            'status' => 'delivered',
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 40,
+        ]);
+        $oLegacy->items()->create([
+            'plant_id' => $mango->id,
+            'quantity' => 2,
+            'unit_price' => 300,
+            'cost_price' => 100,
+        ]);
+
+        // Completed driver trip on 2026-12-02 -> 1000
+        \App\Models\Delivery::create([
+            'delivery_date' => '2026-12-02',
+            'area' => 'Albay',
+            'personnel_id' => $driver->id,
+            'driver_fee' => 1000,
+            'other_expenses' => 0,
+            'status' => 'completed',
+        ]);
+
+        // 1. Income Breakdown filtered to December includes cross-month order + driver trip, excludes Nov fallback order
+        $this->actingAs($user)
+            ->get('/personnel?tab=breakdown&date_from=2026-12-01&date_to=2026-12-31')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Personnel/Index')
+                ->where('activeTab', 'breakdown')
+                ->where('incomeBreakdown.summary.primary_commission', 75)
+                ->where('incomeBreakdown.summary.secondary_commission', 37.5)
+                ->where('incomeBreakdown.summary.driver_fee', 1000)
+                ->where('incomeBreakdown.summary.total_earnings', 1112.5)
+                // All-time unpaid balance still includes Nov fallback order (40) -> 1152.5 total!
+                ->where('incomeBreakdown.summary.unpaid_balance', 1152.5)
+                ->has('incomeBreakdown.trends.monthly', 1)
+                ->where('incomeBreakdown.trends.monthly.0.month', '2026-12')
+                ->where('incomeBreakdown.trends.monthly.0.primary_commission', 75)
+                ->where('incomeBreakdown.trends.monthly.0.secondary_commission', 37.5)
+                ->where('incomeBreakdown.trends.monthly.0.driver_fee', 1000)
+                ->has('incomeBreakdown.order_entries', 2)
+                ->where('incomeBreakdown.order_entries.0.earned_date', '2026-12-02')
+                ->where('incomeBreakdown.order_entries.0.math_items.0.plant_name', 'Mango')
+                ->where('incomeBreakdown.order_entries.0.math_items.0.line_sales', 1200)
+                ->where('incomeBreakdown.order_entries.0.math_items.0.line_cost', 400)
+                ->where('incomeBreakdown.order_entries.0.math_items.0.line_profit', 800)
+            );
+
+        // 2. Capture Dashboard & Reports net_profit before payout (must remain identical after payout)
+        $dashBefore = $this->actingAs($user)->get('/')->viewData('page')['props']['analytics']['kpis']['net_profit'];
+        $repBefore = $this->actingAs($user)->get('/reports')->viewData('page')['props']['summary']['net_profit'];
+
+        // 3. Reject overpayment beyond seller's all-time unpaid balance (75 + 40 = 115)
+        $this->actingAs($user)
+            ->post('/personnel/payouts', [
+                'personnel_id' => $seller->id,
+                'payout_date' => '2026-12-25',
+                'amount' => 116,
+                'notes' => 'Too high',
+            ])
+            ->assertSessionHasErrors('amount');
+        $this->assertDatabaseCount('personnel_payouts', 0);
+
+        // 4. Record partial payout of 50 for seller -> unpaid balance drops to 65
+        $this->actingAs($user)
+            ->post('/personnel/payouts', [
+                'personnel_id' => $seller->id,
+                'payout_date' => '2026-12-25',
+                'amount' => 50,
+                'notes' => 'Cash advance settled',
+            ])
+            ->assertSessionHas('success');
+
+        $payout = \App\Models\PersonnelPayout::firstOrFail();
+        $this->assertDatabaseCount('expenses', 0);
+
+        // Dashboard and Reports net_profit are completely unaffected by recording payouts
+        $dashAfter = $this->actingAs($user)->get('/')->viewData('page')['props']['analytics']['kpis']['net_profit'];
+        $repAfter = $this->actingAs($user)->get('/reports')->viewData('page')['props']['summary']['net_profit'];
+        $this->assertEquals($dashBefore, $dashAfter);
+        $this->assertEquals($repBefore, $repAfter);
+
+        // 5. Verify date-filtered profile still shows true all-time unpaid balance (65)
+        $this->actingAs($user)
+            ->get("/personnel/{$seller->id}?date_from=2026-12-01&date_to=2026-12-31")
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('summary.total_earnings', 75)
+                ->where('summary.period_paid', 50)
+                ->where('lifetime.total_earnings', 115)
+                ->where('lifetime.total_paid', 50)
+                ->where('lifetime.unpaid_balance', 65)
+                ->has('payouts', 1)
+                ->has('incomeTrends.daily', 1)
+                ->where('incomeTrends.daily.0.date', '2026-12-02')
+                ->where('incomeTrends.daily.0.primary_commission', 75)
+            );
+
+        // 6. Reject editing payout to exceed true available balance (115), then allow editing to 115 (full pay)
+        $this->actingAs($user)
+            ->put("/personnel/payouts/{$payout->id}", [
+                'personnel_id' => $seller->id,
+                'payout_date' => '2026-12-25',
+                'amount' => 120,
+                'notes' => 'Still too high',
+            ])
+            ->assertSessionHasErrors('amount');
+
+        $this->actingAs($user)
+            ->put("/personnel/payouts/{$payout->id}", [
+                'personnel_id' => $seller->id,
+                'payout_date' => '2026-12-25',
+                'amount' => 115,
+                'notes' => 'Full settlement',
+            ])
+            ->assertSessionHas('success');
+
+        $this->actingAs($user)
+            ->get("/personnel/{$seller->id}")
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('lifetime.total_paid', 115)
+                ->where('lifetime.unpaid_balance', 0)
+            );
+
+        // 7. Delete payout restores full unpaid balance (115)
+        $this->actingAs($user)
+            ->delete("/personnel/payouts/{$payout->id}")
+            ->assertSessionHas('success');
+
+        $this->actingAs($user)
+            ->get("/personnel/{$seller->id}")
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('lifetime.total_paid', 0)
+                ->where('lifetime.unpaid_balance', 115)
+                ->has('payouts', 0)
+            );
+    }
 }
