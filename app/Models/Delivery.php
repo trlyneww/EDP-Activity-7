@@ -65,4 +65,9 @@ class Delivery extends Model
     {
         return $this->hasMany(Expense::class);
     }
+
+    public function plantLosses(): HasMany
+    {
+        return $this->hasMany(PlantLoss::class);
+    }
 }

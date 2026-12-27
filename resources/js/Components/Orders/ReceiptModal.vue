@@ -202,13 +202,23 @@ const handleExportPng = async (mode) => {
                         <tr v-for="item in order.items" :key="item.id" class="border-b border-slate-100">
                             <td class="py-3 px-3.5 font-semibold text-slate-800">
                                 {{ formatInvoicePlantLabel(item.plant_name, item.plant_size) }}
-                                <span v-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
+                                <span
+                                    v-if="item.is_freebie"
+                                    class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold uppercase tracking-wide align-middle"
+                                >
+                                    Freebie
+                                </span>
+                                <span v-else-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
                                     Bulk disc -{{ formatCurrency(item.item_discount) }}/ea
                                 </span>
                             </td>
                             <td class="py-3 px-3.5 text-center text-slate-700">{{ item.quantity }}</td>
-                            <td class="py-3 px-3.5 text-right text-slate-700 whitespace-nowrap">{{ formatCurrency(item.unit_price) }}</td>
-                            <td class="py-3 px-3.5 text-right font-bold text-slate-900 whitespace-nowrap">{{ formatCurrency(item.line_total) }}</td>
+                            <td class="py-3 px-3.5 text-right text-slate-700 whitespace-nowrap">
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.unit_price) }}
+                            </td>
+                            <td class="py-3 px-3.5 text-right font-bold text-slate-900 whitespace-nowrap">
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.line_total) }}
+                            </td>
                         </tr>
                     </tbody>
                 </table>
@@ -339,14 +349,24 @@ const handleExportPng = async (mode) => {
                         <tr v-for="item in order.items" :key="item.id" class="border-b border-slate-100">
                             <td class="py-2.5 px-3 font-semibold text-slate-800">
                                 {{ formatInvoicePlantLabel(item.plant_name, item.plant_size) }}
-                                <span v-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
+                                <span
+                                    v-if="item.is_freebie"
+                                    class="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold uppercase tracking-wide align-middle"
+                                >
+                                    Freebie
+                                </span>
+                                <span v-else-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
                                     Bulk disc -{{ formatCurrency(item.item_discount) }}/ea
                                 </span>
                             </td>
                             <td class="py-2.5 px-3 text-center text-slate-700">{{ item.quantity }}</td>
                             <td class="py-2.5 px-3 text-right text-slate-600 whitespace-nowrap">{{ formatCurrency(item.cost_price) }}</td>
-                            <td class="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">{{ formatCurrency(item.unit_price) }}</td>
-                            <td class="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">{{ formatCurrency(item.line_total) }}</td>
+                            <td class="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.unit_price) }}
+                            </td>
+                            <td class="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.line_total) }}
+                            </td>
                             <td
                                 :class="[
                                     'py-2.5 px-3 text-right font-bold whitespace-nowrap',

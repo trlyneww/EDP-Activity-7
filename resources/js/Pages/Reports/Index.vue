@@ -14,6 +14,7 @@ import RevenueChart from '@/Components/Dashboard/RevenueChart.vue';
 import SalesTrendChart from '@/Components/Reports/SalesTrendChart.vue';
 import RestockAnalyticsTab from '@/Components/Reports/RestockAnalyticsTab.vue';
 import DeliveryAnalyticsTab from '@/Components/Reports/DeliveryAnalyticsTab.vue';
+import PlantLossAnalyticsTab from '@/Components/Reports/PlantLossAnalyticsTab.vue';
 import { PRICE_TYPE_LABELS } from '@/lib/statusStyles';
 import { TREND_PERIOD_OPTIONS, normalizeTrendSeries } from '@/lib/trendSeries';
 import {
@@ -45,6 +46,7 @@ const props = defineProps({
     reportTypes: { type: Array, required: true },
     restockAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, bySupplier: [], topPlants: [] }) },
     deliveryAnalytics: { type: Object, default: () => ({ summary: {}, trends: {}, byArea: [], bySource: [], plantRevenueBySource: [], recentTrips: [] }) },
+    plantLossAnalytics: { type: Object, default: () => ({ summary: {}, byLocation: [], topPlants: [], recentLosses: [] }) },
     activeTab: { type: String, default: 'sales' },
     filters: { type: Object, required: true },
 });
@@ -53,7 +55,7 @@ const dateFrom = ref(props.filters.date_from ?? '');
 const dateTo = ref(props.filters.date_to ?? '');
 const status = ref(props.filters.status || 'delivered');
 const restockMode = ref(props.filters.restock_mode || 'all');
-const currentTab = ref(['sales', 'restocks', 'deliveries'].includes(props.activeTab) ? props.activeTab : 'sales');
+const currentTab = ref(['sales', 'restocks', 'deliveries', 'losses'].includes(props.activeTab) ? props.activeTab : 'sales');
 const generatingType = ref(null);
 const showExportMenu = ref(false);
 
@@ -66,7 +68,7 @@ watch(
     () => props.activeTab,
     (next) => {
         showExportMenu.value = false;
-        if (['sales', 'restocks', 'deliveries'].includes(next)) {
+        if (['sales', 'restocks', 'deliveries', 'losses'].includes(next)) {
             currentTab.value = next;
         }
     },
@@ -235,6 +237,7 @@ const salesReportStats = computed(() => [
             `Comm ${formatCurrency(props.summary.commissions)}`,
             Number(props.summary.delivery_costs || 0) > 0 ? `Deliv ${formatCurrency(props.summary.delivery_costs)}` : null,
             Number(props.summary.general_expenses || 0) > 0 ? `Gen. Exp ${formatCurrency(props.summary.general_expenses)}` : null,
+            Number(props.summary.delivery_plant_losses || 0) > 0 ? `Deliv Loss ${formatCurrency(props.summary.delivery_plant_losses)}` : null,
         ].filter(Boolean).join(' · '),
         icon: Award,
         iconClass: 'text-accent',
@@ -359,7 +362,9 @@ const visibleExports = computed(() =>
                         ? 'Restocks & Suppliers Reports'
                         : currentTab === 'deliveries'
                           ? 'Delivery Trips Reports'
-                          : 'Sales & Profit Reports'
+                          : currentTab === 'losses'
+                            ? 'Plant Losses Reports'
+                            : 'Sales & Profit Reports'
                 }}
             </h1>
         </template>
@@ -388,6 +393,13 @@ const visibleExports = computed(() =>
                     >
                         Deliveries
                     </button>
+                    <button
+                        type="button"
+                        :class="['btn btn-xs sm:btn-sm join-item', currentTab === 'losses' ? 'btn-primary' : 'btn-ghost bg-base-200']"
+                        @click="currentTab = 'losses'; applyFilters()"
+                    >
+                        Losses
+                    </button>
                 </div>
 
                 <div class="relative shrink-0">
@@ -406,6 +418,17 @@ const visibleExports = computed(() =>
                     >
                         <FileSpreadsheet class="w-3.5 h-3.5" />
                         <span>{{ generatingType === 'Restock Report' ? 'Generating...' : 'Export CSV' }}</span>
+                    </Button>
+
+                    <Button
+                        v-else-if="currentTab === 'losses'"
+                        size="sm"
+                        variant="outline"
+                        :disabled="generatingType === 'Plant Losses Report'"
+                        @click="generateReport('Plant Losses Report')"
+                    >
+                        <FileSpreadsheet class="w-3.5 h-3.5" />
+                        <span>{{ generatingType === 'Plant Losses Report' ? 'Generating...' : 'Export CSV' }}</span>
                     </Button>
 
                     <template v-else>
@@ -514,6 +537,26 @@ const visibleExports = computed(() =>
 
         <template v-if="currentTab === 'sales'">
         <CompactStatStrip :items="salesReportStats" />
+        <div
+            v-if="Number(summary.nursery_plant_losses || 0) > 0 || Number(summary.delivery_plant_losses || 0) > 0"
+            class="rounded-box border border-base-300 bg-base-100 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span v-if="Number(summary.delivery_plant_losses || 0) > 0" class="text-base-content/80">
+                    Delivery Losses (deducted from profit): <strong class="text-warning">{{ formatCurrency(summary.delivery_plant_losses) }}</strong> ({{ summary.delivery_plant_loss_units }} unit(s))
+                </span>
+                <span v-if="Number(summary.nursery_plant_losses || 0) > 0" class="text-base-content/80">
+                    Nursery Losses (tracked separately): <strong class="text-error">{{ formatCurrency(summary.nursery_plant_losses) }}</strong> ({{ summary.nursery_plant_loss_units }} unit(s))
+                </span>
+            </div>
+            <button
+                type="button"
+                class="link link-primary font-semibold"
+                @click="currentTab = 'losses'; applyFilters()"
+            >
+                View Plant Losses
+            </button>
+        </div>
 
         <Card>
             <template #header>
@@ -934,11 +977,16 @@ const visibleExports = computed(() =>
         />
 
         <DeliveryAnalyticsTab
-            v-else
+            v-else-if="currentTab === 'deliveries'"
             :analytics="deliveryAnalytics"
             :generating-type="generatingType"
             @export-deliveries="generateReport('Delivery Trips Report')"
             @export-revenue-sheet="generateReport('Delivery Revenue Sheet')"
+        />
+
+        <PlantLossAnalyticsTab
+            v-else
+            :analytics="plantLossAnalytics"
         />
 
         <Card>

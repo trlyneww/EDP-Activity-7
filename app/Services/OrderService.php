@@ -70,11 +70,17 @@ class OrderService
                 /** @var Plant $plant */
                 $plant = $plants->get((int) $item['plant_id']);
                 $qty = (int) $item['quantity'];
-                $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
-                    ? (float) $item['unit_price']
-                    : $this->resolveUnitPrice($plant, $priceType);
-                $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
-                $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
+                $isFreebie = ! empty($item['is_freebie']);
+                if ($isFreebie) {
+                    $itemDiscount = 0.0;
+                    $unitPrice = 0.0;
+                } else {
+                    $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
+                        ? (float) $item['unit_price']
+                        : $this->resolveUnitPrice($plant, $priceType);
+                    $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
+                    $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
+                }
                 $fallbackCost = $plant->cost_price !== null ? (float) $plant->cost_price : 0.0;
 
                 if ($shouldDeductStock) {
@@ -100,6 +106,7 @@ class OrderService
                     'stock_deducted_qty' => $deductedQty,
                     'unit_price' => $unitPrice,
                     'item_discount' => round($itemDiscount, 2),
+                    'is_freebie' => $isFreebie,
                     'cost_price' => $costPrice,
                     'allocations' => $allocations,
                 ];
@@ -154,6 +161,7 @@ class OrderService
                     'stock_deducted_qty' => $item['stock_deducted_qty'],
                     'unit_price' => $item['unit_price'],
                     'item_discount' => $item['item_discount'],
+                    'is_freebie' => $item['is_freebie'],
                     'cost_price' => $item['cost_price'],
                 ]);
 
@@ -267,11 +275,17 @@ class OrderService
                     /** @var Plant $plant */
                     $plant = $plants->get((int) $item['plant_id']);
                     $qty = (int) $item['quantity'];
-                    $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
-                        ? (float) $item['unit_price']
-                        : $this->resolveUnitPrice($plant, $priceType);
-                    $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
-                    $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
+                    $isFreebie = ! empty($item['is_freebie']);
+                    if ($isFreebie) {
+                        $itemDiscount = 0.0;
+                        $unitPrice = 0.0;
+                    } else {
+                        $baseUnitPrice = isset($item['unit_price']) && $item['unit_price'] !== ''
+                            ? (float) $item['unit_price']
+                            : $this->resolveUnitPrice($plant, $priceType);
+                        $itemDiscount = max(0.0, (float) ($item['item_discount'] ?? 0));
+                        $unitPrice = max(0.0, round($baseUnitPrice - $itemDiscount, 2));
+                    }
                     $fallbackCost = $plant->cost_price !== null ? (float) $plant->cost_price : 0.0;
 
                     if ($shouldDeductStock) {
@@ -299,6 +313,7 @@ class OrderService
                         'stock_deducted_qty' => $deductedQty,
                         'unit_price' => $unitPrice,
                         'item_discount' => round($itemDiscount, 2),
+                        'is_freebie' => $isFreebie,
                         'cost_price' => $costPrice,
                     ]);
 
@@ -572,7 +587,7 @@ class OrderService
             $priceTypeChangedToPickup = false;
             if ($status === 'will_pickup' && $order->price_type !== 'pickup') {
                 foreach ($order->items as $item) {
-                    if (! $item->plant) {
+                    if (! $item->plant || $item->is_freebie) {
                         continue;
                     }
                     $baseUnit = $this->resolveUnitPrice($item->plant, 'pickup');

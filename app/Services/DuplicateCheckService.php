@@ -163,6 +163,7 @@ class DuplicateCheckService
             $orderItemsArr = $order->items->map(fn (OrderItem $i) => [
                 'plant_id' => (int) $i->plant_id,
                 'quantity' => (int) $i->quantity,
+                'is_freebie' => (bool) $i->is_freebie,
             ])->all();
 
             $orderSignature = $this->buildItemsSignature($orderItemsArr);
@@ -191,7 +192,7 @@ class DuplicateCheckService
             $summary = $order->items->isEmpty()
                 ? 'No plants yet'
                 : $order->items
-                    ->map(fn (OrderItem $i) => "{$i->quantity}× ".($i->plant?->name ?? 'Plant'))
+                    ->map(fn (OrderItem $i) => "{$i->quantity}× ".($i->plant?->name ?? 'Plant').($i->is_freebie ? ' (Freebie)' : ''))
                     ->take(3)
                     ->implode(', ')
                     .($order->items->count() > 3 ? ' +'.($order->items->count() - 3).' more' : '');
@@ -227,7 +228,8 @@ class DuplicateCheckService
             if ($pid <= 0 || $qty <= 0) {
                 continue;
             }
-            $grouped[$pid] = ($grouped[$pid] ?? 0) + $qty;
+            $key = "{$pid}:".(! empty($item['is_freebie']) ? '1' : '0');
+            $grouped[$key] = ($grouped[$key] ?? 0) + $qty;
         }
 
         if ($grouped === []) {
@@ -236,8 +238,8 @@ class DuplicateCheckService
 
         ksort($grouped);
         $parts = [];
-        foreach ($grouped as $pid => $qty) {
-            $parts[] = "{$pid}:{$qty}";
+        foreach ($grouped as $key => $qty) {
+            $parts[] = "{$key}:{$qty}";
         }
 
         return implode('|', $parts);

@@ -16,6 +16,7 @@ import {
     Receipt,
     Store,
     Trash2,
+    TrendingDown,
     Truck,
     Users,
     Wallet,
@@ -46,6 +47,7 @@ const quickExpenseForm = useForm({
 });
 
 const tripExpenses = computed(() => props.trip?.expenses ?? []);
+const tripPlantLosses = computed(() => props.trip?.plant_losses ?? []);
 
 watch(
     () => props.trip?.id,
@@ -251,6 +253,9 @@ const exportSummaryCsv = () => {
     }
     lines.push(['Driver Fee', (-Number(t.driver_fee || 0)).toFixed(2)].map(csvCell).join(','));
     lines.push(['Other Trip Expenses', (-Number(t.other_expenses || 0)).toFixed(2)].map(csvCell).join(','));
+    if (Number(t.plant_losses_cost || 0) > 0) {
+        lines.push(['Dead Plants on Trip', (-Number(t.plant_losses_cost || 0)).toFixed(2)].map(csvCell).join(','));
+    }
     lines.push(['Actual Net Profit', Number(t.total_profit || 0).toFixed(2)].map(csvCell).join(','));
 
     if (tripExpenses.value.length > 0) {
@@ -742,6 +747,16 @@ const printSummary = () => {
                                 </span>
                             </div>
 
+                            <div v-if="Number(trip.plant_losses_cost || 0) > 0" class="flex items-center justify-between gap-2">
+                                <span class="text-base-content/80">
+                                    Dead Plants on Trip
+                                    <span class="text-[11px] text-base-content/60">({{ trip.plant_losses_units }} plant(s))</span>
+                                </span>
+                                <span class="font-semibold text-error tabular-nums">
+                                    -{{ formatCurrency(trip.plant_losses_cost) }}
+                                </span>
+                            </div>
+
                             <div class="divider my-1" />
 
                             <div class="flex items-baseline justify-between gap-2">
@@ -877,6 +892,31 @@ const printSummary = () => {
                                                 <Trash2 class="w-3.5 h-3.5" />
                                             </button>
                                         </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div v-if="tripPlantLosses.length > 0" class="pt-2 border-t border-base-200 space-y-2">
+                                <span class="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-error">
+                                    <TrendingDown class="w-3.5 h-3.5" />
+                                    Dead Plants on Trip ({{ tripPlantLosses.length }})
+                                </span>
+                                <div class="space-y-1.5">
+                                    <div
+                                        v-for="loss in tripPlantLosses"
+                                        :key="loss.id"
+                                        class="rounded-field border border-error/25 bg-error/5 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                        <div class="min-w-0">
+                                            <div class="font-semibold text-base-content truncate">{{ loss.items_summary }}</div>
+                                            <div class="text-[11px] text-base-content/65">
+                                                {{ loss.lost_at }}
+                                                <template v-if="loss.notes"> · {{ loss.notes }}</template>
+                                            </div>
+                                        </div>
+                                        <span class="font-bold text-error tabular-nums shrink-0">
+                                            -{{ formatCurrency(loss.total_cost) }}
+                                        </span>
                                     </div>
                                 </div>
                             </div>

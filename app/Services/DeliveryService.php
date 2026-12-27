@@ -489,14 +489,17 @@ class DeliveryService
                 'orders.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'orders.personnel:id,first_name,last_name,role,default_commission_rate',
                 'orders.secondaryPersonnel:id,first_name,last_name,role,default_commission_rate',
-                'orders.items.plant:id,name,price,cost_price,stock_quantity',
+                'orders.items.plant:id,name,size,price,cost_price,stock_quantity',
                 'deliveryOrderItems.order.customer:id,first_name,last_name,fb_name,contact_no,address,landmark',
                 'deliveryOrderItems.order.personnel:id,first_name,last_name,role,default_commission_rate',
                 'deliveryOrderItems.order.secondaryPersonnel:id,first_name,last_name,role,default_commission_rate',
-                'deliveryOrderItems.order.items.plant:id,name,price,cost_price,stock_quantity',
-                'deliveryOrderItems.plant:id,name,price,cost_price,stock_quantity',
+                'deliveryOrderItems.order.items.plant:id,name,size,price,cost_price,stock_quantity',
+                'deliveryOrderItems.orderItem:id,quantity,delivered_quantity,item_discount,is_freebie',
+                'deliveryOrderItems.plant:id,name,size,price,cost_price,stock_quantity',
                 'expenses.category:id,name',
                 'expenses.user:id,name,username',
+                'plantLosses.items.plant:id,name,size',
+                'plantLosses.user:id,name,username',
             ])
             ->orderByDesc('delivery_date')
             ->orderByDesc('id')
@@ -589,11 +592,15 @@ class DeliveryService
 
                 $sheet = $this->buildTripRevenueSheet($delivery);
 
+                $linkedLosses = $delivery->plantLosses->where('location', 'delivery');
+                $plantLossesCost = round((float) $linkedLosses->sum('total_cost'), 2);
+                $plantLossesUnits = (int) $linkedLosses->sum('total_units');
+
                 $driverFee = round((float) ($delivery->driver_fee ?? 0), 2);
                 $otherExpenses = round((float) ($delivery->other_expenses ?? 0), 2);
                 $totalDeliveryCosts = round($driverFee + $otherExpenses, 2);
                 $grossProfitBeforeDelivery = round($totalRevenue - $totalPlantCost, 2);
-                $totalProfit = round($totalRevenue - $totalPlantCost - $totalDeliveryCosts, 2);
+                $totalProfit = round($totalRevenue - $totalPlantCost - $totalDeliveryCosts - $plantLossesCost, 2);
 
                 return [
                     'id' => $delivery->id,
@@ -606,6 +613,8 @@ class DeliveryService
                     'driver_role' => $delivery->personnel?->role,
                     'driver_fee' => $driverFee,
                     'other_expenses' => $otherExpenses,
+                    'plant_losses_cost' => $plantLossesCost,
+                    'plant_losses_units' => $plantLossesUnits,
                     'total_delivery_costs' => $totalDeliveryCosts,
                     'status' => $delivery->status,
                     'notes' => $delivery->notes,
@@ -633,6 +642,22 @@ class DeliveryService
                             'amount' => round((float) $e->amount, 2),
                             'description' => $e->description,
                             'logged_by' => $e->user?->name ?? $e->user?->username,
+                        ])
+                        ->values()
+                        ->all(),
+                    'plant_losses' => $linkedLosses
+                        ->sortByDesc('id')
+                        ->sortByDesc('lost_at')
+                        ->map(fn ($loss): array => [
+                            'id' => $loss->id,
+                            'lost_at' => $loss->lost_at,
+                            'total_units' => (int) $loss->total_units,
+                            'total_cost' => round((float) $loss->total_cost, 2),
+                            'notes' => $loss->notes,
+                            'logged_by' => $loss->user?->name ?? $loss->user?->username,
+                            'items_summary' => $loss->items
+                                ->map(fn ($li) => "{$li->quantity}× ".($li->plant?->name ?? "Plant #{$li->plant_id}"))
+                                ->implode(', '),
                         ])
                         ->values()
                         ->all(),
@@ -1723,6 +1748,7 @@ class DeliveryService
                 'id' => $di->order_item_id,
                 'plant_id' => $di->plant_id,
                 'plant_name' => $di->plant?->name ?? 'Unknown Plant',
+                'plant_size' => $di->plant?->size,
                 'quantity' => $qty,
                 'ordered_quantity' => (int) ($di->orderItem?->quantity ?? $qty),
                 'delivered_quantity' => (int) ($di->orderItem?->delivered_quantity ?? $qty),
@@ -1732,6 +1758,7 @@ class DeliveryService
                 'cost_price' => $uCost,
                 'own_cost_price' => (float) ($di->plant?->cost_price ?? 0),
                 'item_discount' => round((float) ($di->orderItem?->item_discount ?? 0), 2),
+                'is_freebie' => (bool) ($di->orderItem?->is_freebie ?? false),
                 'line_total' => round($uPrice * $qty, 2),
             ];
         })->values()->all();
@@ -1877,6 +1904,7 @@ class DeliveryService
                     'id' => $item->id,
                     'plant_id' => $item->plant_id,
                     'plant_name' => $item->plant?->name ?? 'Unknown Plant',
+                    'plant_size' => $item->plant?->size,
                     'quantity' => $qty,
                     'delivered_quantity' => $deliv,
                     'remaining_quantity' => $rem,
@@ -1885,6 +1913,7 @@ class DeliveryService
                     'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
                     'own_cost_price' => (float) ($item->plant?->cost_price ?? 0),
                     'item_discount' => round((float) ($item->item_discount ?? 0), 2),
+                    'is_freebie' => (bool) $item->is_freebie,
                     'line_total' => round($uPrice * $qty, 2),
                 ];
             })->values()->all(),

@@ -501,13 +501,19 @@ const formatCurrency = (value) =>
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-semibold text-base-content truncate">{{ item.plant_name }}</span>
                                     <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                    <span v-if="item.is_freebie" class="badge badge-accent badge-xs font-bold uppercase">Freebie</span>
                                 </div>
                                 <div class="text-base-content/65">
-                                    {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
-                                    <span v-if="item.item_discount > 0" class="text-accent">(-{{ formatCurrency(item.item_discount) }}/ea)</span>
+                                    <template v-if="item.is_freebie">{{ item.quantity }} × Free</template>
+                                    <template v-else>
+                                        {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
+                                        <span v-if="item.item_discount > 0" class="text-accent">(-{{ formatCurrency(item.item_discount) }}/ea)</span>
+                                    </template>
                                 </div>
                             </div>
-                            <div class="font-semibold text-primary shrink-0">{{ formatCurrency(item.line_total) }}</div>
+                            <div :class="['font-semibold shrink-0', item.is_freebie ? 'text-accent' : 'text-primary']">
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.line_total) }}
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -674,12 +680,16 @@ const formatCurrency = (value) =>
                                                 <div class="flex flex-wrap items-center gap-1.5">
                                                     <span class="font-semibold text-base-content">{{ item.plant_name }}</span>
                                                     <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                                    <span v-if="item.is_freebie" class="badge badge-accent badge-xs font-bold uppercase">Freebie</span>
                                                 </div>
                                                 <div class="text-base-content/65">
-                                                    {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
-                                                    <span v-if="item.item_discount > 0" class="text-accent font-medium">
-                                                        (disc -{{ formatCurrency(item.item_discount) }}/ea)
-                                                    </span>
+                                                    <template v-if="item.is_freebie">{{ item.quantity }} × Free</template>
+                                                    <template v-else>
+                                                        {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
+                                                        <span v-if="item.item_discount > 0" class="text-accent font-medium">
+                                                            (disc -{{ formatCurrency(item.item_discount) }}/ea)
+                                                        </span>
+                                                    </template>
                                                 </div>
                                                 <div v-if="item.lot_allocations?.length" class="mt-1 flex flex-wrap gap-1">
                                                     <span
@@ -691,7 +701,9 @@ const formatCurrency = (value) =>
                                                     </span>
                                                 </div>
                                             </div>
-                                            <div class="font-semibold text-primary">{{ formatCurrency(item.line_total) }}</div>
+                                            <div :class="['font-semibold', item.is_freebie ? 'text-accent' : 'text-primary']">
+                                                {{ item.is_freebie ? 'FREE' : formatCurrency(item.line_total) }}
+                                            </div>
                                         </div>
                                     </div>
                                 </td>

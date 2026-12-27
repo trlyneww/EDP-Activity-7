@@ -142,6 +142,9 @@ const selectStatus = (status) => {
                     <template v-if="analytics.kpis.total_general_expenses > 0">
                         · Gen. Exp {{ formatCurrency(analytics.kpis.total_general_expenses) }}
                     </template>
+                    <template v-if="analytics.kpis.total_delivery_plant_losses > 0">
+                        · Deliv Loss {{ formatCurrency(analytics.kpis.total_delivery_plant_losses) }}
+                    </template>
                 </div>
             </div>
 
@@ -168,6 +171,9 @@ const selectStatus = (status) => {
                 </div>
                 <div class="text-[10px] text-base-content/65 truncate">
                     {{ analytics.kpis.total_plants }} types · {{ analytics.kpis.low_stock_count }} low
+                    <template v-if="analytics.kpis.total_nursery_plant_losses > 0">
+                        · Loss {{ formatCurrency(analytics.kpis.total_nursery_plant_losses) }}
+                    </template>
                 </div>
             </div>
         </div>
@@ -210,6 +216,9 @@ const selectStatus = (status) => {
                     <template v-if="analytics.kpis.total_general_expenses > 0">
                         · Gen. Exp {{ formatCurrency(analytics.kpis.total_general_expenses) }}
                     </template>
+                    <template v-if="analytics.kpis.total_delivery_plant_losses > 0">
+                        · Deliv Loss {{ formatCurrency(analytics.kpis.total_delivery_plant_losses) }}
+                    </template>
                 </div>
             </div>
 
@@ -238,6 +247,9 @@ const selectStatus = (status) => {
                 </div>
                 <div class="stat-desc text-base-content/65">
                     {{ analytics.kpis.total_plants }} varieties · {{ analytics.kpis.low_stock_count }} low · {{ analytics.kpis.total_customers }} customers
+                    <template v-if="analytics.kpis.total_nursery_plant_losses > 0">
+                        · Nursery loss {{ formatCurrency(analytics.kpis.total_nursery_plant_losses) }} ({{ analytics.kpis.total_nursery_plant_loss_units }})
+                    </template>
                 </div>
             </div>
         </div>

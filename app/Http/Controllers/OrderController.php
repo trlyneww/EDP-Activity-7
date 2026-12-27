@@ -205,6 +205,7 @@ class OrderController extends Controller
                         'remaining_quantity' => max(0, $qty - $deliv),
                         'unit_price' => $finalUnit,
                         'item_discount' => round($itemDisc, 2),
+                        'is_freebie' => (bool) $item->is_freebie,
                         'base_unit_price' => round($finalUnit + $itemDisc, 2),
                         'cost_price' => (float) ($item->cost_price ?? $item->plant?->cost_price ?? 0),
                         'stock_quantity' => (int) ($item->plant?->stock_quantity ?? 0),

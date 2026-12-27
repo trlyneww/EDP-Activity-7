@@ -56,6 +56,11 @@ class Plant extends Model
         return $this->hasMany(RestockItem::class);
     }
 
+    public function plantLossItems(): HasMany
+    {
+        return $this->hasMany(PlantLossItem::class);
+    }
+
     public function supplierPrices(): HasMany
     {
         return $this->hasMany(SupplierPlantPrice::class);

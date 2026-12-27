@@ -7,6 +7,7 @@ use App\Models\Delivery;
 use App\Models\ExportHistory;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\PlantLoss;
 use App\Models\Restock;
 use App\Services\DeliveryService;
 use App\Services\ReportService;
@@ -33,7 +34,7 @@ class ReportController extends Controller
     public function index(Request $request, ReportService $reports): Response
     {
         $rawTab = (string) $request->query('tab', 'sales');
-        $activeTab = in_array($rawTab, ['sales', 'restocks', 'deliveries'], true) ? $rawTab : 'sales';
+        $activeTab = in_array($rawTab, ['sales', 'restocks', 'deliveries', 'losses'], true) ? $rawTab : 'sales';
 
         $data = $reports->getReportData(
             dateFrom: trim((string) $request->query('date_from', '')),
@@ -53,7 +54,7 @@ class ReportController extends Controller
     public function generate(Request $request, ReportService $reports): RedirectResponse
     {
         $validated = $request->validate([
-            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report', 'Restock Report', 'Delivery Trips Report', 'Delivery Revenue Sheet'])],
+            'report_type' => ['required', Rule::in([...self::REPORT_TYPES, 'Sales Trend Report', 'Restock Report', 'Delivery Trips Report', 'Delivery Revenue Sheet', 'Plant Losses Report'])],
             'date_from' => ['nullable', 'string', 'max:30'],
             'date_to' => ['nullable', 'string', 'max:30'],
             'status' => ['nullable', 'string', 'max:40'],
@@ -76,6 +77,7 @@ class ReportController extends Controller
             'Restock Report' => $this->buildRestockCsv($validated['date_from'] ?? '', $validated['date_to'] ?? '', $restockMode),
             'Delivery Trips Report' => $this->buildDeliveryTripsCsv($validated['date_from'] ?? '', $validated['date_to'] ?? ''),
             'Delivery Revenue Sheet' => $this->buildDeliveryRevenueSheetCsv(app(DeliveryService::class), $validated['date_from'] ?? '', $validated['date_to'] ?? ''),
+            'Plant Losses Report' => $this->buildPlantLossesCsv($validated['date_from'] ?? '', $validated['date_to'] ?? ''),
             default => $this->buildReportCsv($type, $validated['date_from'] ?? '', $validated['date_to'] ?? '', $status),
         };
 
@@ -403,6 +405,54 @@ class ReportController extends Controller
                     $row['total_cost'],
                     $row['sub_profit'],
                     $row['margin_pct'],
+                ]);
+            }
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return $csv;
+    }
+
+    private function buildPlantLossesCsv(string $dateFrom, string $dateTo): string
+    {
+        $losses = PlantLoss::query()
+            ->with(['user:id,name', 'delivery:id,delivery_date,area', 'items.plant.classification'])
+            ->when($dateFrom !== '', fn ($q) => $q->where('lost_at', '>=', $dateFrom))
+            ->when($dateTo !== '', fn ($q) => $q->where('lost_at', '<=', $dateTo))
+            ->orderByDesc('lost_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $handle = fopen('php://temp', 'r+');
+        fputcsv($handle, [
+            'Loss ID', 'Date', 'Location', 'Delivery Trip', 'Mode',
+            'Plant', 'Size', 'Classification', 'Qty Lost',
+            'Unit Cost (PHP)', 'Total Loss (PHP)', 'Recorded By', 'Notes',
+        ]);
+
+        foreach ($losses as $loss) {
+            $modeLabel = $loss->stock_applied ? 'Stock Subtracted' : 'History Only';
+            $tripLabel = $loss->delivery ? "Trip #{$loss->delivery->id} ({$loss->delivery->area})" : '';
+            $locLabel = ucfirst((string) $loss->location);
+
+            foreach ($loss->items as $item) {
+                fputcsv($handle, [
+                    $loss->id,
+                    $loss->lost_at,
+                    $locLabel,
+                    $tripLabel,
+                    $modeLabel,
+                    $item->plant?->name ?? "Plant #{$item->plant_id}",
+                    $item->plant?->size ?? '',
+                    $item->plant?->classification?->name ?? 'Uncategorized',
+                    (int) $item->quantity,
+                    round((float) $item->unit_cost, 2),
+                    round((float) $item->line_total, 2),
+                    $loss->user?->name ?? '',
+                    $loss->notes ?? '',
                 ]);
             }
         }

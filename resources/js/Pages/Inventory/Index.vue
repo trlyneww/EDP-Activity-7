@@ -9,11 +9,12 @@ import Input from '@/Components/ui/Input.vue';
 import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import BulkRestockPanel from '@/Components/Inventory/BulkRestockPanel.vue';
+import PlantLossesPanel from '@/Components/Inventory/PlantLossesPanel.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
 import { PLANT_SIZES, normalizePlantSize, plantSizeBadgeClass } from '@/lib/plantSize';
 import { useConfirm } from '@/composables/useConfirm';
 import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
-import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle, Info } from 'lucide-vue-next';
+import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle, Info, TrendingDown, Sprout, Truck } from 'lucide-vue-next';
 
 const props = defineProps({
     plants: { type: Object, required: true },
@@ -24,6 +25,9 @@ const props = defineProps({
     activeTab: { type: String, default: 'catalog' },
     allPlants: { type: Array, default: () => [] },
     restocks: { type: Array, default: () => [] },
+    plantLosses: { type: Array, default: () => [] },
+    lossSummary: { type: Object, default: () => ({}) },
+    deliveryTripOptions: { type: Array, default: () => [] },
     suppliers: { type: Array, default: () => [] },
     supplierCatalogSuggestions: { type: Array, default: () => [] },
 });
@@ -37,11 +41,12 @@ const getTodayLocal = () => {
 };
 
 const todayDate = getTodayLocal();
-const currentTab = ref(props.activeTab === 'restocks' ? 'restocks' : 'catalog');
+const normalizeInventoryTab = (tab) => (['restocks', 'losses'].includes(tab) ? tab : 'catalog');
+const currentTab = ref(normalizeInventoryTab(props.activeTab));
 watch(
     () => props.activeTab,
     (next) => {
-        currentTab.value = next === 'restocks' ? 'restocks' : 'catalog';
+        currentTab.value = normalizeInventoryTab(next);
     },
 );
 
@@ -57,6 +62,7 @@ const { confirmAction } = useConfirm();
 const showPlantModal = ref(false);
 const editingPlantId = ref(null);
 const restockPlant = ref(null);
+const lossPlant = ref(null);
 const showClassModal = ref(false);
 const expandedLotsPlantId = ref(null);
 
@@ -133,6 +139,72 @@ const onSingleSupplierChange = () => {
 const isSingleRestockPastDate = computed(
     () => Boolean(restockForm.restocked_at) && restockForm.restocked_at < todayDate,
 );
+
+const lossForm = useForm({
+    quantity: 1,
+    lost_at: todayDate,
+    location: 'nursery',
+    delivery_id: '',
+    stock_lot_id: '',
+    unit_cost: '',
+    stock_applied: true,
+    notes: '',
+});
+
+const openRecordLoss = (plant) => {
+    lossPlant.value = plant;
+    lossForm.clearErrors();
+    lossForm.quantity = 1;
+    lossForm.lost_at = todayDate;
+    lossForm.location = 'nursery';
+    lossForm.delivery_id = '';
+    lossForm.stock_lot_id = '';
+    lossForm.unit_cost = plant.cost_price !== null && plant.cost_price !== undefined ? Number(plant.cost_price) : '';
+    lossForm.stock_applied = Number(plant.stock_quantity || 0) > 0;
+    lossForm.notes = '';
+};
+
+const submitRecordLoss = async () => {
+    if (!lossPlant.value) return;
+
+    const qty = Math.max(1, Number.parseInt(lossForm.quantity || 1, 10) || 1);
+    const available = Math.max(0, Number(lossPlant.value.stock_quantity || 0));
+    if (lossForm.stock_applied && qty > available) {
+        lossForm.setError('quantity', `Only ${available} unit(s) currently in stock. Reduce quantity or uncheck stock subtraction for past history.`);
+        return;
+    }
+
+    const locLabel = lossForm.location === 'delivery' ? 'Delivery' : 'Nursery';
+    const ok = await confirmAction({
+        title: `Record ${locLabel} Plant Loss?`,
+        message: `Record ${qty} dead unit(s) of '${lossPlant.value.name}' (${lossForm.lost_at || todayDate})?`,
+        detail: lossForm.stock_applied
+            ? `This will subtract ${qty} unit(s) from current stock.${lossForm.location === 'delivery' ? ' Delivery losses reduce Net Profit.' : ' Nursery losses are tracked separately.'}`
+            : 'Past history only — current stock will remain unchanged.',
+        confirmText: 'Record Loss',
+        cancelText: 'Cancel',
+        variant: 'warning',
+    });
+    if (!ok) return;
+
+    lossForm
+        .transform((d) => ({
+            quantity: qty,
+            lost_at: d.lost_at || todayDate,
+            location: d.location,
+            delivery_id: d.location === 'delivery' && d.delivery_id ? Number(d.delivery_id) : null,
+            stock_lot_id: d.stock_applied && d.stock_lot_id ? Number(d.stock_lot_id) : null,
+            unit_cost: !d.stock_applied && d.unit_cost !== '' && d.unit_cost !== null ? Number(d.unit_cost) : null,
+            stock_applied: Boolean(d.stock_applied),
+            notes: d.notes?.trim() || null,
+        }))
+        .post(`/inventory/${lossPlant.value.id}/loss`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                lossPlant.value = null;
+            },
+        });
+};
 
 const classForm = useForm({
     name: '',
@@ -374,7 +446,13 @@ const inventoryStats = computed(() => [
     <AppLayout>
         <template #header>
             <h1 class="font-display text-base sm:text-lg uppercase text-primary truncate">
-                {{ currentTab === 'restocks' ? 'Bulk Restock' : 'Plant Catalog' }}
+                {{
+                    currentTab === 'restocks'
+                        ? 'Bulk Restock'
+                        : currentTab === 'losses'
+                          ? 'Plant Losses'
+                          : 'Plant Catalog'
+                }}
             </h1>
         </template>
 
@@ -400,6 +478,15 @@ const inventoryStats = computed(() => [
             :restocks="restocks"
             :suppliers="suppliers"
             :supplier-catalog-suggestions="supplierCatalogSuggestions"
+        />
+
+        <PlantLossesPanel
+            v-else-if="currentTab === 'losses'"
+            :plants="allPlants"
+            :classifications="classifications"
+            :plant-losses="plantLosses"
+            :loss-summary="lossSummary"
+            :delivery-trip-options="deliveryTripOptions"
         />
 
         <template v-else>
@@ -508,6 +595,10 @@ const inventoryStats = computed(() => [
                             <PackagePlus class="w-3.5 h-3.5 text-primary" />
                             Restock
                         </Button>
+                        <Button size="xs" variant="outline" title="Record Dead Plant Loss" @click="openRecordLoss(plant)">
+                            <TrendingDown class="w-3.5 h-3.5 text-error" />
+                            Loss
+                        </Button>
                         <Button size="xs" variant="ghost" title="Edit" @click="openEditPlant(plant)">
                             <Edit3 class="w-4 h-4" />
                         </Button>
@@ -570,6 +661,9 @@ const inventoryStats = computed(() => [
                                 <td class="text-right whitespace-nowrap space-x-1">
                                     <Button size="xs" variant="ghost" title="Restock" @click="openRestock(plant)">
                                         <PackagePlus class="w-3.5 h-3.5 text-primary" />
+                                    </Button>
+                                    <Button size="xs" variant="ghost" title="Record Loss" @click="openRecordLoss(plant)">
+                                        <TrendingDown class="w-3.5 h-3.5 text-error" />
                                     </Button>
                                     <Button size="xs" variant="ghost" title="Edit" @click="openEditPlant(plant)">
                                         <Edit3 class="w-3.5 h-3.5" />
@@ -818,6 +912,124 @@ const inventoryStats = computed(() => [
                 </form>
             </div>
             <div class="modal-backdrop" @click="restockPlant = null" />
+        </div>
+
+        <div v-if="lossPlant" class="modal modal-open modal-bottom sm:modal-middle">
+            <div class="modal-box max-w-md max-h-[90dvh] overflow-y-auto bg-base-100 text-base-content border border-error/30 space-y-4">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <h3 class="font-display text-base uppercase text-error">Record Loss · {{ lossPlant.name }}</h3>
+                        <p class="text-xs text-base-content/65">
+                            Current stock: <strong>{{ lossPlant.stock_quantity }}</strong>
+                            <span v-if="lossPlant.size"> · {{ lossPlant.size }}</span>
+                        </p>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-xs btn-square" @click="lossPlant = null">
+                        <X class="w-4 h-4" />
+                    </button>
+                </div>
+
+                <form class="space-y-3" @submit.prevent="submitRecordLoss">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Dead Qty</legend>
+                            <Input
+                                v-model.number="lossForm.quantity"
+                                type="number"
+                                min="1"
+                                :max="lossForm.stock_applied ? Math.max(1, lossPlant.stock_quantity) : undefined"
+                                required
+                            />
+                            <p v-if="lossForm.errors.quantity" class="mt-1 text-xs text-error">{{ lossForm.errors.quantity }}</p>
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Date</legend>
+                            <Input v-model="lossForm.lost_at" type="date" required />
+                        </fieldset>
+                    </div>
+
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">Where It Died</legend>
+                        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-box bg-base-200 border border-base-300">
+                            <button
+                                type="button"
+                                :class="['btn btn-xs sm:btn-sm gap-1.5', lossForm.location === 'nursery' ? 'btn-primary' : 'btn-ghost text-base-content/75']"
+                                @click="lossForm.location = 'nursery'; lossForm.delivery_id = ''"
+                            >
+                                <Sprout class="w-3.5 h-3.5" />
+                                Nursery
+                            </button>
+                            <button
+                                type="button"
+                                :class="['btn btn-xs sm:btn-sm gap-1.5', lossForm.location === 'delivery' ? 'btn-warning' : 'btn-ghost text-base-content/75']"
+                                @click="lossForm.location = 'delivery'"
+                            >
+                                <Truck class="w-3.5 h-3.5" />
+                                Delivery
+                            </button>
+                        </div>
+                    </fieldset>
+
+                    <fieldset v-if="lossForm.location === 'delivery'" class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">Delivery Trip (optional)</legend>
+                        <select v-model="lossForm.delivery_id" class="select select-sm w-full bg-base-100 border-primary/30">
+                            <option value="">Not linked to a specific trip</option>
+                            <option v-for="t in deliveryTripOptions" :key="t.id" :value="String(t.id)">
+                                {{ t.label }}
+                            </option>
+                        </select>
+                        <p class="mt-1 text-[11px] text-base-content/65">
+                            Subtracted from Net Profit without reducing staff commissions.
+                        </p>
+                    </fieldset>
+
+                    <fieldset v-if="lossForm.stock_applied && lossPlant.stock_lots?.length > 1" class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">Supplier Batch (optional)</legend>
+                        <select v-model="lossForm.stock_lot_id" class="select select-sm w-full bg-base-100 border-primary/30">
+                            <option value="">Auto — Oldest batch first (FIFO)</option>
+                            <option v-for="lot in lossPlant.stock_lots" :key="lot.id" :value="String(lot.id)">
+                                {{ lot.source_label }} ({{ lot.remaining_qty }} left @ {{ formatCurrency(lot.unit_cost) }})
+                            </option>
+                        </select>
+                    </fieldset>
+
+                    <fieldset v-if="!lossForm.stock_applied" class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">Unit Cost (₱)</legend>
+                        <Input v-model.number="lossForm.unit_cost" type="number" step="0.01" min="0" />
+                    </fieldset>
+
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold">Notes (optional)</legend>
+                        <Input v-model="lossForm.notes" placeholder="Optional note" />
+                    </fieldset>
+
+                    <label class="flex items-start gap-2.5 rounded-box border border-base-300 bg-base-200 px-3 py-2 cursor-pointer">
+                        <input
+                            v-model="lossForm.stock_applied"
+                            type="checkbox"
+                            class="checkbox checkbox-primary checkbox-sm mt-0.5"
+                            :disabled="lossPlant.stock_quantity <= 0"
+                        />
+                        <span class="text-xs leading-snug">
+                            <span class="block font-semibold text-base-content">Also subtract quantity from current stock</span>
+                            <span v-if="lossPlant.stock_quantity <= 0" class="block text-warning">
+                                Current stock is 0 — saving as past history only.
+                            </span>
+                            <span v-else class="block text-base-content/70">Uncheck for past history-only entry.</span>
+                        </span>
+                    </label>
+
+                    <p v-if="lossForm.errors.items" class="text-xs text-error">{{ lossForm.errors.items }}</p>
+
+                    <div class="modal-action">
+                        <Button variant="outline" @click="lossPlant = null">Cancel</Button>
+                        <Button type="submit" variant="destructive" :disabled="lossForm.processing">
+                            {{ lossForm.stock_applied ? 'Record Loss' : 'Log Past Loss' }}
+                        </Button>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-backdrop" @click="lossPlant = null" />
         </div>
 
         <div v-if="showClassModal" class="modal modal-open modal-bottom sm:modal-middle">

@@ -28,6 +28,7 @@ import {
     Package,
     PackagePlus,
     TrendingUp,
+    TrendingDown,
     Zap,
     Send,
     X,
@@ -196,7 +197,7 @@ const navItems = [
                 href: '/inventory',
                 match: (url) => {
                     const { pathname, tab } = parsePathAndTab(url);
-                    return pathname.startsWith('/inventory') && tab !== 'restocks';
+                    return pathname.startsWith('/inventory') && tab !== 'restocks' && tab !== 'losses';
                 },
                 icon: Package,
             },
@@ -208,6 +209,15 @@ const navItems = [
                     return pathname.startsWith('/inventory') && tab === 'restocks';
                 },
                 icon: PackagePlus,
+            },
+            {
+                label: 'Plant Losses',
+                href: '/inventory?tab=losses',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/inventory') && tab === 'losses';
+                },
+                icon: TrendingDown,
             },
         ],
     },
@@ -247,7 +257,7 @@ const navItems = [
                 href: '/reports',
                 match: (url) => {
                     const { pathname, tab } = parsePathAndTab(url);
-                    return pathname.startsWith('/reports') && tab !== 'restocks' && tab !== 'deliveries';
+                    return pathname.startsWith('/reports') && !['restocks', 'deliveries', 'losses'].includes(tab);
                 },
                 icon: TrendingUp,
             },
@@ -268,6 +278,15 @@ const navItems = [
                     return pathname.startsWith('/reports') && tab === 'deliveries';
                 },
                 icon: Truck,
+            },
+            {
+                label: 'Plant Losses',
+                href: '/reports?tab=losses',
+                match: (url) => {
+                    const { pathname, tab } = parsePathAndTab(url);
+                    return pathname.startsWith('/reports') && tab === 'losses';
+                },
+                icon: TrendingDown,
             },
         ],
     },

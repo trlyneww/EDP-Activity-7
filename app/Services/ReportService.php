@@ -6,6 +6,8 @@ use App\Http\Controllers\OrderController;
 use App\Models\Delivery;
 use App\Models\ExportHistory;
 use App\Models\OrderItem;
+use App\Models\PlantLoss;
+use App\Models\PlantLossItem;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
@@ -129,7 +131,22 @@ class ReportService
                 ->sum('amount')
             : 0.0;
 
-        $netProfit = $net - $cost - $commissions - $totalDeliveryCosts - $generalExpenses;
+        $lossTotalsByLoc = $status === 'delivered'
+            ? DB::table('plant_losses')
+                ->when($dateFrom !== '', fn ($q) => $q->where('lost_at', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('lost_at', '<=', $dateTo))
+                ->selectRaw('location, COALESCE(SUM(total_units), 0) as units, COALESCE(SUM(total_cost), 0) as cost')
+                ->groupBy('location')
+                ->get()
+                ->keyBy('location')
+            : collect();
+        $deliveryPlantLosses = (float) ($lossTotalsByLoc->get('delivery')->cost ?? 0);
+        $deliveryPlantLossUnits = (int) ($lossTotalsByLoc->get('delivery')->units ?? 0);
+        $nurseryPlantLosses = (float) ($lossTotalsByLoc->get('nursery')->cost ?? 0);
+        $nurseryPlantLossUnits = (int) ($lossTotalsByLoc->get('nursery')->units ?? 0);
+        $totalPlantLosses = $deliveryPlantLosses + $nurseryPlantLosses;
+
+        $netProfit = $net - $cost - $commissions - $totalDeliveryCosts - $generalExpenses - $deliveryPlantLosses;
 
         $trends = $this->buildMultiPeriodTrends($applyOrderFilters, $status, $dateFrom, $dateTo);
 
@@ -309,6 +326,11 @@ class ReportService
                 'other_expenses' => round($totalOtherExpenses, 2),
                 'delivery_costs' => round($totalDeliveryCosts, 2),
                 'general_expenses' => round($generalExpenses, 2),
+                'delivery_plant_losses' => round($deliveryPlantLosses, 2),
+                'delivery_plant_loss_units' => $deliveryPlantLossUnits,
+                'nursery_plant_losses' => round($nurseryPlantLosses, 2),
+                'nursery_plant_loss_units' => $nurseryPlantLossUnits,
+                'total_plant_losses' => round($totalPlantLosses, 2),
                 'net_profit' => round($netProfit, 2),
                 'avg_order_value' => $orderCount > 0 ? round($net / $orderCount, 2) : 0.0,
                 'profit_margin_pct' => $net > 0 ? round(($netProfit / $net) * 100, 1) : 0.0,
@@ -327,6 +349,7 @@ class ReportService
             'exportLimit' => $exportLimit,
             'restockAnalytics' => $this->buildRestockAnalytics($dateFrom, $dateTo, $restockMode),
             'deliveryAnalytics' => $this->buildDeliveryAnalytics($dateFrom, $dateTo),
+            'plantLossAnalytics' => $this->buildPlantLossAnalytics($dateFrom, $dateTo),
             'filters' => [
                 'date_from' => $dateFrom,
                 'date_to' => $dateTo,
@@ -434,15 +457,30 @@ class ReportService
                 ->orderBy('period_key')
                 ->get()
                 ->keyBy('period_key');
+
+            $deliveryLossRows = DB::table('plant_losses')
+                ->where('location', 'delivery')
+                ->whereRaw("lost_at GLOB '{$globPattern}'")
+                ->when($dateFrom !== '', fn ($q) => $q->where('lost_at', '>=', $dateFrom))
+                ->when($dateTo !== '', fn ($q) => $q->where('lost_at', '<=', $dateTo))
+                ->selectRaw("substr(lost_at, 1, {$prefixLength}) as period_key")
+                ->selectRaw('COALESCE(SUM(COALESCE(total_cost, 0)), 0) as delivery_losses')
+                ->groupBy('period_key')
+                ->havingRaw('COALESCE(SUM(COALESCE(total_cost, 0)), 0) > 0')
+                ->orderBy('period_key')
+                ->get()
+                ->keyBy('period_key');
         } else {
             $deliveryExpenseRows = collect();
             $generalExpenseRows = collect();
+            $deliveryLossRows = collect();
         }
 
         $periodKeys = array_values(array_unique(array_merge(
             $orderRows->keys()->map(fn ($k) => (string) $k)->all(),
             $deliveryExpenseRows->keys()->map(fn ($k) => (string) $k)->all(),
             $generalExpenseRows->keys()->map(fn ($k) => (string) $k)->all(),
+            $deliveryLossRows->keys()->map(fn ($k) => (string) $k)->all(),
         )));
         sort($periodKeys, SORT_STRING);
 
@@ -458,7 +496,8 @@ class ReportService
             $comm = (float) ($ord->commissions ?? 0);
             $deliveryExp = (float) ($deliveryExpenseRows->get($key)->delivery_costs ?? 0);
             $generalExp = (float) ($generalExpenseRows->get($key)->general_expenses ?? 0);
-            $expenses = $deliveryExp + $generalExp;
+            $deliveryLoss = (float) ($deliveryLossRows->get($key)->delivery_losses ?? 0);
+            $expenses = $deliveryExp + $generalExp + $deliveryLoss;
             $profit = $netRev - $cost - $comm - $expenses;
 
             $trend[] = [
@@ -1264,6 +1303,132 @@ class ReportService
             'bySource' => $bySource,
             'plantRevenueBySource' => $plantRevenueBySource,
             'recentTrips' => array_slice($tripSummaries, 0, 15),
+        ];
+    }
+
+    /**
+     * Build Nursery vs. Delivery plant loss analytics for the Reports > Plant Losses tab.
+     *
+     * @return array<string, mixed>
+     */
+    private function buildPlantLossAnalytics(string $dateFrom = '', string $dateTo = ''): array
+    {
+        $losses = PlantLoss::query()
+            ->with([
+                'user:id,name',
+                'delivery:id,delivery_date,area,status',
+                'items.plant.classification',
+            ])
+            ->when($dateFrom !== '', fn ($q) => $q->where('lost_at', '>=', $dateFrom))
+            ->when($dateTo !== '', fn ($q) => $q->where('lost_at', '<=', $dateTo))
+            ->orderByDesc('lost_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $nurseryUnits = 0;
+        $nurseryCost = 0.0;
+        $deliveryUnits = 0;
+        $deliveryCost = 0.0;
+        $plantAgg = [];
+
+        foreach ($losses as $loss) {
+            if ($loss->location === 'delivery') {
+                $deliveryUnits += (int) $loss->total_units;
+                $deliveryCost += (float) $loss->total_cost;
+            } else {
+                $nurseryUnits += (int) $loss->total_units;
+                $nurseryCost += (float) $loss->total_cost;
+            }
+
+            /** @var PlantLossItem $item */
+            foreach ($loss->items as $item) {
+                $pid = (int) $item->plant_id;
+                if (! isset($plantAgg[$pid])) {
+                    $plantAgg[$pid] = [
+                        'plant_id' => $pid,
+                        'plant_name' => $item->plant?->name ?? "Plant #{$pid}",
+                        'plant_size' => $item->plant?->size,
+                        'classification' => $item->plant?->classification?->name ?? 'Uncategorized',
+                        'nursery_units' => 0,
+                        'delivery_units' => 0,
+                        'total_units' => 0,
+                        'total_cost' => 0.0,
+                    ];
+                }
+                $qty = (int) $item->quantity;
+                if ($loss->location === 'delivery') {
+                    $plantAgg[$pid]['delivery_units'] += $qty;
+                } else {
+                    $plantAgg[$pid]['nursery_units'] += $qty;
+                }
+                $plantAgg[$pid]['total_units'] += $qty;
+                $plantAgg[$pid]['total_cost'] += (float) $item->line_total;
+            }
+        }
+
+        $totalUnits = $nurseryUnits + $deliveryUnits;
+        $totalCost = round($nurseryCost + $deliveryCost, 2);
+
+        $topPlants = array_values($plantAgg);
+        foreach ($topPlants as &$row) {
+            $row['total_cost'] = round($row['total_cost'], 2);
+        }
+        unset($row);
+
+        usort($topPlants, function (array $a, array $b): int {
+            $costCmp = $b['total_cost'] <=> $a['total_cost'];
+
+            return $costCmp !== 0 ? $costCmp : ($b['total_units'] <=> $a['total_units']);
+        });
+        $topPlants = array_slice($topPlants, 0, 15);
+
+        $byLocation = [
+            [
+                'location' => 'nursery',
+                'label' => 'Nursery',
+                'units' => $nurseryUnits,
+                'cost' => round($nurseryCost, 2),
+                'share_pct' => $totalCost > 0 ? round(($nurseryCost / $totalCost) * 100, 1) : 0.0,
+            ],
+            [
+                'location' => 'delivery',
+                'label' => 'Delivery',
+                'units' => $deliveryUnits,
+                'cost' => round($deliveryCost, 2),
+                'share_pct' => $totalCost > 0 ? round(($deliveryCost / $totalCost) * 100, 1) : 0.0,
+            ],
+        ];
+
+        $recentLosses = $losses->take(50)->map(fn (PlantLoss $loss): array => [
+            'id' => $loss->id,
+            'lost_at' => $loss->lost_at,
+            'location' => $loss->location,
+            'delivery_label' => $loss->delivery
+                ? "Trip #{$loss->delivery->id} · {$loss->delivery->area}"
+                : null,
+            'recorded_by' => $loss->user?->name,
+            'stock_applied' => (bool) $loss->stock_applied,
+            'total_units' => (int) $loss->total_units,
+            'total_cost' => round((float) $loss->total_cost, 2),
+            'notes' => $loss->notes,
+            'items_summary' => $loss->items
+                ->map(fn (PlantLossItem $i) => "{$i->quantity}× ".($i->plant?->name ?? "Plant #{$i->plant_id}"))
+                ->implode(', '),
+        ])->values()->all();
+
+        return [
+            'summary' => [
+                'total_records' => $losses->count(),
+                'total_units' => $totalUnits,
+                'total_cost' => $totalCost,
+                'nursery_units' => $nurseryUnits,
+                'nursery_cost' => round($nurseryCost, 2),
+                'delivery_units' => $deliveryUnits,
+                'delivery_cost' => round($deliveryCost, 2),
+            ],
+            'byLocation' => $byLocation,
+            'topPlants' => $topPlants,
+            'recentLosses' => $recentLosses,
         ];
     }
 }

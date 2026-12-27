@@ -16,6 +16,7 @@ class OrderItem extends Model
         'stock_deducted_qty',
         'unit_price',
         'item_discount',
+        'is_freebie',
         'cost_price',
     ];
 
@@ -27,6 +28,7 @@ class OrderItem extends Model
             'stock_deducted_qty' => 'integer',
             'unit_price' => 'decimal:2',
             'item_discount' => 'decimal:2',
+            'is_freebie' => 'boolean',
             'cost_price' => 'decimal:2',
         ];
     }

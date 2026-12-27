@@ -150,7 +150,9 @@ class TelegramNotificationService
                 $gross += $lineTotal;
                 $totalQty += $qty;
                 $plantName = $item->plant?->name ?? 'Plant #'.$item->plant_id;
-                $lines[] = '• '.$qty.'× '.e($plantName).' — ₱'.number_format($lineTotal, 2);
+                $lines[] = $item->is_freebie
+                    ? '• '.$qty.'× '.e($plantName).' — 🎁 FREEBIE'
+                    : '• '.$qty.'× '.e($plantName).' — ₱'.number_format($lineTotal, 2);
             }
         }
 

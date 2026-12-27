@@ -7,7 +7,7 @@ import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, ORDER_STATUS_DOT_CLASS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
 import { plantSizeBadgeClass } from '@/lib/plantSize';
-import { Check, ChevronDown, Minus, Plus, Search, ShoppingBag, Trash2, User, X } from 'lucide-vue-next';
+import { Check, ChevronDown, Gift, Minus, Plus, Search, ShoppingBag, Trash2, User, X } from 'lucide-vue-next';
 
 const props = defineProps({
     open: { type: Boolean, default: false },
@@ -27,7 +27,9 @@ const productSearch = ref('');
 const customerSearch = ref('');
 const showCustomerDropdown = ref(false);
 const dateNa = ref(false);
-const selectedPlantId = ref(null);
+const selectedRowKey = ref(null);
+let rowKeySeq = 1;
+const nextRowKey = () => `row-${rowKeySeq++}`;
 const mobileTab = ref('catalog');
 const showMobileDetails = ref(false);
 
@@ -109,17 +111,25 @@ const resetForOpen = () => {
         form.commission_amount = '';
         form.secondary_commission_rate = parseCommissionRate(order.secondary_commission_rate, 0);
         form.secondary_commission_amount = '';
-        form.items = (order.items ?? []).map((item) => ({
-            plant_id: item.plant_id,
-            plant_name: item.plant_name ?? plantsById.value.get(item.plant_id)?.name ?? 'Plant',
-            plant_size: item.plant_size ?? plantsById.value.get(item.plant_id)?.size ?? null,
-            quantity: Number(item.quantity),
-            unit_price: Number(item.base_unit_price ?? item.unit_price ?? 0),
-            item_discount: Number(item.item_discount ?? 0),
-        }));
+        form.items = (order.items ?? []).map((item) => {
+            const isFreebie = Boolean(item.is_freebie);
+            const fallbackBase = resolvePlantPrice(item.plant_id, form.price_type);
+            const rawUnit = Number(item.base_unit_price ?? item.unit_price ?? 0);
+            return {
+                row_key: nextRowKey(),
+                plant_id: item.plant_id,
+                plant_name: item.plant_name ?? plantsById.value.get(item.plant_id)?.name ?? 'Plant',
+                plant_size: item.plant_size ?? plantsById.value.get(item.plant_id)?.size ?? null,
+                quantity: Number(item.quantity),
+                unit_price: isFreebie ? 0 : rawUnit,
+                _saved_unit_price: isFreebie ? fallbackBase : rawUnit,
+                item_discount: isFreebie ? 0 : Number(item.item_discount ?? 0),
+                is_freebie: isFreebie,
+            };
+        });
         const matchedCust = customersById.value.get(Number(order.customer_id));
         customerSearch.value = matchedCust ? formatCustomerLabel(matchedCust) : order.customer_name ?? '';
-        selectedPlantId.value = form.items[0]?.plant_id ?? null;
+        selectedRowKey.value = form.items[0]?.row_key ?? null;
     } else {
         form.reset();
         const preselected = props.initialCustomerId
@@ -140,7 +150,7 @@ const resetForOpen = () => {
         form.secondary_commission_amount = '';
         form.items = [];
         customerSearch.value = preselected ? formatCustomerLabel(preselected) : '';
-        selectedPlantId.value = null;
+        selectedRowKey.value = null;
     }
 };
 
@@ -167,7 +177,15 @@ const filteredPlants = computed(() => {
 
 const cartByPlantId = computed(() => {
     const map = new Map();
-    for (const item of form.items) map.set(item.plant_id, item);
+    for (const item of form.items) {
+        const current = map.get(item.plant_id);
+        const nextQty = Number(item.quantity || 0);
+        if (current) {
+            current.quantity += nextQty;
+        } else {
+            map.set(item.plant_id, { quantity: nextQty });
+        }
+    }
     return map;
 });
 
@@ -205,39 +223,84 @@ const onCustomerInput = () => {
 };
 
 const addPlantToCart = (plant) => {
-    const existing = form.items.find((i) => i.plant_id === plant.id);
+    const existing = form.items.find((i) => i.plant_id === plant.id && !i.is_freebie);
     if (existing) {
         existing.quantity = Number(existing.quantity || 0) + 1;
+        selectedRowKey.value = existing.row_key;
     } else {
-        form.items.push({
+        const basePrice = resolvePlantPrice(plant.id, form.price_type);
+        const row = {
+            row_key: nextRowKey(),
             plant_id: plant.id,
             plant_name: plant.name,
             plant_size: plant.size ?? null,
             quantity: 1,
-            unit_price: resolvePlantPrice(plant.id, form.price_type),
+            unit_price: basePrice,
+            _saved_unit_price: basePrice,
             item_discount: 0,
-        });
+            is_freebie: false,
+        };
+        form.items.push(row);
+        selectedRowKey.value = row.row_key;
     }
-    selectedPlantId.value = plant.id;
 };
 
-const removeCartItem = (plantId) => {
-    const idx = form.items.findIndex((i) => i.plant_id === plantId);
+const addFreebieLineForPlant = (plantId) => {
+    const existing = form.items.find((i) => i.plant_id === plantId && i.is_freebie);
+    if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + 1;
+        selectedRowKey.value = existing.row_key;
+        return;
+    }
+    const plant = plantsById.value.get(Number(plantId));
+    if (!plant) return;
+    const row = {
+        row_key: nextRowKey(),
+        plant_id: plant.id,
+        plant_name: plant.name,
+        plant_size: plant.size ?? null,
+        quantity: 1,
+        unit_price: 0,
+        _saved_unit_price: resolvePlantPrice(plant.id, form.price_type),
+        item_discount: 0,
+        is_freebie: true,
+    };
+    form.items.push(row);
+    selectedRowKey.value = row.row_key;
+};
+
+const toggleItemFreebie = (item) => {
+    if (!item.is_freebie) {
+        if (Number(item.unit_price || 0) > 0) {
+            item._saved_unit_price = Number(item.unit_price);
+        }
+        item.is_freebie = true;
+        item.unit_price = 0;
+        item.item_discount = 0;
+    } else {
+        item.is_freebie = false;
+        item.unit_price = Number(item._saved_unit_price || resolvePlantPrice(item.plant_id, form.price_type));
+    }
+    selectedRowKey.value = item.row_key;
+};
+
+const removeCartItem = (rowKey) => {
+    const idx = form.items.findIndex((i) => i.row_key === rowKey);
     if (idx === -1) return;
     form.items.splice(idx, 1);
-    if (selectedPlantId.value === plantId) {
-        selectedPlantId.value = form.items[0]?.plant_id ?? null;
+    if (selectedRowKey.value === rowKey) {
+        selectedRowKey.value = form.items[0]?.row_key ?? null;
     }
 };
 
-const selectedItem = computed(() => form.items.find((i) => i.plant_id === selectedPlantId.value) ?? null);
+const selectedItem = computed(() => form.items.find((i) => i.row_key === selectedRowKey.value) ?? null);
 
 const decrementSelectedQty = () => {
     if (!selectedItem.value) return;
     if (Number(selectedItem.value.quantity) > 1) {
         selectedItem.value.quantity = Number(selectedItem.value.quantity) - 1;
     } else {
-        removeCartItem(selectedItem.value.plant_id);
+        removeCartItem(selectedItem.value.row_key);
     }
 };
 
@@ -248,7 +311,11 @@ const incrementSelectedQty = () => {
 
 const onPriceTypeChange = () => {
     for (const item of form.items) {
-        item.unit_price = resolvePlantPrice(item.plant_id, form.price_type);
+        const tierPrice = resolvePlantPrice(item.plant_id, form.price_type);
+        item._saved_unit_price = tierPrice;
+        if (!item.is_freebie) {
+            item.unit_price = tierPrice;
+        }
     }
 };
 
@@ -275,13 +342,15 @@ const livePreview = computed(() => {
 
     for (const item of form.items) {
         const qty = Number(item.quantity || 0);
-        const unit = Number(item.unit_price || 0);
-        const itemDisc = Math.max(0, Number(item.item_discount || 0));
-        const finalUnit = Math.max(0, unit - itemDisc);
         const plant = plantsById.value.get(Number(item.plant_id));
-        baseSubtotal += qty * unit;
-        bulkDiscount += qty * Math.min(unit, itemDisc);
-        gross += qty * finalUnit;
+        if (!item.is_freebie) {
+            const unit = Number(item.unit_price || 0);
+            const itemDisc = Math.max(0, Number(item.item_discount || 0));
+            const finalUnit = Math.max(0, unit - itemDisc);
+            baseSubtotal += qty * unit;
+            bulkDiscount += qty * Math.min(unit, itemDisc);
+            gross += qty * finalUnit;
+        }
         cost += qty * Number(plant?.cost_price || 0);
     }
 
@@ -341,6 +410,7 @@ const onSecondaryPersonnelChange = () => {
 };
 
 const itemLineAmount = (item) => {
+    if (item.is_freebie) return 0;
     const qty = Number(item.quantity || 0);
     const unit = Number(item.unit_price || 0);
     const disc = Math.max(0, Number(item.item_discount || 0));
@@ -389,6 +459,7 @@ const submitOrder = async () => {
                     items: form.items.map((item) => ({
                         plant_id: Number(item.plant_id),
                         quantity: Number(item.quantity),
+                        is_freebie: Boolean(item.is_freebie),
                     })),
                 }),
             });
@@ -455,8 +526,9 @@ const submitOrder = async () => {
         items: form.items.map((item) => ({
             plant_id: Number(item.plant_id),
             quantity: Number(item.quantity),
-            unit_price: Number(item.unit_price),
-            item_discount: Math.max(0, Number(item.item_discount || 0)),
+            unit_price: item.is_freebie ? 0 : Number(item.unit_price),
+            item_discount: item.is_freebie ? 0 : Math.max(0, Number(item.item_discount || 0)),
+            is_freebie: Boolean(item.is_freebie),
         })),
     };
 
@@ -966,33 +1038,55 @@ const openMobileCustomerPicker = () => {
                         </div>
                         <div
                             v-for="item in form.items"
-                            :key="item.plant_id"
+                            :key="item.row_key"
                             :class="[
                                 'py-2 px-2 -mx-2 rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors text-xs',
-                                selectedPlantId === item.plant_id ? 'bg-primary/10' : 'hover:bg-base-200/70',
+                                selectedRowKey === item.row_key ? 'bg-primary/10' : 'hover:bg-base-200/70',
                             ]"
-                            @click="selectedPlantId = item.plant_id"
+                            @click="selectedRowKey = item.row_key"
                         >
                             <div class="min-w-0 flex-1">
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-semibold text-base-content truncate">{{ item.plant_name }}</span>
                                     <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                    <span v-if="item.is_freebie" class="badge badge-accent badge-xs font-bold uppercase">Freebie</span>
                                 </div>
                                 <div class="text-[11px] text-base-content/65">
-                                    {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
-                                    <span v-if="item.item_discount > 0" class="text-accent font-medium">
-                                        (-{{ formatCurrency(item.item_discount) }}/ea)
-                                    </span>
+                                    <template v-if="item.is_freebie">
+                                        {{ item.quantity }} × Free
+                                    </template>
+                                    <template v-else>
+                                        {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
+                                        <span v-if="item.item_discount > 0" class="text-accent font-medium">
+                                            (-{{ formatCurrency(item.item_discount) }}/ea)
+                                        </span>
+                                    </template>
                                 </div>
                             </div>
-                            <div class="text-right font-semibold text-primary whitespace-nowrap">
-                                {{ formatCurrency(itemLineAmount(item)) }}
+                            <div
+                                :class="[
+                                    'text-right font-semibold whitespace-nowrap',
+                                    item.is_freebie ? 'text-accent' : 'text-primary',
+                                ]"
+                            >
+                                {{ item.is_freebie ? 'FREE' : formatCurrency(itemLineAmount(item)) }}
                             </div>
+                            <button
+                                type="button"
+                                :class="[
+                                    'btn btn-xs btn-square shrink-0',
+                                    item.is_freebie ? 'btn-accent' : 'btn-ghost text-base-content/55 hover:text-accent',
+                                ]"
+                                :title="item.is_freebie ? 'Mark as Paid' : 'Toggle Freebie'"
+                                @click.stop="toggleItemFreebie(item)"
+                            >
+                                <Gift class="w-3.5 h-3.5" />
+                            </button>
                             <button
                                 type="button"
                                 class="btn btn-ghost btn-xs btn-square text-error shrink-0"
                                 title="Remove item"
-                                @click.stop="removeCartItem(item.plant_id)"
+                                @click.stop="removeCartItem(item.row_key)"
                             >
                                 <Trash2 class="w-3.5 h-3.5" />
                             </button>
@@ -1002,14 +1096,37 @@ const openMobileCustomerPicker = () => {
                     <!-- Selected Item Inspector & Submit Footer -->
                     <div class="p-4 border-t border-primary/15 bg-slate-50 dark:bg-base-200/60 space-y-3 shrink-0">
                         <div v-if="selectedItem" class="rounded-box border border-primary/20 bg-white dark:bg-base-100 p-3 space-y-2.5">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="text-xs font-semibold text-primary truncate flex items-center gap-1.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="text-xs font-semibold text-primary truncate flex items-center gap-1.5 min-w-0">
                                     <span class="truncate">Selected: {{ selectedItem.plant_name }}</span>
                                     <span v-if="selectedItem.plant_size" :class="plantSizeBadgeClass(selectedItem.plant_size)">{{ selectedItem.plant_size }}</span>
+                                    <span v-if="selectedItem.is_freebie" class="badge badge-accent badge-xs font-bold uppercase">Freebie</span>
                                 </span>
-                                <span class="text-[11px] text-base-content/60">
-                                    Line: {{ formatCurrency(itemLineAmount(selectedItem)) }}
+                                <span class="text-[11px] text-base-content/60 shrink-0">
+                                    Line: {{ selectedItem.is_freebie ? 'FREE' : formatCurrency(itemLineAmount(selectedItem)) }}
                                 </span>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    :class="[
+                                        'btn btn-xs gap-1',
+                                        selectedItem.is_freebie ? 'btn-accent' : 'btn-outline btn-accent',
+                                    ]"
+                                    @click="toggleItemFreebie(selectedItem)"
+                                >
+                                    <Gift class="w-3 h-3" />
+                                    {{ selectedItem.is_freebie ? 'Freebie: ON' : 'Mark as Freebie' }}
+                                </button>
+                                <button
+                                    v-if="!selectedItem.is_freebie"
+                                    type="button"
+                                    class="btn btn-xs btn-outline btn-accent"
+                                    @click="addFreebieLineForPlant(selectedItem.plant_id)"
+                                >
+                                    +1 Freebie
+                                </button>
                             </div>
 
                             <div class="grid grid-cols-3 gap-2">
@@ -1047,14 +1164,14 @@ const openMobileCustomerPicker = () => {
                                     <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-1">
                                         Unit Price (₱)
                                     </label>
-                                    <Input v-model.number="selectedItem.unit_price" type="number" step="0.01" min="0" class="input-xs" />
+                                    <Input v-model.number="selectedItem.unit_price" type="number" step="0.01" min="0" :disabled="selectedItem.is_freebie" class="input-xs" />
                                 </div>
 
                                 <div>
                                     <label class="block text-[10px] font-semibold uppercase text-base-content/70 mb-1">
                                         Bulk Disc/ea
                                     </label>
-                                    <Input v-model.number="selectedItem.item_discount" type="number" step="0.01" min="0" class="input-xs" />
+                                    <Input v-model.number="selectedItem.item_discount" type="number" step="0.01" min="0" :disabled="selectedItem.is_freebie" class="input-xs" />
                                 </div>
                             </div>
                         </div>

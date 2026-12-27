@@ -25,6 +25,7 @@ import {
     ClipboardPaste,
     Copy,
     FileText,
+    Gift,
     History,
     Minus,
     Plus,
@@ -124,6 +125,8 @@ const onPrimaryHandlerChange = () => {
 
 const cartItems = ref([]);
 const plantSearch = ref('');
+let rowKeySeq = 1;
+const nextRowKey = () => `qe-row-${rowKeySeq++}`;
 
 const parseSummary = ref(null);
 const unmatchedLines = ref([]);
@@ -261,18 +264,56 @@ const filteredPlants = computed(() => {
 });
 
 const addPlant = (plant, qty = 1) => {
-    const existing = cartItems.value.find((i) => i.plant_id === plant.id);
+    const existing = cartItems.value.find((i) => i.plant_id === plant.id && !i.is_freebie);
     if (existing) {
         existing.quantity = Number(existing.quantity || 0) + qty;
     } else {
+        const basePrice = resolvePlantPrice(plant.id, priceType.value);
         cartItems.value.push({
+            row_key: nextRowKey(),
             plant_id: plant.id,
             plant_name: plant.name,
             plant_size: plant.size ?? null,
             quantity: qty,
-            unit_price: resolvePlantPrice(plant.id, priceType.value),
+            unit_price: basePrice,
+            _saved_unit_price: basePrice,
             item_discount: 0,
+            is_freebie: false,
         });
+    }
+};
+
+const addFreebieForItem = (item) => {
+    const existing = cartItems.value.find((i) => i.plant_id === item.plant_id && i.is_freebie);
+    if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + 1;
+        return;
+    }
+    const basePrice = resolvePlantPrice(item.plant_id, priceType.value);
+    cartItems.value.push({
+        row_key: nextRowKey(),
+        plant_id: item.plant_id,
+        plant_name: item.plant_name,
+        plant_size: item.plant_size ?? null,
+        quantity: 1,
+        unit_price: 0,
+        _saved_unit_price: basePrice,
+        item_discount: 0,
+        is_freebie: true,
+    });
+};
+
+const toggleItemFreebie = (item) => {
+    if (!item.is_freebie) {
+        if (Number(item.unit_price || 0) > 0) {
+            item._saved_unit_price = Number(item.unit_price);
+        }
+        item.is_freebie = true;
+        item.unit_price = 0;
+        item.item_discount = 0;
+    } else {
+        item.is_freebie = false;
+        item.unit_price = Number(item._saved_unit_price || resolvePlantPrice(item.plant_id, priceType.value));
     }
 };
 
@@ -283,13 +324,17 @@ const addTopPlantMatch = () => {
     nextTick(() => plantSearchRef.value?.focus());
 };
 
-const removeCartItem = (plantId) => {
-    cartItems.value = cartItems.value.filter((i) => i.plant_id !== plantId);
+const removeCartItem = (rowKey) => {
+    cartItems.value = cartItems.value.filter((i) => i.row_key !== rowKey);
 };
 
 const onPriceTypeChange = () => {
     for (const item of cartItems.value) {
-        item.unit_price = resolvePlantPrice(item.plant_id, priceType.value);
+        const tierPrice = resolvePlantPrice(item.plant_id, priceType.value);
+        item._saved_unit_price = tierPrice;
+        if (!item.is_freebie) {
+            item.unit_price = tierPrice;
+        }
     }
 };
 
@@ -316,13 +361,15 @@ const orderTotals = computed(() => {
 
     for (const item of cartItems.value) {
         const qty = Math.max(1, Number(item.quantity || 1));
-        const unit = Math.max(0, Number(item.unit_price || 0));
-        const disc = Math.max(0, Number(item.item_discount || 0));
-        const netUnit = Math.max(0, unit - disc);
         const plant = plantsById.value.get(Number(item.plant_id));
 
         totalUnits += qty;
-        gross += qty * netUnit;
+        if (!item.is_freebie) {
+            const unit = Math.max(0, Number(item.unit_price || 0));
+            const disc = Math.max(0, Number(item.item_discount || 0));
+            const netUnit = Math.max(0, unit - disc);
+            gross += qty * netUnit;
+        }
         cost += qty * Number(plant?.cost_price || 0);
     }
 
@@ -567,8 +614,9 @@ const saveAndNext = async (options = {}) => {
                 items: cartItems.value.map((item) => ({
                     plant_id: item.plant_id,
                     quantity: Math.max(1, Number(item.quantity || 1)),
-                    unit_price: Number(item.unit_price || 0),
-                    item_discount: Math.max(0, Number(item.item_discount || 0)),
+                    unit_price: item.is_freebie ? 0 : Number(item.unit_price || 0),
+                    item_discount: item.is_freebie ? 0 : Math.max(0, Number(item.item_discount || 0)),
+                    is_freebie: Boolean(item.is_freebie),
                 })),
             }),
         });
@@ -1220,13 +1268,14 @@ onBeforeUnmount(() => {
                         <div v-if="cartItems.length > 0" class="rounded-box border border-base-300 divide-y divide-base-300">
                             <div
                                 v-for="item in cartItems"
-                                :key="item.plant_id"
+                                :key="item.row_key"
                                 class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                             >
                                 <div class="min-w-36 flex-1">
                                     <div class="flex flex-wrap items-center gap-1.5 font-semibold text-base-content">
                                         <span>{{ item.plant_name }}</span>
                                         <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                        <span v-if="item.is_freebie" class="badge badge-accent badge-xs font-bold uppercase">Freebie</span>
                                     </div>
                                 </div>
 
@@ -1235,7 +1284,7 @@ onBeforeUnmount(() => {
                                         <button
                                             type="button"
                                             class="btn btn-xs join-item btn-ghost bg-base-200"
-                                            @click="item.quantity > 1 ? (item.quantity--) : removeCartItem(item.plant_id)"
+                                            @click="item.quantity > 1 ? (item.quantity--) : removeCartItem(item.row_key)"
                                         >
                                             <Minus class="w-3 h-3" />
                                         </button>
@@ -1261,6 +1310,7 @@ onBeforeUnmount(() => {
                                             type="number"
                                             step="0.01"
                                             min="0"
+                                            :disabled="item.is_freebie"
                                             class="input input-xs w-20 text-right bg-base-100 border-primary/30"
                                         />
                                     </label>
@@ -1272,18 +1322,41 @@ onBeforeUnmount(() => {
                                             type="number"
                                             step="0.01"
                                             min="0"
+                                            :disabled="item.is_freebie"
                                             class="input input-xs w-16 text-right bg-base-100 border-base-300"
                                         />
                                     </label>
 
-                                    <span class="font-semibold text-primary w-20 text-right">
-                                        {{ formatCurrency(Math.max(0, Number(item.unit_price || 0) - Number(item.item_discount || 0)) * Number(item.quantity || 0)) }}
+                                    <span :class="['font-semibold w-20 text-right', item.is_freebie ? 'text-accent' : 'text-primary']">
+                                        {{ item.is_freebie ? 'FREE' : formatCurrency(Math.max(0, Number(item.unit_price || 0) - Number(item.item_discount || 0)) * Number(item.quantity || 0)) }}
                                     </span>
 
                                     <button
                                         type="button"
+                                        :class="[
+                                            'btn btn-xs gap-1',
+                                            item.is_freebie ? 'btn-accent' : 'btn-ghost text-base-content/60 hover:text-accent',
+                                        ]"
+                                        :title="item.is_freebie ? 'Mark as Paid' : 'Toggle Freebie'"
+                                        @click="toggleItemFreebie(item)"
+                                    >
+                                        <Gift class="w-3.5 h-3.5" />
+                                    </button>
+
+                                    <button
+                                        v-if="!item.is_freebie"
+                                        type="button"
+                                        class="btn btn-xs btn-outline btn-accent"
+                                        title="Add a separate freebie line for this plant"
+                                        @click="addFreebieForItem(item)"
+                                    >
+                                        +Free
+                                    </button>
+
+                                    <button
+                                        type="button"
                                         class="btn btn-ghost btn-xs btn-square text-base-content/55 hover:text-error"
-                                        @click="removeCartItem(item.plant_id)"
+                                        @click="removeCartItem(item.row_key)"
                                     >
                                         <X class="w-3.5 h-3.5" />
                                     </button>

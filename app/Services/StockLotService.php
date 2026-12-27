@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\InventoryStockLot;
 use App\Models\OrderItem;
 use App\Models\Plant;
+use App\Models\PlantLossItem;
 
 class StockLotService
 {
@@ -111,6 +112,20 @@ class StockLotService
      */
     public function consumeFifo(Plant $plant, int $qtyNeeded): array
     {
+        return $this->consumeSpecificLotFirst($plant, $qtyNeeded, null);
+    }
+
+    /**
+     * Consume up to $qtyNeeded units, prioritizing $preferredLotId (if active on this plant) then oldest FIFO lots.
+     *
+     * @return array{
+     *     deducted_qty: int,
+     *     total_cost: float,
+     *     allocations: array<int, array{stock_lot_id: int, supplier_id: ?int, source_label: string, quantity: int, unit_cost: float}>
+     * }
+     */
+    public function consumeSpecificLotFirst(Plant $plant, int $qtyNeeded, ?int $preferredLotId = null): array
+    {
         if ($qtyNeeded <= 0) {
             return ['deducted_qty' => 0, 'total_cost' => 0.0, 'allocations' => []];
         }
@@ -123,6 +138,15 @@ class StockLotService
             ->orderBy('received_at')
             ->orderBy('id')
             ->get();
+
+        if ($preferredLotId !== null && $preferredLotId > 0) {
+            $preferred = $lots->firstWhere('id', $preferredLotId);
+            if ($preferred !== null) {
+                $lots = collect([$preferred])
+                    ->merge($lots->reject(fn (InventoryStockLot $l) => (int) $l->id === $preferredLotId))
+                    ->values();
+            }
+        }
 
         $remaining = $qtyNeeded;
         $deducted = 0;
@@ -166,6 +190,42 @@ class StockLotService
             'total_cost' => round($totalCost, 2),
             'allocations' => $allocations,
         ];
+    }
+
+    public function restoreLossAllocations(PlantLossItem $item): int
+    {
+        $item->loadMissing(['lotAllocations.stockLot', 'plant']);
+
+        $restored = 0;
+        foreach ($item->lotAllocations as $alloc) {
+            $qty = (int) $alloc->quantity;
+            if ($qty <= 0) {
+                continue;
+            }
+
+            if ($alloc->stockLot) {
+                $alloc->stockLot->increment('remaining_qty', $qty);
+            } elseif ($item->plant) {
+                $this->createLot(
+                    $item->plant,
+                    $qty,
+                    (float) $alloc->unit_cost,
+                    $alloc->supplier_id,
+                    $alloc->source_label ?? 'Restored Loss Stock',
+                    now()->toDateString(),
+                );
+            }
+
+            $restored += $qty;
+        }
+
+        if ($item->plant && $restored > 0) {
+            $item->plant->increment('stock_quantity', $restored);
+        }
+
+        $item->lotAllocations()->delete();
+
+        return $restored;
     }
 
     public function restoreAllocations(OrderItem $item): int

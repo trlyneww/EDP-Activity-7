@@ -45,6 +45,7 @@ class SaveOrderRequest extends FormRequest
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.item_discount' => ['nullable', 'numeric', 'min:0'],
+            'items.*.is_freebie' => ['nullable', 'boolean'],
             'confirm_duplicate_order' => ['nullable', 'boolean'],
         ];
     }

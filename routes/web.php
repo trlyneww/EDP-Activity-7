@@ -57,8 +57,11 @@ Route::middleware('auth')->group(function () {
     Route::get('/inventory/restocks/recent-check', [InventoryController::class, 'checkRecentRestocks'])->name('inventory.restocks.recent-check');
     Route::post('/inventory/restocks/bulk', [InventoryController::class, 'bulkRestock'])->name('inventory.restocks.bulk');
     Route::delete('/inventory/restocks/{restock}', [InventoryController::class, 'destroyRestock'])->name('inventory.restocks.destroy');
+    Route::post('/inventory/losses/bulk', [InventoryController::class, 'bulkLoss'])->name('inventory.losses.bulk');
+    Route::delete('/inventory/losses/{plantLoss}', [InventoryController::class, 'destroyLoss'])->name('inventory.losses.destroy');
     Route::put('/inventory/{plant}', [InventoryController::class, 'update'])->name('inventory.update');
     Route::post('/inventory/{plant}/restock', [InventoryController::class, 'restock'])->name('inventory.restock');
+    Route::post('/inventory/{plant}/loss', [InventoryController::class, 'recordLoss'])->name('inventory.loss');
     Route::delete('/inventory/{plant}', [InventoryController::class, 'destroy'])->name('inventory.destroy');
     Route::post('/inventory/classifications', [InventoryController::class, 'storeClassification'])->name('inventory.classifications.store');
 

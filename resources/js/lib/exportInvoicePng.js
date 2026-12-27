@@ -65,9 +65,10 @@ export function exportInvoicePng(order, mode = 'customer') {
         probeCtx.font = 'bold 14px Arial, Helvetica, sans-serif';
         const nameMaxW = isAdmin ? 245 : 295;
         const nameLines = wrapLines(probeCtx, formatInvoicePlantLabel(item.plant_name || 'Plant', item.plant_size), nameMaxW);
-        const hasDisc = Number(item.item_discount || 0) > 0;
-        const rowH = Math.max(40, nameLines.length * 18 + (hasDisc ? 16 : 0) + 16);
-        return { item, nameLines, hasDisc, rowH };
+        const isFreebie = Boolean(item.is_freebie);
+        const hasDisc = !isFreebie && Number(item.item_discount || 0) > 0;
+        const rowH = Math.max(40, nameLines.length * 18 + (isFreebie || hasDisc ? 16 : 0) + 16);
+        return { item, nameLines, isFreebie, hasDisc, rowH };
     });
 
     const isPartial = !isAdmin && order.status === 'partially_delivered';
@@ -267,7 +268,7 @@ export function exportInvoicePng(order, mode = 'customer') {
         ctx.fillText('No items in this order.', width / 2, y + 28);
         y += 56;
     } else {
-        for (const { item, nameLines, hasDisc, rowH } of rowData) {
+        for (const { item, nameLines, isFreebie, hasDisc, rowH } of rowData) {
             const centerY = y + rowH / 2;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'alphabetic';
@@ -279,7 +280,11 @@ export function exportInvoicePng(order, mode = 'customer') {
                 ctx.fillText(nl, cols[0].x, ly);
                 ly += 18;
             }
-            if (hasDisc) {
+            if (isFreebie) {
+                ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
+                ctx.fillStyle = '#075b3e';
+                ctx.fillText('FREEBIE', cols[0].x, ly);
+            } else if (hasDisc) {
                 ctx.font = '12px Arial, Helvetica, sans-serif';
                 ctx.fillStyle = '#075b3e';
                 ctx.fillText(`Bulk disc -${fmtMoney(item.item_discount)}/ea`, cols[0].x, ly);
@@ -293,24 +298,24 @@ export function exportInvoicePng(order, mode = 'customer') {
 
             if (isAdmin) {
                 const cost = Number(item.cost_price || 0);
-                const unit = Number(item.unit_price || 0);
-                const lineTotal = Number(item.line_total || unit * Number(item.quantity || 0));
+                const unit = isFreebie ? 0 : Number(item.unit_price || 0);
+                const lineTotal = isFreebie ? 0 : Number(item.line_total || unit * Number(item.quantity || 0));
                 const lineProfit = lineTotal - cost * Number(item.quantity || 0);
 
                 ctx.textAlign = 'right';
                 ctx.fillText(fmtMoney(cost), cols[2].x, centerY);
-                ctx.fillText(fmtMoney(unit), cols[3].x, centerY);
+                ctx.fillText(isFreebie ? 'FREE' : fmtMoney(unit), cols[3].x, centerY);
                 ctx.font = 'bold 14px Arial, Helvetica, sans-serif';
-                ctx.fillStyle = '#1e293b';
-                ctx.fillText(fmtMoney(lineTotal), cols[4].x, centerY);
+                ctx.fillStyle = isFreebie ? '#075b3e' : '#1e293b';
+                ctx.fillText(isFreebie ? 'FREE' : fmtMoney(lineTotal), cols[4].x, centerY);
                 ctx.fillStyle = lineProfit >= 0 ? '#075b3e' : '#b91c1c';
                 ctx.fillText(fmtMoney(lineProfit), cols[5].x, centerY);
             } else {
                 ctx.textAlign = 'right';
-                ctx.fillText(fmtMoney(item.unit_price), cols[2].x, centerY);
+                ctx.fillText(isFreebie ? 'FREE' : fmtMoney(item.unit_price), cols[2].x, centerY);
                 ctx.font = 'bold 14px Arial, Helvetica, sans-serif';
-                ctx.fillStyle = '#1e293b';
-                ctx.fillText(fmtMoney(item.line_total), cols[3].x, centerY);
+                ctx.fillStyle = isFreebie ? '#075b3e' : '#1e293b';
+                ctx.fillText(isFreebie ? 'FREE' : fmtMoney(item.line_total), cols[3].x, centerY);
             }
 
             y += rowH;

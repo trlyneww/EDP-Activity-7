@@ -2,15 +2,19 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Inventory\BulkPlantLossRequest;
 use App\Http\Requests\Inventory\BulkRestockRequest;
+use App\Http\Requests\Inventory\RecordPlantLossRequest;
 use App\Http\Requests\Inventory\RestockPlantRequest;
 use App\Http\Requests\Inventory\SavePlantRequest;
 use App\Models\Classification;
 use App\Models\Plant;
+use App\Models\PlantLoss;
 use App\Models\Restock;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierPlantPrice;
 use App\Services\DuplicateCheckService;
+use App\Services\PlantLossService;
 use App\Services\RestockService;
 use App\Services\StockLotService;
 use App\Services\SupplierService;
@@ -23,8 +27,12 @@ use Inertia\Response;
 
 class InventoryController extends Controller
 {
-    public function index(Request $request, RestockService $restockService, SupplierService $supplierService): Response
-    {
+    public function index(
+        Request $request,
+        RestockService $restockService,
+        SupplierService $supplierService,
+        PlantLossService $plantLossService,
+    ): Response {
         $search = trim((string) $request->query('search', ''));
         $classificationId = $request->query('classification_id');
         $sizeFilter = trim((string) $request->query('size', ''));
@@ -114,9 +122,16 @@ class InventoryController extends Controller
                 'sort' => $sort,
                 'dir' => $dir,
             ],
-            'activeTab' => $request->query('tab') === 'restocks' ? 'restocks' : 'catalog',
+            'activeTab' => match ($request->query('tab')) {
+                'restocks' => 'restocks',
+                'losses' => 'losses',
+                default => 'catalog',
+            },
             'allPlants' => $restockService->getBulkRestockCatalog(),
             'restocks' => $restockService->getRestockHistory(),
+            'plantLosses' => $plantLossService->getLossHistory(),
+            'lossSummary' => $plantLossService->getLossSummary(),
+            'deliveryTripOptions' => $plantLossService->getDeliveryTripOptions(),
             'suppliers' => $supplierService->getActiveSuppliersWithPrices(),
             'supplierCatalogSuggestions' => $supplierService->getUnlistedCatalogSuggestions(),
         ]);
@@ -251,11 +266,67 @@ class InventoryController extends Controller
             ->with('success', "Restock batch #{$id} removed.");
     }
 
+    public function recordLoss(RecordPlantLossRequest $request, Plant $plant, PlantLossService $plantLossService): RedirectResponse
+    {
+        $validated = $request->validated();
+        $stockApplied = (bool) ($validated['stock_applied'] ?? true);
+
+        $loss = $plantLossService->recordLoss([
+            'lost_at' => $validated['lost_at'] ?? now()->toDateString(),
+            'location' => $validated['location'],
+            'delivery_id' => $validated['delivery_id'] ?? null,
+            'user_id' => $request->user()?->id,
+            'notes' => $validated['notes'] ?? null,
+            'stock_applied' => $stockApplied,
+            'items' => [
+                [
+                    'plant_id' => $plant->id,
+                    'quantity' => (int) $validated['quantity'],
+                    'stock_lot_id' => $validated['stock_lot_id'] ?? null,
+                    'unit_cost' => $validated['unit_cost'] ?? null,
+                ],
+            ],
+        ]);
+
+        $locLabel = $loss->location === 'delivery' ? 'delivery' : 'nursery';
+        if (! $stockApplied) {
+            return back()->with('success', "Logged past {$locLabel} loss for '{$plant->name}' ({$validated['quantity']} unit(s), stock unchanged).");
+        }
+
+        return back()->with('success', "Recorded {$locLabel} loss for '{$plant->name}' (-{$validated['quantity']} unit(s)).");
+    }
+
+    public function bulkLoss(BulkPlantLossRequest $request, PlantLossService $plantLossService): RedirectResponse
+    {
+        $payload = $request->validated();
+        $payload['user_id'] = $request->user()?->id;
+        $loss = $plantLossService->recordLoss($payload);
+        $count = $loss->items->count();
+        $modeNote = $loss->stock_applied ? 'stock updated' : 'history only';
+
+        return redirect()
+            ->to('/inventory?tab=losses')
+            ->with('success', "Plant loss #{$loss->id} recorded ({$count} plant(s), {$loss->total_units} unit(s) on {$loss->lost_at}, {$modeNote}).");
+    }
+
+    public function destroyLoss(PlantLoss $plantLoss, PlantLossService $plantLossService): RedirectResponse
+    {
+        $id = $plantLoss->id;
+        $stockApplied = (bool) $plantLoss->stock_applied;
+        $plantLossService->deleteLoss($plantLoss);
+        $note = $stockApplied ? ' and stock restored' : '';
+
+        return redirect()
+            ->to('/inventory?tab=losses')
+            ->with('success', "Plant loss #{$id} removed{$note}.");
+    }
+
     public function destroy(Plant $plant): RedirectResponse
     {
         if (
             $plant->orderItems()->exists()
             || $plant->restockItems()->exists()
+            || $plant->plantLossItems()->exists()
             || $plant->deliverySourcingItems()->exists()
         ) {
             return back()->with('error', "Cannot delete '{$plant->name}' because it is referenced by existing order, restock, or sourcing history.");

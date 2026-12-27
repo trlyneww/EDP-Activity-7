@@ -175,7 +175,7 @@ class RestockService
     public function getBulkRestockCatalog(): array
     {
         return Plant::query()
-            ->with('classification:id,name')
+            ->with(['classification:id,name', 'activeStockLots.supplier:id,name'])
             ->orderBy('stock_quantity', 'asc')
             ->orderBy('name', 'asc')
             ->get()
@@ -190,6 +190,14 @@ class RestockService
                 'previous_cost_price' => $p->previous_cost_price !== null ? (float) $p->previous_cost_price : null,
                 'price' => (float) $p->price,
                 'last_restocked_at' => $p->last_restocked_at?->toDateTimeString(),
+                'stock_lots' => $p->activeStockLots->map(fn ($lot) => [
+                    'id' => $lot->id,
+                    'remaining_qty' => (int) $lot->remaining_qty,
+                    'initial_qty' => (int) $lot->initial_qty,
+                    'unit_cost' => round((float) $lot->unit_cost, 2),
+                    'source_label' => $lot->supplier?->name ?? $lot->source_label ?? 'Opening Stock',
+                    'received_at' => $lot->received_at,
+                ])->values()->all(),
             ])
             ->all();
     }

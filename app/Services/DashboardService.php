@@ -71,7 +71,20 @@ class DashboardService
             ? (float) DB::table('expenses')->whereNull('delivery_id')->sum('amount')
             : 0.0;
 
-        $netProfit = $netRevenue - $totalCost - $totalCommissions - $totalDeliveryCosts - $totalGeneralExpenses;
+        $lossTotalsByLoc = $isRealized
+            ? DB::table('plant_losses')
+                ->selectRaw('location, COALESCE(SUM(total_units), 0) as units, COALESCE(SUM(total_cost), 0) as cost')
+                ->groupBy('location')
+                ->get()
+                ->keyBy('location')
+            : collect();
+        $totalDeliveryPlantLosses = (float) ($lossTotalsByLoc->get('delivery')->cost ?? 0);
+        $totalDeliveryPlantLossUnits = (int) ($lossTotalsByLoc->get('delivery')->units ?? 0);
+        $totalNurseryPlantLosses = (float) ($lossTotalsByLoc->get('nursery')->cost ?? 0);
+        $totalNurseryPlantLossUnits = (int) ($lossTotalsByLoc->get('nursery')->units ?? 0);
+        $totalPlantLosses = $totalDeliveryPlantLosses + $totalNurseryPlantLosses;
+
+        $netProfit = $netRevenue - $totalCost - $totalCommissions - $totalDeliveryCosts - $totalGeneralExpenses - $totalDeliveryPlantLosses;
 
         $statusQtyExpr = "CASE WHEN orders.status = 'partially_delivered' THEN MAX(0, order_items.quantity - order_items.delivered_quantity) ELSE order_items.quantity END";
         $statusRows = DB::table('orders')
@@ -248,6 +261,11 @@ class DashboardService
                 'total_other_expenses' => round($totalOtherExpenses, 2),
                 'total_delivery_costs' => round($totalDeliveryCosts, 2),
                 'total_general_expenses' => round($totalGeneralExpenses, 2),
+                'total_delivery_plant_losses' => round($totalDeliveryPlantLosses, 2),
+                'total_delivery_plant_loss_units' => $totalDeliveryPlantLossUnits,
+                'total_nursery_plant_losses' => round($totalNurseryPlantLosses, 2),
+                'total_nursery_plant_loss_units' => $totalNurseryPlantLossUnits,
+                'total_plant_losses' => round($totalPlantLosses, 2),
                 'net_profit' => round($netProfit, 2),
                 'pipeline_value' => round($pipelineValue, 2),
                 'pending_orders_count' => $pendingOrdersCount,

@@ -1538,4 +1538,136 @@ class OrdersTest extends TestCase
         $order4 = Order::orderByDesc('id')->firstOrFail();
         $this->assertEquals(0.15, (float) $order4->commission_rate);
     }
+
+    public function test_freebie_order_items_charge_zero_deduct_fifo_stock_reduce_profit_and_allow_same_plant_paid_and_freebie(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $class = Classification::create(['name' => 'Citrus']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Calamansi XL Fruiting',
+            'size' => 'XL',
+            'price' => 200,
+            'pickup_price' => 180,
+            'cost_price' => 100,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Jason',
+            'last_name' => 'Oraa',
+            'contact_no' => '09171112222',
+            'address' => 'Albay, Daraga',
+            'lead_status' => 'converted',
+        ]);
+        $staff = Personnel::create([
+            'first_name' => 'Blanidel',
+            'last_name' => 'Tuazon',
+            'role' => 'sales_handler',
+            'default_commission_rate' => 0.10,
+            'status' => 'active',
+        ]);
+
+        // 1. Delivered order with 10 paid + 1 freebie of the SAME plant (send fake unit_price/discount on freebie to prove backend forces 0)
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $staff->id,
+                'ordered_at' => '2026-12-27',
+                'status' => 'delivered',
+                'price_type' => 'retail',
+                'commission_rate' => 0.10,
+                'items' => [
+                    ['plant_id' => $plant->id, 'quantity' => 10, 'unit_price' => 200, 'item_discount' => 0, 'is_freebie' => false],
+                    ['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 200, 'item_discount' => 10, 'is_freebie' => true],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $order = Order::with('items')->firstOrFail();
+        $this->assertCount(2, $order->items);
+        $this->assertSame(9, $plant->fresh()->stock_quantity);
+
+        $paidItem = $order->items->firstWhere('is_freebie', false);
+        $freeItem = $order->items->firstWhere('is_freebie', true);
+        $this->assertNotNull($paidItem);
+        $this->assertNotNull($freeItem);
+        $this->assertEquals(200.0, (float) $paidItem->unit_price);
+        $this->assertEquals(0.0, (float) $freeItem->unit_price);
+        $this->assertEquals(0.0, (float) $freeItem->item_discount);
+        $this->assertEquals(100.0, (float) $freeItem->cost_price);
+
+        // Revenue = 10 * 200 = 2000; Cost = 11 * 100 = 1100; Gross profit = 900; Commission (10%) = 90; Net profit = 810
+        $this->assertEquals(90.0, (float) $order->commission_amount);
+
+        // 2. GET /orders returns both rows with is_freebie flags and accurate totals
+        $this->actingAs($user)
+            ->get('/orders')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Orders/Index')
+                ->where('orders.data.0.gross_total', 2000)
+                ->where('orders.data.0.net_total', 2000)
+                ->where('orders.data.0.total_cost', 1100)
+                ->where('orders.data.0.net_profit', 810)
+                ->has('orders.data.0.items', 2)
+                ->where('orders.data.0.items.0.is_freebie', false)
+                ->where('orders.data.0.items.1.is_freebie', true)
+            );
+
+        // 3. Telegram formatter clearly labels the freebie row
+        $telegramText = app(\App\Services\TelegramNotificationService::class)->formatOrderMessage($order, 'Albay');
+        $this->assertStringContainsString('FREEBIE', $telegramText);
+
+        // 4. Changing a pending order with a freebie to will_pickup updates paid row to pickup_price while keeping freebie at 0.00
+        $this->actingAs($user)
+            ->post('/orders', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $staff->id,
+                'ordered_at' => '2026-12-27',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'confirm_duplicate_order' => true,
+                'items' => [
+                    ['plant_id' => $plant->id, 'quantity' => 2, 'unit_price' => 200, 'is_freebie' => false],
+                    ['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 200, 'is_freebie' => true],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $pendingOrder = Order::orderByDesc('id')->firstOrFail();
+        $this->actingAs($user)
+            ->patch("/orders/{$pendingOrder->id}/status", ['status' => 'will_pickup'])
+            ->assertSessionHas('success');
+
+        $pendingOrder->refresh()->load('items');
+        $this->assertEquals(180.0, (float) $pendingOrder->items->firstWhere('is_freebie', false)->unit_price);
+        $this->assertEquals(0.0, (float) $pendingOrder->items->firstWhere('is_freebie', true)->unit_price);
+
+        // 5. Quick Entry supports is_freebie and returns is_freebie in JSON
+        $this->actingAs($user)
+            ->postJson('/orders/quick-entry', [
+                'customer_id' => $customer->id,
+                'personnel_id' => $staff->id,
+                'ordered_at' => '2026-12-27',
+                'status' => 'waiting_delivery',
+                'price_type' => 'retail',
+                'confirm_duplicate_order' => true,
+                'items' => [
+                    ['plant_id' => $plant->id, 'quantity' => 3, 'unit_price' => 200, 'is_freebie' => false],
+                    ['plant_id' => $plant->id, 'quantity' => 1, 'unit_price' => 0, 'is_freebie' => true],
+                ],
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('order.net_total', 600)
+            ->assertJsonPath('order.total_cost', 400)
+            ->assertJsonPath('order.items.0.is_freebie', false)
+            ->assertJsonPath('order.items.1.is_freebie', true)
+            ->assertJsonPath('order.items.1.plant_size', 'XL');
+    }
 }
