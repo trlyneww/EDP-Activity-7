@@ -480,4 +480,167 @@ class Dec26Dec27SalesAndStockResetMigrationTest extends TestCase
         // Stocks still untouched
         $this->assertSame(268, (int) Plant::sum('stock_quantity'));
     }
+
+    public function test_repair_migration_restores_jason_oraa_trip_sourcing_status_and_stocks_idempotently(): void
+    {
+        User::factory()->create(['username' => 'admin']);
+
+        $grafted = Classification::firstOrCreate(['name' => 'Grafted']);
+        $seedlings = Classification::firstOrCreate(['name' => 'Seedlings']);
+        $budded = Classification::firstOrCreate(['name' => 'Budded']);
+        $rooted = Classification::firstOrCreate(['name' => 'Rooted']);
+        $coconut = Classification::firstOrCreate(['name' => 'Dwarf Coconut']);
+
+        $plantsData = [
+            ['Calamansi XL Fruiting', 'XL', 200, 75, 92, $budded],
+            ['Grafted Pili XL', 'XL', 300, 150, 16, $grafted],
+            ['Grafted Pili', 'Medium', 200, 80, 49, $grafted],
+            ['Chico XL', 'XL', 300, 95, 16, $grafted],
+            ['Kasoy XL', 'XL', 250, 90, 10, $seedlings],
+            ['Macopa XL', 'XL', 250, 80, 5, $grafted],
+            ['Pomegranate', 'Medium', 250, 60, 3, $seedlings],
+            ['Ponkan', 'Medium', 300, 70, 5, $grafted],
+            ['Kiat-kiat XL', 'XL', 250, 80, 3, $budded],
+            ['Red Guava', 'Medium', 180, 50, 17, $seedlings],
+            ['Giant Duhat', 'Medium', 200, 50, 5, $grafted],
+            ['Atis', 'Medium', 200, 45, 1, $seedlings],
+            ['Sampalok', 'Medium', 200, 45, 7, $seedlings],
+            ['Dalandan', 'Medium', 180, 50, 6, $grafted],
+            ['Pomelo Davao', 'Medium', 200, 45, 2, $grafted],
+            ['Guapple', 'Medium', 180, 45, 4, $seedlings],
+            ['Guimaras Mango XL', 'XL', 300, 120, 4, $grafted],
+            ['Guimaras Mango', 'Medium', 200, 75, 2, $grafted],
+            ['Lanzones', 'Medium', 200, 90, 18, $grafted],
+            ['Kamias', 'Medium', 180, 45, 4, $grafted],
+            ['Madre de Agua Rooted', 'Medium', 100, 50, 9, $rooted],
+            ['Durian', 'Medium', 250, 95, 9, $grafted],
+            ['Latexless Langka', 'Medium', 200, 60, 1, $grafted],
+            ['Paminta', 'Medium', 150, 60, 13, $rooted],
+            ['Bangkok Santol XL', 'XL', 250, 105, 3, $grafted],
+            ['Rambutan', 'Medium', 200, 60, 23, $grafted],
+            ['Tacunan', 'Medium', 200, 120, 5, $coconut],
+        ];
+
+        $plants = [];
+        foreach ($plantsData as [$name, $size, $price, $cost, $stock, $classification]) {
+            $p = Plant::create([
+                'classification_id' => $classification->id,
+                'name' => $name,
+                'size' => $size,
+                'price' => $price,
+                'cost_price' => $cost,
+                'stock_quantity' => $stock,
+            ]);
+            $plants[$name] = $p;
+            InventoryStockLot::create([
+                'plant_id' => $p->id,
+                'source_label' => 'Drifted Lot',
+                'received_at' => '2026-12-27',
+                'initial_qty' => $stock,
+                'remaining_qty' => $stock,
+                'unit_cost' => $cost,
+            ]);
+        }
+
+        $cj = Personnel::create([
+            'first_name' => 'CJ',
+            'last_name' => 'Tuazon',
+            'role' => 'family_helper',
+            'status' => 'active',
+            'default_commission_rate' => 0.00,
+            'default_trip_fee' => 0,
+        ]);
+        $jason = Customer::create(['first_name' => 'Jason', 'last_name' => 'Oraa', 'address' => 'Albay, Jovellar']);
+
+        // Legacy empty order (must remain untouched)
+        $legacyOrder = Order::create([
+            'customer_id' => $jason->id,
+            'ordered_at' => '2026-09-24',
+            'status' => 'will_pickup',
+            'price_type' => 'retail',
+        ]);
+
+        // Simulate broken live state: cancelled delivery without sourcing + reverted order with wrong items
+        $brokenDelivery = Delivery::create([
+            'delivery_date' => '2026-12-27',
+            'area' => 'Albay',
+            'status' => 'cancelled',
+            'notes' => 'Dec 27 Albay delivery (Jason Oraa)',
+            'driver_fee' => 0,
+            'other_expenses' => 0,
+        ]);
+
+        $brokenOrder = Order::create([
+            'customer_id' => $jason->id,
+            'delivery_id' => null,
+            'personnel_id' => $cj->id,
+            'ordered_at' => '2026-12-27',
+            'delivered_at' => null,
+            'status' => 'waiting_delivery',
+            'stock_deducted' => false,
+            'price_type' => 'retail',
+            'commission_rate' => 0.10,
+            'commission_amount' => 0,
+        ]);
+        OrderItem::create([
+            'order_id' => $brokenOrder->id,
+            'plant_id' => $plants['Calamansi XL Fruiting']->id,
+            'quantity' => 10,
+            'delivered_quantity' => 0,
+            'unit_price' => 150,
+            'cost_price' => 75,
+        ]);
+
+        // Run repair migration TWICE to verify full idempotency
+        $repair = require database_path('migrations/2026_12_27_000008_repair_jason_oraa_dec27_delivery_and_reset_stocks.php');
+        $repair->up();
+        $repair->up();
+
+        // Exactly 1 completed Dec 27 Albay delivery
+        $dec27Deliveries = Delivery::where('delivery_date', '2026-12-27')->get();
+        $this->assertCount(1, $dec27Deliveries);
+        $dec27 = $dec27Deliveries->first();
+        $this->assertSame($brokenDelivery->id, $dec27->id);
+        $this->assertSame('completed', $dec27->status);
+        $this->assertSame('Albay', $dec27->area);
+
+        // Sourcing restored: 23 x Rambutan from Alexi's Plant Nursery @ 90
+        $sourcing = DeliverySourcingItem::where('delivery_id', $dec27->id)->with('supplier')->get();
+        $this->assertCount(1, $sourcing);
+        $this->assertSame("Alexi's Plant Nursery", $sourcing[0]->supplier->name);
+        $this->assertSame($plants['Rambutan']->id, $sourcing[0]->plant_id);
+        $this->assertSame(23, (int) $sourcing[0]->quantity);
+        $this->assertEqualsWithDelta(90.00, (float) $sourcing[0]->unit_cost, 0.01);
+        $this->assertEqualsWithDelta(2070.00, (float) $sourcing[0]->line_total, 0.01);
+
+        // Jason Oraa Dec 27 order repaired (legacy order untouched)
+        $this->assertSame('will_pickup', $legacyOrder->fresh()->status);
+        $jasonOrder = $brokenOrder->fresh();
+        $this->assertSame('delivered', $jasonOrder->status);
+        $this->assertSame($dec27->id, $jasonOrder->delivery_id);
+        $this->assertSame('2026-12-27', $jasonOrder->delivered_at);
+        $this->assertTrue((bool) $jasonOrder->stock_deducted);
+        $this->assertEqualsWithDelta(640.50, (float) $jasonOrder->commission_amount, 0.01);
+        $this->assertCount(4, $jasonOrder->items);
+        $this->assertSame(1, $jasonOrder->items()->where('is_freebie', true)->where('unit_price', 0)->count());
+
+        $trips = app(DeliveryService::class)->listDeliveries();
+        $this->assertCount(1, $trips);
+        $this->assertEqualsWithDelta(11100.00, (float) $trips[0]['total_revenue'], 0.01);
+        $this->assertSame(59, (int) $trips[0]['total_plants']);
+
+        // Stocks reset to exact Dec 27 physical count (25 plants, 268 units)
+        $this->assertSame(268, (int) Plant::sum('stock_quantity'));
+        $this->assertSame(25, Plant::where('stock_quantity', '>', 0)->count());
+        $this->assertSame(61, (int) $plants['Calamansi XL Fruiting']->fresh()->stock_quantity);
+        $this->assertSame(8, (int) $plants['Paminta']->fresh()->stock_quantity);
+        $this->assertSame(0, (int) $plants['Rambutan']->fresh()->stock_quantity);
+        $this->assertSame(0, (int) $plants['Tacunan']->fresh()->stock_quantity);
+        $this->assertSame(268, (int) InventoryStockLot::where('remaining_qty', '>', 0)->sum('remaining_qty'));
+        $this->assertSame(25, InventoryStockLot::where('remaining_qty', '>', 0)->count());
+        foreach (Plant::all() as $plant) {
+            $lotSum = (int) InventoryStockLot::where('plant_id', $plant->id)->where('remaining_qty', '>', 0)->sum('remaining_qty');
+            $this->assertSame((int) $plant->stock_quantity, $lotSum, "Lot sum mismatch for {$plant->name}");
+        }
+    }
 }
