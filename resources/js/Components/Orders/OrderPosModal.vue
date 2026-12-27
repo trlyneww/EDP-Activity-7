@@ -6,6 +6,7 @@ import Input from '@/Components/ui/Input.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, ORDER_STATUS_DOT_CLASS, PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
+import { plantSizeBadgeClass } from '@/lib/plantSize';
 import { Check, ChevronDown, Minus, Plus, Search, ShoppingBag, Trash2, User, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -111,6 +112,7 @@ const resetForOpen = () => {
         form.items = (order.items ?? []).map((item) => ({
             plant_id: item.plant_id,
             plant_name: item.plant_name ?? plantsById.value.get(item.plant_id)?.name ?? 'Plant',
+            plant_size: item.plant_size ?? plantsById.value.get(item.plant_id)?.size ?? null,
             quantity: Number(item.quantity),
             unit_price: Number(item.base_unit_price ?? item.unit_price ?? 0),
             item_discount: Number(item.item_discount ?? 0),
@@ -158,7 +160,8 @@ const filteredPlants = computed(() => {
     return props.plants.filter((p) => {
         const nameMatch = p.name.toLowerCase().includes(q);
         const catMatch = (p.classification || '').toLowerCase().includes(q);
-        return nameMatch || catMatch;
+        const sizeMatch = (p.size || '').toLowerCase().includes(q);
+        return nameMatch || catMatch || sizeMatch;
     });
 });
 
@@ -209,6 +212,7 @@ const addPlantToCart = (plant) => {
         form.items.push({
             plant_id: plant.id,
             plant_name: plant.name,
+            plant_size: plant.size ?? null,
             quantity: 1,
             unit_price: resolvePlantPrice(plant.id, form.price_type),
             item_discount: 0,
@@ -715,8 +719,11 @@ const openMobileCustomerPicker = () => {
                                 <!-- Mobile Compact Horizontal Card -->
                                 <div class="flex sm:hidden items-center justify-between gap-2 w-full">
                                     <div class="min-w-0 flex-1">
-                                        <div class="text-xs font-bold text-base-content truncate leading-tight">
-                                            {{ p.name }}
+                                        <div class="flex flex-wrap items-center gap-1">
+                                            <span class="text-xs font-bold text-base-content truncate leading-tight">
+                                                {{ p.name }}
+                                            </span>
+                                            <span v-if="p.size" :class="plantSizeBadgeClass(p.size)">{{ p.size }}</span>
                                         </div>
                                         <div class="flex items-center gap-1.5 text-[11px] text-base-content/65 mt-0.5 truncate">
                                             <span class="truncate">{{ p.classification }}</span>
@@ -755,8 +762,9 @@ const openMobileCustomerPicker = () => {
                                             <div class="text-sm font-bold text-base-content leading-snug line-clamp-2">
                                                 {{ p.name }}
                                             </div>
-                                            <div class="text-xs text-base-content/65 truncate mt-0.5">
-                                                {{ p.classification }}
+                                            <div class="flex flex-wrap items-center gap-1.5 text-xs text-base-content/65 mt-0.5">
+                                                <span class="truncate">{{ p.classification }}</span>
+                                                <span v-if="p.size" :class="plantSizeBadgeClass(p.size)">{{ p.size }}</span>
                                             </div>
                                         </div>
                                         <span
@@ -966,7 +974,10 @@ const openMobileCustomerPicker = () => {
                             @click="selectedPlantId = item.plant_id"
                         >
                             <div class="min-w-0 flex-1">
-                                <div class="font-semibold text-base-content truncate">{{ item.plant_name }}</div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="font-semibold text-base-content truncate">{{ item.plant_name }}</span>
+                                    <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                </div>
                                 <div class="text-[11px] text-base-content/65">
                                     {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
                                     <span v-if="item.item_discount > 0" class="text-accent font-medium">
@@ -992,8 +1003,9 @@ const openMobileCustomerPicker = () => {
                     <div class="p-4 border-t border-primary/15 bg-slate-50 dark:bg-base-200/60 space-y-3 shrink-0">
                         <div v-if="selectedItem" class="rounded-box border border-primary/20 bg-white dark:bg-base-100 p-3 space-y-2.5">
                             <div class="flex items-center justify-between gap-2">
-                                <span class="text-xs font-semibold text-primary truncate">
-                                    Selected: {{ selectedItem.plant_name }}
+                                <span class="text-xs font-semibold text-primary truncate flex items-center gap-1.5">
+                                    <span class="truncate">Selected: {{ selectedItem.plant_name }}</span>
+                                    <span v-if="selectedItem.plant_size" :class="plantSizeBadgeClass(selectedItem.plant_size)">{{ selectedItem.plant_size }}</span>
                                 </span>
                                 <span class="text-[11px] text-base-content/60">
                                     Line: {{ formatCurrency(itemLineAmount(selectedItem)) }}

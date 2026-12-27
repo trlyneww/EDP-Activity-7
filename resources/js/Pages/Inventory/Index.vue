@@ -10,6 +10,7 @@ import SortableHeader from '@/Components/ui/SortableHeader.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import BulkRestockPanel from '@/Components/Inventory/BulkRestockPanel.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
+import { PLANT_SIZES, normalizePlantSize, plantSizeBadgeClass } from '@/lib/plantSize';
 import { useConfirm } from '@/composables/useConfirm';
 import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
 import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle, Info } from 'lucide-vue-next';
@@ -17,6 +18,7 @@ import { Plus, Search, PackagePlus, Edit3, Trash2, Tag, X, AlertTriangle, Info }
 const props = defineProps({
     plants: { type: Object, required: true },
     classifications: { type: Array, required: true },
+    plantSizes: { type: Array, default: () => PLANT_SIZES },
     summary: { type: Object, required: true },
     filters: { type: Object, required: true },
     activeTab: { type: String, default: 'catalog' },
@@ -45,6 +47,7 @@ watch(
 
 const searchInput = ref(props.filters.search ?? '');
 const classificationFilter = ref(props.filters.classification_id ?? '');
+const sizeFilter = ref(props.filters.size ?? '');
 const stockFilter = ref(props.filters.stock ?? 'all');
 const sortBy = ref(props.filters.sort ?? 'name');
 const sortDir = ref(props.filters.dir ?? 'asc');
@@ -60,6 +63,7 @@ const expandedLotsPlantId = ref(null);
 const plantForm = useForm({
     classification_id: '',
     name: '',
+    size: 'Medium',
     price: 0,
     pickup_price: '',
     discounted_price: '',
@@ -90,6 +94,7 @@ const matchingCatalogSuggestions = computed(() => {
 
 const applyCatalogSuggestion = (suggestion) => {
     plantForm.name = suggestion.suggested_plant_name;
+    plantForm.size = normalizePlantSize(suggestion.size) || 'Medium';
     plantForm.cost_price = suggestion.unit_price;
     plantForm.supplier_catalog_item_id = suggestion.id;
     selectedCatalogSuggestion.value = suggestion;
@@ -139,6 +144,7 @@ const openCreatePlant = () => {
     plantForm.reset();
     plantForm.clearErrors();
     plantForm.classification_id = props.classifications[0]?.id ?? '';
+    plantForm.size = 'Medium';
     plantForm.stock_quantity = 0;
     plantForm.supplier_catalog_item_id = null;
     showPlantModal.value = true;
@@ -150,6 +156,7 @@ const openEditPlant = (plant) => {
     plantForm.clearErrors();
     plantForm.classification_id = plant.classification_id;
     plantForm.name = plant.name;
+    plantForm.size = plant.size ?? '';
     plantForm.price = plant.price;
     plantForm.pickup_price = plant.pickup_price ?? '';
     plantForm.discounted_price = plant.discounted_price ?? '';
@@ -171,6 +178,7 @@ const submitPlant = async () => {
 
     const payload = {
         ...plantForm.data(),
+        size: plantForm.size || null,
         pickup_price: plantForm.pickup_price === '' ? null : Number(plantForm.pickup_price),
         discounted_price: plantForm.discounted_price === '' ? null : Number(plantForm.discounted_price),
         cost_price: plantForm.cost_price === '' ? null : Number(plantForm.cost_price),
@@ -307,6 +315,7 @@ const applyFilters = () => {
         {
             search: searchInput.value || undefined,
             classification_id: classificationFilter.value || undefined,
+            size: sizeFilter.value || undefined,
             stock: stockFilter.value !== 'all' ? stockFilter.value : undefined,
             sort: isDefaultSort ? undefined : sortBy.value,
             dir: isDefaultSort ? undefined : sortDir.value,
@@ -411,6 +420,12 @@ const inventoryStats = computed(() => [
                     </option>
                 </select>
 
+                <select v-model="sizeFilter" class="select select-sm sm:select-md bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
+                    <option value="">All Sizes</option>
+                    <option v-for="sz in plantSizes" :key="sz" :value="sz">{{ sz }}</option>
+                    <option value="none">No Size</option>
+                </select>
+
                 <select v-model="stockFilter" class="select select-sm sm:select-md bg-base-100 border-primary/30 w-full sm:w-auto" @change="applyFilters">
                     <option value="all">All Stock Levels</option>
                     <option value="low">Low Stock (1–5)</option>
@@ -432,7 +447,10 @@ const inventoryStats = computed(() => [
                 >
                     <div class="flex items-start justify-between gap-2">
                         <div class="min-w-0">
-                            <div class="font-semibold text-base-content truncate">{{ plant.name }}</div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="font-semibold text-base-content truncate">{{ plant.name }}</span>
+                                <span v-if="plant.size" :class="plantSizeBadgeClass(plant.size)">{{ plant.size }}</span>
+                            </div>
                             <div class="text-xs text-base-content/65 truncate">{{ plant.classification_name }}</div>
                         </div>
                         <button
@@ -506,6 +524,7 @@ const inventoryStats = computed(() => [
                     <thead>
                         <tr class="text-xs uppercase tracking-wider text-base-content/70">
                             <SortableHeader label="Plant" column="name" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
+                            <SortableHeader label="Size" column="size" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Classification" column="classification" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Retail" column="price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
                             <SortableHeader label="Pickup / Reseller" column="pickup_price" align="right" :active-sort="sortBy" :direction="sortDir" @sort="toggleSort" />
@@ -519,6 +538,10 @@ const inventoryStats = computed(() => [
                         <template v-for="plant in plants.data" :key="plant.id">
                             <tr>
                                 <td class="font-semibold text-base-content">{{ plant.name }}</td>
+                                <td class="whitespace-nowrap">
+                                    <span v-if="plant.size" :class="plantSizeBadgeClass(plant.size)">{{ plant.size }}</span>
+                                    <span v-else class="text-xs text-base-content/40">—</span>
+                                </td>
                                 <td class="text-xs text-base-content/75">{{ plant.classification_name }}</td>
                                 <td class="text-right font-semibold text-base-content">{{ formatCurrency(plant.price) }}</td>
                                 <td class="text-right text-xs text-base-content/75">{{ formatCurrency(plant.pickup_price) }}</td>
@@ -557,7 +580,7 @@ const inventoryStats = computed(() => [
                                 </td>
                             </tr>
                             <tr v-if="expandedLotsPlantId === plant.id && plant.stock_lots?.length" class="bg-base-200/80">
-                                <td colspan="8" class="p-3">
+                                <td colspan="9" class="p-3">
                                     <div class="text-xs font-semibold text-base-content/80 mb-2">
                                         Active FIFO Stock Batches for {{ plant.name }} (oldest sold first)
                                     </div>
@@ -648,10 +671,17 @@ const inventoryStats = computed(() => [
                                 </button>
                             </div>
                         </fieldset>
-                        <fieldset class="fieldset sm:col-span-2">
+                        <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Classification</legend>
                             <select v-model="plantForm.classification_id" required class="select w-full bg-base-100 border-primary/30">
                                 <option v-for="c in classifications" :key="c.id" :value="c.id">{{ c.name }}</option>
+                            </select>
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Size</legend>
+                            <select v-model="plantForm.size" class="select w-full bg-base-100 border-primary/30">
+                                <option v-for="sz in plantSizes" :key="sz" :value="sz">{{ sz }}</option>
+                                <option value="">No Size / N/A</option>
                             </select>
                         </fieldset>
                         <fieldset class="fieldset">

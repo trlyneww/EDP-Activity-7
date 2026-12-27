@@ -5,6 +5,7 @@ namespace App\Http\Requests\Inventory;
 use App\Models\Plant;
 use App\Services\DuplicateCheckService;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class SavePlantRequest extends FormRequest
 {
@@ -20,14 +21,19 @@ class SavePlantRequest extends FormRequest
 
         return [
             'classification_id' => ['required', 'integer', 'exists:classifications,id'],
+            'size' => ['nullable', 'string', 'max:30', Rule::in(Plant::SIZES)],
             'name' => [
                 'required',
                 'string',
                 'max:200',
-                function (string $attribute, mixed $value, \Closure $fail) use ($ignoreId): void {
-                    $existing = app(DuplicateCheckService::class)->findDuplicatePlant((string) $value, $ignoreId);
+                function (string $attribute, mixed $value, \Closure $fail) use ($ignoreId, $routePlant): void {
+                    $effectiveSize = $this->exists('size')
+                        ? (trim((string) ($this->input('size') ?? '')) ?: null)
+                        : ($routePlant instanceof Plant ? $routePlant->size : 'Medium');
+                    $existing = app(DuplicateCheckService::class)->findDuplicatePlant((string) $value, $ignoreId, $effectiveSize);
                     if ($existing !== null) {
-                        $fail("A plant named '{$existing->name}' already exists in the catalog.");
+                        $sizeSuffix = $existing->size ? " ({$existing->size})" : '';
+                        $fail("A plant named '{$existing->name}'{$sizeSuffix} already exists in the catalog.");
                     }
                 },
             ],

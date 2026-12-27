@@ -13,6 +13,7 @@ import DeliverySchedulePanel from '@/Components/Orders/DeliverySchedulePanel.vue
 import CompleteSingleOrderModal from '@/Components/Orders/CompleteSingleOrderModal.vue';
 import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BUBBLE_CLASS, ORDER_STATUS_DOT_CLASS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
+import { plantSizeBadgeClass } from '@/lib/plantSize';
 import { Plus, Search, Trash2, Edit3, Receipt, Zap, Phone, MapPin, ChevronDown, ClipboardCheck, CheckCircle2, Minus, X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -497,7 +498,10 @@ const formatCurrency = (value) =>
                             class="flex items-center justify-between rounded-box bg-base-200/70 px-2.5 py-1.5 text-xs"
                         >
                             <div class="min-w-0 pr-2">
-                                <div class="font-semibold text-base-content truncate">{{ item.plant_name }}</div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="font-semibold text-base-content truncate">{{ item.plant_name }}</span>
+                                    <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                </div>
                                 <div class="text-base-content/65">
                                     {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
                                     <span v-if="item.item_discount > 0" class="text-accent">(-{{ formatCurrency(item.item_discount) }}/ea)</span>
@@ -667,7 +671,10 @@ const formatCurrency = (value) =>
                                             class="flex items-center justify-between rounded-box border border-primary/15 bg-base-100 px-3 py-2 text-xs"
                                         >
                                             <div>
-                                                <div class="font-semibold text-base-content">{{ item.plant_name }}</div>
+                                                <div class="flex flex-wrap items-center gap-1.5">
+                                                    <span class="font-semibold text-base-content">{{ item.plant_name }}</span>
+                                                    <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                                </div>
                                                 <div class="text-base-content/65">
                                                     {{ item.quantity }} × {{ formatCurrency(item.unit_price) }}
                                                     <span v-if="item.item_discount > 0" class="text-accent font-medium">
@@ -762,7 +769,10 @@ const formatCurrency = (value) =>
                         class="p-3 flex items-center justify-between gap-3 text-xs"
                     >
                         <div class="min-w-0">
-                            <div class="font-semibold text-base-content truncate">{{ item.plant_name }}</div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="font-semibold text-base-content truncate">{{ item.plant_name }}</span>
+                                <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                            </div>
                             <div class="text-base-content/65">Ordered: {{ item.quantity }}</div>
                         </div>
                         <div class="join shrink-0">

@@ -102,6 +102,7 @@ class SupplierService
                 return [
                     'plant_id' => $plant->id,
                     'name' => $plant->name,
+                    'size' => $plant->size,
                     'classification_id' => $plant->classification_id,
                     'classification_name' => $plant->classification?->name ?? 'Uncategorized',
                     'price' => (float) $plant->price,
@@ -149,6 +150,7 @@ class SupplierService
                     'id' => $item->id,
                     'plant_id' => $item->plant_id,
                     'plant_name' => $item->plant?->name ?? "Plant #{$item->plant_id}",
+                    'plant_size' => $item->plant?->size,
                     'classification_name' => $item->plant?->classification?->name ?? 'Uncategorized',
                     'quantity' => (int) $item->quantity,
                     'unit_cost' => $item->unit_cost !== null ? (float) $item->unit_cost : null,
@@ -188,6 +190,7 @@ class SupplierService
                     'id' => $item->id,
                     'plant_id' => $item->plant_id,
                     'plant_name' => $item->plant?->name ?? "Plant #{$item->plant_id}",
+                    'plant_size' => $item->plant?->size,
                     'classification_name' => $item->plant?->classification?->name ?? 'Uncategorized',
                     'quantity' => (int) $item->quantity,
                     'unit_cost' => (float) $item->unit_cost,

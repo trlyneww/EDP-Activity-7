@@ -8,6 +8,7 @@ import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import CompactStatStrip from '@/Components/ui/CompactStatStrip.vue';
 import { formatCompactCurrency } from '@/lib/formatters';
+import { plantSizeBadgeClass } from '@/lib/plantSize';
 import { useConfirm } from '@/composables/useConfirm';
 import {
     ArrowLeft,
@@ -194,7 +195,8 @@ const filteredPricelistRows = computed(() => {
         if (q !== '') {
             const matchName = row.name.toLowerCase().includes(q);
             const matchClass = (row.classification_name ?? '').toLowerCase().includes(q);
-            if (!matchName && !matchClass) {
+            const matchSize = (row.size ?? '').toLowerCase().includes(q);
+            if (!matchName && !matchClass && !matchSize) {
                 return false;
             }
         }
@@ -474,7 +476,10 @@ const supplierDetailStats = computed(() => [
                                             </thead>
                                             <tbody>
                                                 <tr v-for="item in entry.items" :key="item.id">
-                                                    <td class="font-semibold">{{ item.plant_name }}</td>
+                                                    <td class="font-semibold">
+                                                        <span>{{ item.plant_name }}</span>
+                                                        <span v-if="item.plant_size" :class="['ml-1.5', plantSizeBadgeClass(item.plant_size)]">{{ item.plant_size }}</span>
+                                                    </td>
                                                     <td class="text-base-content/70">{{ item.classification_name }}</td>
                                                     <td class="text-right font-semibold">{{ item.quantity }}</td>
                                                     <td class="text-right">{{ formatCurrency(item.unit_cost) }}</td>
@@ -603,7 +608,8 @@ const supplierDetailStats = computed(() => [
                                     </tr>
                                     <tr v-for="row in filteredPricelistRows" :key="row.plant_id">
                                         <td class="font-semibold text-base-content">
-                                            {{ row.name }}
+                                            <span>{{ row.name }}</span>
+                                            <span v-if="row.size" :class="['ml-1.5', plantSizeBadgeClass(row.size)]">{{ row.size }}</span>
                                             <span
                                                 v-if="(initialPrices[row.plant_id] ?? '') !== String(draftPrices[row.plant_id] ?? '').trim()"
                                                 class="ml-1 badge badge-warning badge-xs font-semibold"

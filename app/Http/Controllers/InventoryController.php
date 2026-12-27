@@ -27,9 +27,10 @@ class InventoryController extends Controller
     {
         $search = trim((string) $request->query('search', ''));
         $classificationId = $request->query('classification_id');
+        $sizeFilter = trim((string) $request->query('size', ''));
         $stockFilter = (string) $request->query('stock', 'all');
 
-        $allowedSorts = ['name', 'classification', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'];
+        $allowedSorts = ['name', 'size', 'classification', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'];
         $rawSort = (string) $request->query('sort', 'name');
         $sort = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'name';
         $dir = strtolower((string) $request->query('dir', 'asc')) === 'desc' ? 'desc' : 'asc';
@@ -39,6 +40,8 @@ class InventoryController extends Controller
             ->with(['classification:id,name', 'activeStockLots.supplier:id,name'])
             ->when($search !== '', fn ($q) => $q->where('plants.name', 'like', '%'.$search.'%'))
             ->when($classificationId !== null && $classificationId !== '', fn ($q) => $q->where('plants.classification_id', (int) $classificationId))
+            ->when($sizeFilter === 'none', fn ($q) => $q->where(fn ($sub) => $sub->whereNull('plants.size')->orWhere('plants.size', '')))
+            ->when(in_array($sizeFilter, Plant::SIZES, true), fn ($q) => $q->where('plants.size', $sizeFilter))
             ->when($stockFilter === 'low', fn ($q) => $q->where('plants.stock_quantity', '>', 0)->where('plants.stock_quantity', '<=', 5))
             ->when($stockFilter === 'out', fn ($q) => $q->where('plants.stock_quantity', '<=', 0));
 
@@ -46,6 +49,9 @@ class InventoryController extends Controller
             'classification' => $query
                 ->leftJoin('classifications', 'classifications.id', '=', 'plants.classification_id')
                 ->orderBy('classifications.name', $dir)
+                ->orderBy('plants.name'),
+            'size' => $query
+                ->orderBy('plants.size', $dir)
                 ->orderBy('plants.name'),
             'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity' => $query
                 ->orderBy("plants.{$sort}", $dir)
@@ -58,6 +64,7 @@ class InventoryController extends Controller
             'classification_id' => $p->classification_id,
             'classification_name' => $p->classification?->name ?? 'Uncategorized',
             'name' => $p->name,
+            'size' => $p->size,
             'price' => (float) $p->price,
             'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,
             'discounted_price' => $p->discounted_price !== null ? (float) $p->discounted_price : null,
@@ -97,10 +104,12 @@ class InventoryController extends Controller
         return Inertia::render('Inventory/Index', [
             'plants' => $plants,
             'classifications' => $classifications,
+            'plantSizes' => Plant::SIZES,
             'summary' => $summary,
             'filters' => [
                 'search' => $search,
                 'classification_id' => $classificationId ? (int) $classificationId : null,
+                'size' => $sizeFilter,
                 'stock' => $stockFilter,
                 'sort' => $sort,
                 'dir' => $dir,
@@ -117,6 +126,11 @@ class InventoryController extends Controller
     {
         $validated = $request->validated();
         $validated['name'] = trim((string) $validated['name']);
+        if (! $request->exists('size')) {
+            $validated['size'] = 'Medium';
+        } elseif (trim((string) ($validated['size'] ?? '')) === '') {
+            $validated['size'] = null;
+        }
         $catalogItemId = $validated['supplier_catalog_item_id'] ?? null;
         $redirectTab = $validated['redirect_tab'] ?? null;
         unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
@@ -152,6 +166,9 @@ class InventoryController extends Controller
     {
         $validated = $request->validated();
         $validated['name'] = trim((string) $validated['name']);
+        if (array_key_exists('size', $validated) && trim((string) ($validated['size'] ?? '')) === '') {
+            $validated['size'] = null;
+        }
         unset($validated['supplier_catalog_item_id'], $validated['supplier_id'], $validated['redirect_tab']);
 
         $stockLots->ensureOpeningLotReconciled($plant);

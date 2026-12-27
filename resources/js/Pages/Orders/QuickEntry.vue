@@ -9,6 +9,7 @@ import StatusSelect from '@/Components/ui/StatusSelect.vue';
 import BicolAddressInput from '@/Components/ui/BicolAddressInput.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { buildStandardTemplate, parseMessengerText, normalizePhoneDigits } from '@/lib/messengerParser';
+import { plantSizeBadgeClass } from '@/lib/plantSize';
 import {
     ORDER_STATUS_BADGE_VARIANT,
     ORDER_STATUS_BUBBLE_CLASS,
@@ -253,7 +254,8 @@ const filteredPlants = computed(() => {
         .filter(
             (p) =>
                 p.name.toLowerCase().includes(q) ||
-                (p.classification ?? '').toLowerCase().includes(q),
+                (p.classification ?? '').toLowerCase().includes(q) ||
+                (p.size ?? '').toLowerCase().includes(q),
         )
         .slice(0, 12);
 });
@@ -266,6 +268,7 @@ const addPlant = (plant, qty = 1) => {
         cartItems.value.push({
             plant_id: plant.id,
             plant_name: plant.name,
+            plant_size: plant.size ?? null,
             quantity: qty,
             unit_price: resolvePlantPrice(plant.id, priceType.value),
             item_discount: 0,
@@ -1208,6 +1211,7 @@ onBeforeUnmount(() => {
                                 >
                                     <Plus class="w-3 h-3" />
                                     <span class="font-medium">{{ p.name }}</span>
+                                    <span v-if="p.size" :class="plantSizeBadgeClass(p.size)">{{ p.size }}</span>
                                     <span class="opacity-70">{{ formatCurrency(resolvePlantPrice(p.id, priceType)) }}</span>
                                 </button>
                             </div>
@@ -1220,7 +1224,10 @@ onBeforeUnmount(() => {
                                 class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                             >
                                 <div class="min-w-36 flex-1">
-                                    <div class="font-semibold text-base-content">{{ item.plant_name }}</div>
+                                    <div class="flex flex-wrap items-center gap-1.5 font-semibold text-base-content">
+                                        <span>{{ item.plant_name }}</span>
+                                        <span v-if="item.plant_size" :class="plantSizeBadgeClass(item.plant_size)">{{ item.plant_size }}</span>
+                                    </div>
                                 </div>
 
                                 <div class="flex flex-wrap items-center gap-2">

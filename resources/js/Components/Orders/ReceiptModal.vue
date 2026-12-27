@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue';
 import Button from '@/Components/ui/Button.vue';
 import { ORDER_STATUS_LABELS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
+import { formatInvoicePlantLabel } from '@/lib/plantSize';
 import { exportInvoicePng } from '@/lib/exportInvoicePng';
 import { ArrowLeftRight, DollarSign, Download, FileText, Printer, X } from 'lucide-vue-next';
 
@@ -200,7 +201,7 @@ const handleExportPng = async (mode) => {
                         </tr>
                         <tr v-for="item in order.items" :key="item.id" class="border-b border-slate-100">
                             <td class="py-3 px-3.5 font-semibold text-slate-800">
-                                {{ item.plant_name }}
+                                {{ formatInvoicePlantLabel(item.plant_name, item.plant_size) }}
                                 <span v-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
                                     Bulk disc -{{ formatCurrency(item.item_discount) }}/ea
                                 </span>
@@ -337,7 +338,7 @@ const handleExportPng = async (mode) => {
                         </tr>
                         <tr v-for="item in order.items" :key="item.id" class="border-b border-slate-100">
                             <td class="py-2.5 px-3 font-semibold text-slate-800">
-                                {{ item.plant_name }}
+                                {{ formatInvoicePlantLabel(item.plant_name, item.plant_size) }}
                                 <span v-if="item.item_discount > 0" class="block text-[11px] font-medium text-[#075b3e]">
                                     Bulk disc -{{ formatCurrency(item.item_discount) }}/ea
                                 </span>

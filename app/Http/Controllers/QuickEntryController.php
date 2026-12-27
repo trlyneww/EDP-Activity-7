@@ -98,12 +98,13 @@ class QuickEntryController extends Controller
 
         $plants = Plant::query()
             ->with('classification:id,name')
-            ->select(['id', 'classification_id', 'name', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
+            ->select(['id', 'classification_id', 'name', 'size', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
             ->orderBy('name')
             ->get()
             ->map(fn (Plant $p) => [
                 'id' => $p->id,
                 'name' => $p->name,
+                'size' => $p->size,
                 'classification' => $p->classification?->name ?? 'Uncategorized',
                 'price' => (float) $p->price,
                 'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,

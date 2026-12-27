@@ -243,19 +243,20 @@ class DuplicateCheckService
         return implode('|', $parts);
     }
 
-    public function findDuplicatePlant(string $name, ?int $ignoreId = null): ?Plant
+    public function findDuplicatePlant(string $name, ?int $ignoreId = null, ?string $size = null): ?Plant
     {
         $target = $this->normalizeText($name);
         if ($target === '') {
             return null;
         }
+        $targetSize = $this->normalizeText($size);
 
         $plants = Plant::query()
             ->when($ignoreId !== null, fn ($q) => $q->where('id', '!=', $ignoreId))
-            ->get(['id', 'name']);
+            ->get(['id', 'name', 'size']);
 
         foreach ($plants as $plant) {
-            if ($this->normalizeText($plant->name) === $target) {
+            if ($this->normalizeText($plant->name) === $target && $this->normalizeText($plant->size) === $targetSize) {
                 return $plant;
             }
         }

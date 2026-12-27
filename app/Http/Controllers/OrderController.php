@@ -46,7 +46,7 @@ class OrderController extends Controller
                 'personnel:id,first_name,last_name',
                 'secondaryPersonnel:id,first_name,last_name',
                 'delivery:id,delivery_date,area,status,personnel_id,driver_fee,other_expenses,notes',
-                'items.plant:id,name,price,pickup_price,discounted_price,cost_price,stock_quantity',
+                'items.plant:id,name,size,price,pickup_price,discounted_price,cost_price,stock_quantity',
                 'items.lotAllocations.supplier:id,name',
             ])
             ->when($status !== '' && in_array($status, self::STATUSES, true), fn ($q) => $q->where('orders.status', $status))
@@ -189,6 +189,7 @@ class OrderController extends Controller
                         'id' => $item->id,
                         'plant_id' => $item->plant_id,
                         'plant_name' => $item->plant?->name ?? 'Unknown Plant',
+                        'plant_size' => $item->plant?->size,
                         'quantity' => $qty,
                         'delivered_quantity' => $deliv,
                         'remaining_quantity' => max(0, $qty - $deliv),
@@ -223,12 +224,13 @@ class OrderController extends Controller
 
         $plants = Plant::query()
             ->with('classification:id,name')
-            ->select(['id', 'classification_id', 'name', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
+            ->select(['id', 'classification_id', 'name', 'size', 'price', 'pickup_price', 'discounted_price', 'cost_price', 'stock_quantity'])
             ->orderBy('name')
             ->get()
             ->map(fn (Plant $p) => [
                 'id' => $p->id,
                 'name' => $p->name,
+                'size' => $p->size,
                 'classification' => $p->classification?->name ?? 'Uncategorized',
                 'price' => (float) $p->price,
                 'pickup_price' => $p->pickup_price !== null ? (float) $p->pickup_price : null,

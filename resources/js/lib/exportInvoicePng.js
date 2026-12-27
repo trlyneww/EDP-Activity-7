@@ -1,4 +1,5 @@
 import { ORDER_STATUS_LABELS, PRICE_TYPE_LABELS } from '@/lib/statusStyles';
+import { formatInvoicePlantLabel } from '@/lib/plantSize';
 
 function fmtMoney(val) {
     return (
@@ -63,7 +64,7 @@ export function exportInvoicePng(order, mode = 'customer') {
     const rowData = items.map((item) => {
         probeCtx.font = 'bold 14px Arial, Helvetica, sans-serif';
         const nameMaxW = isAdmin ? 245 : 295;
-        const nameLines = wrapLines(probeCtx, item.plant_name || 'Plant', nameMaxW);
+        const nameLines = wrapLines(probeCtx, formatInvoicePlantLabel(item.plant_name || 'Plant', item.plant_size), nameMaxW);
         const hasDisc = Number(item.item_discount || 0) > 0;
         const rowH = Math.max(40, nameLines.length * 18 + (hasDisc ? 16 : 0) + 16);
         return { item, nameLines, hasDisc, rowH };

@@ -182,6 +182,7 @@ class RestockService
             ->map(fn (Plant $p) => [
                 'id' => $p->id,
                 'name' => $p->name,
+                'size' => $p->size,
                 'classification_id' => $p->classification_id,
                 'classification_name' => $p->classification?->name ?? 'Uncategorized',
                 'stock_quantity' => (int) $p->stock_quantity,
@@ -218,6 +219,7 @@ class RestockService
                     'id' => $item->id,
                     'plant_id' => $item->plant_id,
                     'plant_name' => $item->plant?->name ?? "Plant #{$item->plant_id}",
+                    'plant_size' => $item->plant?->size,
                     'classification_name' => $item->plant?->classification?->name ?? 'Uncategorized',
                     'quantity' => (int) $item->quantity,
                     'unit_cost' => $item->unit_cost !== null ? (float) $item->unit_cost : null,

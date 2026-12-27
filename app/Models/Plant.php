@@ -8,13 +8,17 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Plant extends Model
 {
+    public const SIZES = ['Small', 'Medium', 'Large', 'XL'];
+
     protected $attributes = [
         'stock_quantity' => 0,
+        'size' => 'Medium',
     ];
 
     protected $fillable = [
         'classification_id',
         'name',
+        'size',
         'price',
         'cost_price',
         'pickup_price',

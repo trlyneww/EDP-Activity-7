@@ -6,6 +6,7 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import { useConfirm } from '@/composables/useConfirm';
+import { PLANT_SIZES, normalizePlantSize, plantSizeBadgeClass } from '@/lib/plantSize';
 import { fetchRecentRestocks, formatRecentRestockLines } from '@/lib/recentRestockCheck';
 import {
     AlertTriangle,
@@ -83,6 +84,7 @@ const quickAddSuggestion = ref(null);
 const quickAddForm = useForm({
     classification_id: props.classifications[0]?.id ?? '',
     name: '',
+    size: 'Medium',
     price: '',
     pickup_price: '',
     discounted_price: '',
@@ -117,6 +119,7 @@ const openQuickAddFromSuggestion = (suggestion) => {
     quickAddForm.reset();
     quickAddForm.classification_id = props.classifications[0]?.id ?? '';
     quickAddForm.name = suggestion.suggested_plant_name;
+    quickAddForm.size = normalizePlantSize(suggestion.size) || 'Medium';
     quickAddForm.price = '';
     quickAddForm.pickup_price = '';
     quickAddForm.discounted_price = '';
@@ -211,7 +214,8 @@ const filteredCatalog = computed(() => {
         if (query !== '') {
             const matchesName = plant.name.toLowerCase().includes(query);
             const matchesClass = (plant.classification_name ?? '').toLowerCase().includes(query);
-            if (!matchesName && !matchesClass) {
+            const matchesSize = (plant.size ?? '').toLowerCase().includes(query);
+            if (!matchesName && !matchesClass && !matchesSize) {
                 return false;
             }
         }
@@ -310,6 +314,7 @@ const enrichedBatchItems = computed(() =>
             ...entry,
             plant,
             plantName: plant?.name ?? `Plant #${entry.plant_id}`,
+            plantSize: plant?.size ?? null,
             classificationName: plant?.classification_name ?? 'Uncategorized',
             currentStock: plant?.stock_quantity ?? 0,
             projectedStock: stockApplied.value ? (plant?.stock_quantity ?? 0) + qty : (plant?.stock_quantity ?? 0),
@@ -582,7 +587,10 @@ const formatCurrency = (value) =>
                                 </tr>
                                 <tr v-for="plant in filteredCatalog" :key="plant.id">
                                     <td class="min-w-0">
-                                        <div class="font-semibold text-base-content leading-snug">{{ plant.name }}</div>
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <span class="font-semibold text-base-content leading-snug">{{ plant.name }}</span>
+                                            <span v-if="plant.size" :class="plantSizeBadgeClass(plant.size)">{{ plant.size }}</span>
+                                        </div>
                                         <div class="text-xs text-base-content/65">
                                             <span>{{ plant.classification_name }}</span>
                                             <span class="sm:hidden">
@@ -804,6 +812,7 @@ const formatCurrency = (value) =>
                                     <div>
                                         <div class="flex flex-wrap items-center gap-1.5">
                                             <span class="font-semibold text-sm text-base-content">{{ entry.plantName }}</span>
+                                            <span v-if="entry.plantSize" :class="plantSizeBadgeClass(entry.plantSize)">{{ entry.plantSize }}</span>
                                             <span
                                                 v-if="selectedSupplier && entry.supplierSavedPrice !== null"
                                                 class="badge badge-xs badge-primary badge-soft font-semibold"
@@ -1003,7 +1012,10 @@ const formatCurrency = (value) =>
                                             </thead>
                                             <tbody>
                                                 <tr v-for="item in batch.items" :key="item.id">
-                                                    <td class="font-semibold text-base-content">{{ item.plant_name }}</td>
+                                                    <td class="font-semibold text-base-content">
+                                                        <span>{{ item.plant_name }}</span>
+                                                        <span v-if="item.plant_size" :class="['ml-1.5', plantSizeBadgeClass(item.plant_size)]">{{ item.plant_size }}</span>
+                                                    </td>
                                                     <td class="text-base-content/70">{{ item.classification_name }}</td>
                                                     <td class="text-right font-semibold text-primary">+{{ item.quantity }}</td>
                                                     <td class="text-right">{{ formatCurrency(item.unit_cost) }}</td>
@@ -1043,12 +1055,21 @@ const formatCurrency = (value) =>
                         <legend class="fieldset-legend text-xs font-semibold">Plant Name</legend>
                         <Input v-model="quickAddForm.name" required />
                     </fieldset>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend text-xs font-semibold">Classification</legend>
-                        <select v-model="quickAddForm.classification_id" required class="select w-full bg-base-100 border-primary/30">
-                            <option v-for="c in classifications" :key="c.id" :value="c.id">{{ c.name }}</option>
-                        </select>
-                    </fieldset>
+                    <div class="grid grid-cols-2 gap-3">
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Classification</legend>
+                            <select v-model="quickAddForm.classification_id" required class="select w-full bg-base-100 border-primary/30">
+                                <option v-for="c in classifications" :key="c.id" :value="c.id">{{ c.name }}</option>
+                            </select>
+                        </fieldset>
+                        <fieldset class="fieldset">
+                            <legend class="fieldset-legend text-xs font-semibold">Size</legend>
+                            <select v-model="quickAddForm.size" class="select w-full bg-base-100 border-primary/30">
+                                <option v-for="sz in PLANT_SIZES" :key="sz" :value="sz">{{ sz }}</option>
+                                <option value="">No Size / N/A</option>
+                            </select>
+                        </fieldset>
+                    </div>
                     <div class="grid grid-cols-2 gap-3">
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend text-xs font-semibold">Retail Price (₱)</legend>

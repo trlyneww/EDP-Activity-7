@@ -159,4 +159,101 @@ class InventoryTest extends TestCase
                 ->where('plants.data.0.name', 'Avocado')
             );
     }
+
+    public function test_plant_sizing_defaults_duplicate_check_filter_and_sort(): void
+    {
+        $user = User::create([
+            'username' => 'admin',
+            'name' => 'Admin',
+            'email' => 'admin@example.com',
+            'password' => 'Secret123!',
+            'status' => 'active',
+        ]);
+        $fruit = Classification::create(['name' => 'Grafted']);
+
+        // Creating a plant without explicit size defaults to Medium
+        $this->actingAs($user)
+            ->post('/inventory', [
+                'classification_id' => $fruit->id,
+                'name' => 'Chico',
+                'price' => 200,
+            ])
+            ->assertSessionHas('success');
+
+        $chicoMed = Plant::where('name', 'Chico')->where('size', 'Medium')->firstOrFail();
+        $this->assertSame('Medium', $chicoMed->size);
+
+        // Same name + same size is blocked
+        $this->actingAs($user)
+            ->post('/inventory', [
+                'classification_id' => $fruit->id,
+                'name' => 'chico',
+                'size' => 'Medium',
+                'price' => 220,
+            ])
+            ->assertSessionHasErrors('name');
+
+        // Same name + different size is allowed
+        $this->actingAs($user)
+            ->post('/inventory', [
+                'classification_id' => $fruit->id,
+                'name' => 'Chico',
+                'size' => 'XL',
+                'price' => 300,
+            ])
+            ->assertSessionHas('success');
+
+        $chicoXl = Plant::where('name', 'Chico')->where('size', 'XL')->firstOrFail();
+        $this->assertSame('XL', $chicoXl->size);
+
+        // Editing size works, including setting size to null (e.g. non-plant item)
+        $this->actingAs($user)
+            ->put("/inventory/{$chicoXl->id}", [
+                'classification_id' => $fruit->id,
+                'name' => 'Chico',
+                'size' => 'Large',
+                'price' => 280,
+                'stock_quantity' => 0,
+            ])
+            ->assertSessionHas('success');
+        $this->assertSame('Large', $chicoXl->fresh()->size);
+
+        $this->actingAs($user)
+            ->post('/inventory', [
+                'classification_id' => $fruit->id,
+                'name' => 'Garden Soil',
+                'size' => null,
+                'price' => 200,
+            ])
+            ->assertSessionHas('success');
+        $this->assertNull(Plant::where('name', 'Garden Soil')->firstOrFail()->size);
+
+        // Filter by size and sort by size
+        $this->actingAs($user)
+            ->get('/inventory?size=Large')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('filters.size', 'Large')
+                ->has('plants.data', 1)
+                ->where('plants.data.0.name', 'Chico')
+                ->where('plants.data.0.size', 'Large')
+            );
+
+        $this->actingAs($user)
+            ->get('/inventory?size=none')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('plants.data', 1)
+                ->where('plants.data.0.name', 'Garden Soil')
+            );
+
+        $this->actingAs($user)
+            ->get('/inventory?sort=size&dir=desc')
+            ->assertStatus(200)
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('filters.sort', 'size')
+                ->where('filters.dir', 'desc')
+                ->where('plants.data.0.size', 'Medium')
+            );
+    }
 }
