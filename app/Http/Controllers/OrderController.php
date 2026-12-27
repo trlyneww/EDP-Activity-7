@@ -46,6 +46,7 @@ class OrderController extends Controller
                 'personnel:id,first_name,last_name',
                 'secondaryPersonnel:id,first_name,last_name',
                 'delivery:id,delivery_date,area,status,personnel_id,driver_fee,other_expenses,notes',
+                'delivery.expenses:id,delivery_id,expense_category_id,amount,description',
                 'items.plant:id,name,size,price,pickup_price,discounted_price,cost_price,stock_quantity',
                 'items.lotAllocations.supplier:id,name',
             ])
@@ -156,6 +157,15 @@ class OrderController extends Controller
                     'driver_fee' => round((float) ($order->delivery->driver_fee ?? 0), 2),
                     'other_expenses' => round((float) ($order->delivery->other_expenses ?? 0), 2),
                     'notes' => $order->delivery->notes,
+                    'expenses' => $order->delivery->expenses
+                        ->map(fn ($e): array => [
+                            'id' => $e->id,
+                            'expense_category_id' => (int) $e->expense_category_id,
+                            'amount' => round((float) $e->amount, 2),
+                            'description' => $e->description,
+                        ])
+                        ->values()
+                        ->all(),
                 ] : null,
                 'resolved_area' => $deliveryService->resolveLocation($order->customer?->address)['area'],
                 'ordered_at' => $order->ordered_at,
@@ -371,6 +381,10 @@ class OrderController extends Controller
             'secondary_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],
+            'expenses' => ['nullable', 'array'],
+            'expenses.*.expense_category_id' => ['required', 'integer', 'exists:expense_categories,id'],
+            'expenses.*.amount' => ['required', 'numeric', 'min:0.01'],
+            'expenses.*.description' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:500'],
             'sourcing' => ['nullable', 'array'],
             'sourcing.*.plant_id' => ['required', 'integer', 'exists:plants,id'],

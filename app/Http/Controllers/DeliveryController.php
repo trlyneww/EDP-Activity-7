@@ -23,6 +23,7 @@ class DeliveryController extends Controller
             'notes' => ['nullable', 'string', 'max:500'],
             'order_ids' => ['required', 'array', 'min:1'],
             'order_ids.*' => ['integer', 'exists:orders,id'],
+            ...$this->expenseRules(),
             ...$this->deliveredItemsRules(),
             ...$this->sourcingRules(),
         ]);
@@ -55,11 +56,13 @@ class DeliveryController extends Controller
             'driver_fee' => ['nullable', 'numeric', 'min:0'],
             'other_expenses' => ['nullable', 'numeric', 'min:0'],
             'skip_stock_deduction' => ['nullable', 'boolean'],
+            ...$this->expenseRules(),
             ...$this->deliveredItemsRules(),
             ...$this->sourcingRules(),
         ]);
 
         $hasSourcingPayload = array_key_exists('sourcing', $validated);
+        $hasExpensesPayload = array_key_exists('expenses', $validated);
         $driverFee = array_key_exists('driver_fee', $validated) && $validated['driver_fee'] !== null
             ? (float) $validated['driver_fee']
             : null;
@@ -78,6 +81,7 @@ class DeliveryController extends Controller
             $otherExpenses,
             $deliveredItems,
             $skipStockDeduction,
+            $hasExpensesPayload ? ($validated['expenses'] ?? []) : null,
         );
 
         return redirect()
@@ -93,6 +97,16 @@ class DeliveryController extends Controller
         return redirect()
             ->to('/orders?tab=deliveries')
             ->with('success', "Delivery schedule #{$id} removed and orders unlinked.");
+    }
+
+    private function expenseRules(): array
+    {
+        return [
+            'expenses' => ['nullable', 'array'],
+            'expenses.*.expense_category_id' => ['required', 'integer', 'exists:expense_categories,id'],
+            'expenses.*.amount' => ['required', 'numeric', 'min:0.01'],
+            'expenses.*.description' => ['nullable', 'string', 'max:255'],
+        ];
     }
 
     private function sourcingRules(): array

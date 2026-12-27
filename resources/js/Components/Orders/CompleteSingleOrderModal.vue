@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { router } from '@inertiajs/vue3';
 import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
+import TripExpensesEditor from '@/Components/Orders/TripExpensesEditor.vue';
 import { PERSONNEL_ROLE_LABELS } from '@/lib/statusStyles';
 import { AlertTriangle, Calendar, ChevronDown, MapPin, Package, Plus, Store, Truck, UserCheck, Users, X } from 'lucide-vue-next';
 
@@ -11,6 +12,7 @@ const props = defineProps({
     areas: { type: Array, default: () => [] },
     personnel: { type: Array, default: () => [] },
     suppliers: { type: Array, default: () => [] },
+    expenseCategories: { type: Array, default: () => [] },
 });
 
 const emit = defineEmits(['close', 'edit-order']);
@@ -21,8 +23,26 @@ const area = ref('Other');
 const customArea = ref('');
 const personnelId = ref('');
 const driverFee = ref('');
-const otherExpenses = ref('');
+const tripExpenses = ref([]);
 const notes = ref('');
+
+const tripExpensesTotal = computed(() =>
+    Number(
+        tripExpenses.value
+            .reduce((sum, row) => {
+                const val = Number(row?.amount || 0);
+                return sum + (Number.isFinite(val) && val > 0 ? val : 0);
+            }, 0)
+            .toFixed(2),
+    ),
+);
+
+const getFallbackOtherCategoryId = () => {
+    const other = (props.expenseCategories ?? []).find(
+        (c) => String(c.name).trim().toLowerCase() === 'other',
+    );
+    return String(other?.id ?? props.expenseCategories?.[0]?.id ?? '');
+};
 const pickupPrimaryId = ref('');
 const pickupPrimaryRatePct = ref(10);
 const pickupSecondaryId = ref('');
@@ -247,7 +267,23 @@ watch(
         customArea.value = availableAreas.value.includes(initialArea) ? '' : initialArea;
         personnelId.value = ord.delivery?.personnel_id ? String(ord.delivery.personnel_id) : '';
         driverFee.value = Number(ord.delivery?.driver_fee || 0) > 0 ? String(ord.delivery.driver_fee) : '';
-        otherExpenses.value = Number(ord.delivery?.other_expenses || 0) > 0 ? String(ord.delivery.other_expenses) : '';
+        if (Array.isArray(ord.delivery?.expenses) && ord.delivery.expenses.length > 0) {
+            tripExpenses.value = ord.delivery.expenses.map((e) => ({
+                expense_category_id: String(e.expense_category_id),
+                amount: String(e.amount),
+                description: e.description ?? '',
+            }));
+        } else if (Number(ord.delivery?.other_expenses || 0) > 0) {
+            tripExpenses.value = [
+                {
+                    expense_category_id: getFallbackOtherCategoryId(),
+                    amount: String(ord.delivery.other_expenses),
+                    description: 'Trip expense',
+                },
+            ];
+        } else {
+            tripExpenses.value = [];
+        }
         notes.value = ord.delivery?.notes || '';
         pickupPrimaryId.value = ord.personnel_id ? String(ord.personnel_id) : '';
         pickupPrimaryRatePct.value = ord.personnel_id
@@ -372,7 +408,14 @@ const submit = () => {
                   area: effectiveArea,
                   personnel_id: personnelId.value ? Number(personnelId.value) : null,
                   driver_fee: driverFee.value !== '' ? Number(driverFee.value) : 0,
-                  other_expenses: otherExpenses.value !== '' ? Number(otherExpenses.value) : 0,
+                  other_expenses: tripExpensesTotal.value,
+                  expenses: tripExpenses.value
+                      .map((row) => ({
+                          expense_category_id: Number(row?.expense_category_id || 0),
+                          amount: Number(row?.amount || 0),
+                          description: String(row?.description ?? '').trim() || null,
+                      }))
+                      .filter((row) => row.expense_category_id > 0 && Number.isFinite(row.amount) && row.amount > 0),
                   notes: notes.value.trim() || null,
               }
             : {
@@ -529,43 +572,34 @@ const submit = () => {
                         </fieldset>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold flex items-center justify-between gap-2 w-full">
-                                <span>Driver Fee (PHP)</span>
-                                <button
-                                    v-if="selectedDefaultFee > 0"
-                                    type="button"
-                                    class="link link-primary text-[11px] font-medium"
-                                    @click="driverFee = String(selectedDefaultFee)"
-                                >
-                                    Use {{ formatCurrency(selectedDefaultFee) }}
-                                </button>
-                            </legend>
-                            <input
-                                v-model="driverFee"
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                inputmode="decimal"
-                                placeholder="0.00"
-                                class="input input-sm w-full bg-base-100 border-primary/30"
-                            />
-                        </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold flex items-center justify-between gap-2 w-full">
+                            <span>Driver Fee (PHP)</span>
+                            <button
+                                v-if="selectedDefaultFee > 0"
+                                type="button"
+                                class="link link-primary text-[11px] font-medium"
+                                @click="driverFee = String(selectedDefaultFee)"
+                            >
+                                Use {{ formatCurrency(selectedDefaultFee) }}
+                            </button>
+                        </legend>
+                        <input
+                            v-model="driverFee"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputmode="decimal"
+                            placeholder="0.00"
+                            class="input input-sm w-full bg-base-100 border-primary/30"
+                        />
+                    </fieldset>
 
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Other Trip Expenses (PHP)</legend>
-                            <input
-                                v-model="otherExpenses"
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                inputmode="decimal"
-                                placeholder="Fuel, toll, snacks..."
-                                class="input input-sm w-full bg-base-100 border-primary/30"
-                            />
-                        </fieldset>
-                    </div>
+                    <TripExpensesEditor
+                        v-model="tripExpenses"
+                        :categories="expenseCategories"
+                        title="Trip Expenses"
+                    />
 
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-semibold">Delivery Notes (optional)</legend>

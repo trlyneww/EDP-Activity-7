@@ -6,6 +6,7 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import Input from '@/Components/ui/Input.vue';
 import DeliverySummaryModal from '@/Components/Orders/DeliverySummaryModal.vue';
+import TripExpensesEditor from '@/Components/Orders/TripExpensesEditor.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { ORDER_STATUS_LABELS, ORDER_STATUS_BADGE_VARIANT } from '@/lib/statusStyles';
 import {
@@ -51,8 +52,32 @@ const deliveryMode = ref('scheduled');
 const skipStockDeduction = ref(false);
 const selectedPersonnelId = ref('');
 const driverFee = ref('');
-const otherExpenses = ref('');
+const plannerExpenses = ref([]);
 const notes = ref('');
+
+const sumExpenseRows = (rows) =>
+    (rows ?? []).reduce((sum, row) => {
+        const val = Number(row?.amount || 0);
+        return sum + (Number.isFinite(val) && val > 0 ? val : 0);
+    }, 0);
+
+const buildExpensePayload = (rows) =>
+    (rows ?? [])
+        .map((row) => ({
+            expense_category_id: Number(row?.expense_category_id || 0),
+            amount: Number(row?.amount || 0),
+            description: String(row?.description ?? '').trim() || null,
+        }))
+        .filter((row) => row.expense_category_id > 0 && Number.isFinite(row.amount) && row.amount > 0);
+
+const plannerOtherExpensesTotal = computed(() => Number(sumExpenseRows(plannerExpenses.value).toFixed(2)));
+
+const getFallbackOtherCategoryId = () => {
+    const other = (props.expenseCategories ?? []).find(
+        (c) => String(c.name).trim().toLowerCase() === 'other',
+    );
+    return String(other?.id ?? props.expenseCategories?.[0]?.id ?? '');
+};
 const showMobileTripDetails = ref(false);
 
 const includeNaOrders = ref(false);
@@ -87,7 +112,8 @@ const handleCompleteFromSummary = (trip) => {
 const completeModalTrip = ref(null);
 const completePersonnelId = ref('');
 const completeDriverFee = ref('');
-const completeOtherExpenses = ref('');
+const completeExpenses = ref([]);
+const completeOtherExpensesTotal = computed(() => Number(sumExpenseRows(completeExpenses.value).toFixed(2)));
 const completeDate = ref('');
 const completingId = ref(null);
 const completeSourcingDraft = ref({});
@@ -398,7 +424,7 @@ const loadSummary = computed(() => {
     const totalCost = loadList.reduce((acc, row) => acc + row.total_plant_cost, 0);
     const totalSourcingCost = loadList.reduce((acc, row) => acc + row.sourcing_cost, 0);
     const parsedDriverFee = Math.max(0, Number(driverFee.value || 0));
-    const parsedOtherExpenses = Math.max(0, Number(otherExpenses.value || 0));
+    const parsedOtherExpenses = plannerOtherExpensesTotal.value;
     const deliveryCosts = parsedDriverFee + parsedOtherExpenses;
 
     return {
@@ -638,6 +664,7 @@ const submitDelivery = async () => {
     });
     if (!ok) return;
 
+    const plannerExpensesPayload = buildExpensePayload(plannerExpenses.value);
     submitting.value = true;
     router.post(
         '/deliveries',
@@ -646,7 +673,8 @@ const submitDelivery = async () => {
             area: tripArea,
             personnel_id: selectedPersonnelId.value || null,
             driver_fee: driverFee.value === '' || driverFee.value === null ? null : Math.max(0, Number(driverFee.value)),
-            other_expenses: otherExpenses.value === '' || otherExpenses.value === null ? 0 : Math.max(0, Number(otherExpenses.value)),
+            other_expenses: plannerOtherExpensesTotal.value,
+            expenses: plannerExpensesPayload,
             status: deliveryMode.value,
             skip_stock_deduction: isSkipStock,
             notes: notes.value || null,
@@ -660,7 +688,7 @@ const submitDelivery = async () => {
                 plannerSourcing.value = {};
                 customTripArea.value = '';
                 driverFee.value = '';
-                otherExpenses.value = '';
+                plannerExpenses.value = [];
                 notes.value = '';
                 skipStockDeduction.value = false;
                 plannerError.value = '';
@@ -744,7 +772,23 @@ const openCompleteModal = (trip) => {
     completeModalTrip.value = trip;
     completePersonnelId.value = trip.personnel_id ?? '';
     completeDriverFee.value = Number(trip.driver_fee || 0) > 0 ? Number(trip.driver_fee) : '';
-    completeOtherExpenses.value = Number(trip.other_expenses || 0) > 0 ? Number(trip.other_expenses) : '';
+    if (Array.isArray(trip.expenses) && trip.expenses.length > 0) {
+        completeExpenses.value = trip.expenses.map((e) => ({
+            expense_category_id: String(e.expense_category_id),
+            amount: String(e.amount),
+            description: e.description ?? '',
+        }));
+    } else if (Number(trip.other_expenses || 0) > 0) {
+        completeExpenses.value = [
+            {
+                expense_category_id: getFallbackOtherCategoryId(),
+                amount: String(trip.other_expenses),
+                description: 'Trip expense',
+            },
+        ];
+    } else {
+        completeExpenses.value = [];
+    }
     completeDate.value = trip.delivery_date ?? new Date().toISOString().slice(0, 10);
     completeSourcingDraft.value = createDraftFromTrip(trip);
     showAdjustDelivered.value = false;
@@ -888,13 +932,15 @@ const submitCompleteTrip = async () => {
     });
     if (!ok) return;
 
+    const completeExpensesPayload = buildExpensePayload(completeExpenses.value);
     completingId.value = trip.id;
     router.post(
         `/deliveries/${trip.id}/complete`,
         {
             personnel_id: completePersonnelId.value || null,
             driver_fee: completeDriverFee.value === '' || completeDriverFee.value === null ? 0 : Math.max(0, Number(completeDriverFee.value)),
-            other_expenses: completeOtherExpenses.value === '' || completeOtherExpenses.value === null ? 0 : Math.max(0, Number(completeOtherExpenses.value)),
+            other_expenses: completeOtherExpensesTotal.value,
+            expenses: completeExpensesPayload,
             delivery_date: completeDate.value || null,
             skip_stock_deduction: isSkipStock,
             delivered_items: deliveredItemsPayload,
@@ -1069,21 +1115,24 @@ const formatCurrency = (value) =>
                         </select>
                     </fieldset>
 
-                    <div class="grid grid-cols-2 gap-2">
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Driver Fee (₱ · optional)</legend>
-                            <Input v-model="driverFee" type="number" step="50" min="0" placeholder="TBD (set on delivery)" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Other Exp (₱)</legend>
-                            <Input v-model="otherExpenses" type="number" step="50" min="0" placeholder="0" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
-                        </fieldset>
-                    </div>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Driver Fee (₱ · optional)</legend>
+                        <Input v-model="driverFee" type="number" step="50" min="0" placeholder="TBD (set on delivery)" class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content font-medium" />
+                    </fieldset>
 
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend text-xs font-bold text-slate-700 dark:text-base-content/85">Trip Notes</legend>
                         <Input v-model="notes" placeholder="e.g. Route Legazpi–Daraga van..." class="input-sm bg-white dark:bg-base-100 border-slate-300 dark:border-primary/30 text-slate-900 dark:text-base-content" />
                     </fieldset>
+                </div>
+
+                <!-- Categorized Trip Expenses -->
+                <div :class="showMobileTripDetails ? 'block' : 'hidden lg:block'">
+                    <TripExpensesEditor
+                        v-model="plannerExpenses"
+                        :categories="expenseCategories"
+                        title="Trip Expenses (Fuel, Food, Toll, etc.)"
+                    />
                 </div>
 
                 <!-- Helper Filter Checkboxes -->
@@ -1930,26 +1979,26 @@ const formatCurrency = (value) =>
                             </select>
                         </fieldset>
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold flex items-center justify-between w-full">
-                                <span>Driver Contract Fee (₱)</span>
-                                <button
-                                    v-if="completeDriverDefaultFee > 0 && (completeDriverFee === '' || Number(completeDriverFee) === 0)"
-                                    type="button"
-                                    class="link link-primary text-[11px] font-semibold"
-                                    @click="completeDriverFee = completeDriverDefaultFee"
-                                >
-                                    Use {{ formatCurrency(completeDriverDefaultFee) }}
-                                </button>
-                            </legend>
-                            <Input v-model="completeDriverFee" type="number" step="50" min="0" placeholder="Enter actual fee" class="input-sm" />
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend text-xs font-semibold">Other Trip Expenses (₱)</legend>
-                            <Input v-model="completeOtherExpenses" type="number" step="50" min="0" placeholder="0" class="input-sm" />
-                        </fieldset>
-                    </div>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend text-xs font-semibold flex items-center justify-between w-full">
+                            <span>Driver Contract Fee (₱)</span>
+                            <button
+                                v-if="completeDriverDefaultFee > 0 && (completeDriverFee === '' || Number(completeDriverFee) === 0)"
+                                type="button"
+                                class="link link-primary text-[11px] font-semibold"
+                                @click="completeDriverFee = completeDriverDefaultFee"
+                            >
+                                Use {{ formatCurrency(completeDriverDefaultFee) }}
+                            </button>
+                        </legend>
+                        <Input v-model="completeDriverFee" type="number" step="50" min="0" placeholder="Enter actual fee" class="input-sm" />
+                    </fieldset>
+
+                    <TripExpensesEditor
+                        v-model="completeExpenses"
+                        :categories="expenseCategories"
+                        title="Trip Expenses"
+                    />
 
                     <!-- Partial Delivery / Forgotten Plants Toggle -->
                     <div class="rounded-box border border-primary/25 bg-base-200/60 p-3 space-y-2.5">

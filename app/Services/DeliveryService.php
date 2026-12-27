@@ -671,9 +671,13 @@ class DeliveryService
                         ? (float) $driver->default_trip_fee
                         : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))
                     : 0.0);
-            $otherExpenses = isset($data['other_expenses']) && $data['other_expenses'] !== ''
-                ? round(max(0.0, (float) $data['other_expenses']), 2)
-                : 0.0;
+            $hasExpensesPayload = array_key_exists('expenses', $data) && is_array($data['expenses']);
+            $expenseItems = $hasExpensesPayload ? $this->normalizeExpenseItems($data['expenses']) : [];
+            $otherExpenses = $hasExpensesPayload
+                ? round((float) array_sum(array_column($expenseItems, 'amount')), 2)
+                : (isset($data['other_expenses']) && $data['other_expenses'] !== ''
+                    ? round(max(0.0, (float) $data['other_expenses']), 2)
+                    : 0.0);
 
             $delivery = Delivery::create([
                 'delivery_date' => (string) $data['delivery_date'],
@@ -686,7 +690,18 @@ class DeliveryService
                 'completed_at' => $status === 'completed' ? now() : null,
             ]);
 
-            if ($otherExpenses > 0) {
+            if ($hasExpensesPayload) {
+                foreach ($expenseItems as $row) {
+                    Expense::create([
+                        'expense_date' => (string) $data['delivery_date'],
+                        'expense_category_id' => $row['expense_category_id'],
+                        'delivery_id' => $delivery->id,
+                        'user_id' => auth()->id(),
+                        'amount' => $row['amount'],
+                        'description' => $row['description'],
+                    ]);
+                }
+            } elseif ($otherExpenses > 0) {
                 Expense::create([
                     'expense_date' => (string) $data['delivery_date'],
                     'expense_category_id' => $this->expenseService->getOtherCategoryId(),
@@ -743,8 +758,9 @@ class DeliveryService
         ?float $otherExpenses = null,
         ?array $deliveredItems = null,
         bool $skipStockDeduction = false,
+        ?array $expenseItems = null,
     ): Delivery {
-        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows, $driverFee, $otherExpenses, $deliveredItems, $skipStockDeduction): Delivery {
+        return DB::transaction(function () use ($delivery, $personnelId, $deliveryDate, $sourcingRows, $driverFee, $otherExpenses, $deliveredItems, $skipStockDeduction, $expenseItems): Delivery {
             $effectivePersonnelId = $personnelId ?? $delivery->personnel_id;
             $driver = $effectivePersonnelId ? Personnel::find($effectivePersonnelId) : null;
 
@@ -757,37 +773,53 @@ class DeliveryService
                             ? (float) $driver->default_trip_fee
                             : ($driver->role === 'driver' ? Personnel::DEFAULT_DRIVER_TRIP_FEE : 0.0))
                         : 0.0));
-            $existingItemized = round((float) $delivery->expenses()->sum('amount'), 2);
             $effectiveDate = $deliveryDate ?: $delivery->delivery_date;
-            if ($otherExpenses !== null && $otherExpenses > 0) {
-                $roundedInput = round(max(0.0, $otherExpenses), 2);
-                if ($existingItemized <= 0) {
+            if ($expenseItems !== null) {
+                $normalizedExpenses = $this->normalizeExpenseItems($expenseItems);
+                $delivery->expenses()->delete();
+                foreach ($normalizedExpenses as $row) {
                     Expense::create([
                         'expense_date' => $effectiveDate,
-                        'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                        'expense_category_id' => $row['expense_category_id'],
                         'delivery_id' => $delivery->id,
                         'user_id' => auth()->id(),
-                        'amount' => $roundedInput,
-                        'description' => 'Trip expense',
+                        'amount' => $row['amount'],
+                        'description' => $row['description'],
                     ]);
-                    $effectiveOtherExpenses = $roundedInput;
-                } elseif ($roundedInput > $existingItemized) {
-                    Expense::create([
-                        'expense_date' => $effectiveDate,
-                        'expense_category_id' => $this->expenseService->getOtherCategoryId(),
-                        'delivery_id' => $delivery->id,
-                        'user_id' => auth()->id(),
-                        'amount' => round($roundedInput - $existingItemized, 2),
-                        'description' => 'Additional trip expense',
-                    ]);
-                    $effectiveOtherExpenses = $roundedInput;
-                } else {
-                    $effectiveOtherExpenses = $existingItemized;
                 }
+                $effectiveOtherExpenses = round((float) array_sum(array_column($normalizedExpenses, 'amount')), 2);
             } else {
-                $effectiveOtherExpenses = $existingItemized > 0
-                    ? $existingItemized
-                    : (float) ($delivery->other_expenses ?? 0.0);
+                $existingItemized = round((float) $delivery->expenses()->sum('amount'), 2);
+                if ($otherExpenses !== null && $otherExpenses > 0) {
+                    $roundedInput = round(max(0.0, $otherExpenses), 2);
+                    if ($existingItemized <= 0) {
+                        Expense::create([
+                            'expense_date' => $effectiveDate,
+                            'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                            'delivery_id' => $delivery->id,
+                            'user_id' => auth()->id(),
+                            'amount' => $roundedInput,
+                            'description' => 'Trip expense',
+                        ]);
+                        $effectiveOtherExpenses = $roundedInput;
+                    } elseif ($roundedInput > $existingItemized) {
+                        Expense::create([
+                            'expense_date' => $effectiveDate,
+                            'expense_category_id' => $this->expenseService->getOtherCategoryId(),
+                            'delivery_id' => $delivery->id,
+                            'user_id' => auth()->id(),
+                            'amount' => round($roundedInput - $existingItemized, 2),
+                            'description' => 'Additional trip expense',
+                        ]);
+                        $effectiveOtherExpenses = $roundedInput;
+                    } else {
+                        $effectiveOtherExpenses = $existingItemized;
+                    }
+                } else {
+                    $effectiveOtherExpenses = $existingItemized > 0
+                        ? $existingItemized
+                        : (float) ($delivery->other_expenses ?? 0.0);
+                }
             }
 
             $delivery->update([
@@ -845,6 +877,7 @@ class DeliveryService
             $sourcingRows = ! empty($data['sourcing']) && is_array($data['sourcing'])
                 ? $data['sourcing']
                 : null;
+            $hasExpensesPayload = array_key_exists('expenses', $data) && is_array($data['expenses']);
             $skipStockDeduction = (bool) ($data['skip_stock_deduction'] ?? false);
 
             if ($order->delivery_id !== null && $order->delivery?->status === 'scheduled') {
@@ -867,6 +900,7 @@ class DeliveryService
                         $otherExpenses,
                         null,
                         $skipStockDeduction,
+                        $hasExpensesPayload ? $data['expenses'] : null,
                     );
                 }
 
@@ -874,7 +908,7 @@ class DeliveryService
                 $order->update(['delivery_id' => null]);
             }
 
-            return $this->createDelivery([
+            $createPayload = [
                 'delivery_date' => $deliveryDate,
                 'area' => $area,
                 'personnel_id' => $personnelId,
@@ -885,8 +919,43 @@ class DeliveryService
                 'notes' => $notes,
                 'order_ids' => [$order->id],
                 'sourcing' => $sourcingRows ?? [],
-            ]);
+            ];
+            if ($hasExpensesPayload) {
+                $createPayload['expenses'] = $data['expenses'];
+            }
+
+            return $this->createDelivery($createPayload);
         });
+    }
+
+    /**
+     * @return array<int, array{expense_category_id: int, amount: float, description: ?string}>
+     */
+    private function normalizeExpenseItems(?array $rows): array
+    {
+        if (! is_array($rows) || $rows === []) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($rows as $row) {
+            $categoryId = (int) ($row['expense_category_id'] ?? 0);
+            $amount = round(max(0.0, (float) ($row['amount'] ?? 0)), 2);
+            if ($categoryId <= 0 || $amount <= 0) {
+                continue;
+            }
+            $description = isset($row['description']) && trim((string) $row['description']) !== ''
+                ? trim((string) $row['description'])
+                : null;
+
+            $normalized[] = [
+                'expense_category_id' => $categoryId,
+                'amount' => $amount,
+                'description' => $description,
+            ];
+        }
+
+        return $normalized;
     }
 
     public function deleteDelivery(Delivery $delivery): void

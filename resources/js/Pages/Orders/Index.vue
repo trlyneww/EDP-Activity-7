@@ -736,6 +736,7 @@ const formatCurrency = (value) =>
             :areas="deliveryAreas"
             :personnel="personnel"
             :suppliers="suppliers"
+            :expense-categories="expenseCategories"
             @close="deliveringOrder = null"
             @edit-order="(ord) => { deliveringOrder = null; openEdit(ord); }"
         />

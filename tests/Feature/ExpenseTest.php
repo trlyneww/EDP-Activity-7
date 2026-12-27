@@ -415,4 +415,139 @@ class ExpenseTest extends TestCase
                 ->where('dailyTrend.0.profit', 200)
             );
     }
+
+    public function test_categorized_trip_expenses_on_schedule_complete_and_single_order_delivery(): void
+    {
+        $user = $this->createUser();
+        app(\App\Services\ExpenseService::class)->ensureDefaultCategories();
+        $fuel = ExpenseCategory::where('name', 'Fuel / Gas')->firstOrFail();
+        $food = ExpenseCategory::where('name', 'Meals')->firstOrFail();
+        $toll = ExpenseCategory::where('name', 'Tolls & Parking')->firstOrFail();
+
+        $class = Classification::create(['name' => 'Grafted']);
+        $plant = Plant::create([
+            'classification_id' => $class->id,
+            'name' => 'Chico',
+            'price' => 200,
+            'cost_price' => 80,
+            'stock_quantity' => 20,
+        ]);
+        $customer = Customer::create([
+            'first_name' => 'Ben',
+            'last_name' => 'Reyes',
+            'address' => 'Albay, Legazpi',
+        ]);
+        $driver = Personnel::create([
+            'first_name' => 'Dan',
+            'last_name' => 'Driver',
+            'role' => 'driver',
+            'default_trip_fee' => 1000,
+            'status' => 'active',
+        ]);
+        $order1 = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $driver->id,
+            'ordered_at' => '2026-12-27',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order1->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 2,
+            'unit_price' => 200,
+            'cost_price' => 80,
+        ]);
+
+        // 1. Scheduling a delivery with itemized categorized expenses
+        $this->actingAs($user)
+            ->post('/deliveries', [
+                'delivery_date' => '2026-12-28',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 1000,
+                'status' => 'scheduled',
+                'order_ids' => [$order1->id],
+                'expenses' => [
+                    ['expense_category_id' => $fuel->id, 'amount' => 350, 'description' => 'Gas'],
+                    ['expense_category_id' => $food->id, 'amount' => 150, 'description' => 'Lunch'],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $delivery = Delivery::firstOrFail();
+        $this->assertEquals(500.0, (float) $delivery->other_expenses);
+        $this->assertSame(2, $delivery->expenses()->count());
+        $this->assertDatabaseHas('expenses', [
+            'delivery_id' => $delivery->id,
+            'expense_category_id' => $fuel->id,
+            'amount' => 350,
+            'description' => 'Gas',
+        ]);
+
+        // 2. Completing a scheduled delivery syncs updated itemized expenses without duplicating
+        $this->actingAs($user)
+            ->post("/deliveries/{$delivery->id}/complete", [
+                'delivery_date' => '2026-12-28',
+                'driver_fee' => 1000,
+                'expenses' => [
+                    ['expense_category_id' => $fuel->id, 'amount' => 400, 'description' => 'Full gas'],
+                    ['expense_category_id' => $toll->id, 'amount' => 80, 'description' => 'Bridge toll'],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $delivery->refresh();
+        $this->assertEquals(480.0, (float) $delivery->other_expenses);
+        $this->assertSame(2, $delivery->expenses()->count());
+        $this->assertDatabaseHas('expenses', [
+            'delivery_id' => $delivery->id,
+            'expense_category_id' => $toll->id,
+            'amount' => 80,
+            'description' => 'Bridge toll',
+        ]);
+        $this->assertDatabaseMissing('expenses', [
+            'delivery_id' => $delivery->id,
+            'expense_category_id' => $food->id,
+        ]);
+
+        // 3. Single-order Mark Delivered saves categorized expenses
+        $order2 = Order::create([
+            'customer_id' => $customer->id,
+            'personnel_id' => $driver->id,
+            'ordered_at' => '2026-12-27',
+            'status' => 'waiting_delivery',
+            'price_type' => 'retail',
+        ]);
+        $order2->items()->create([
+            'plant_id' => $plant->id,
+            'quantity' => 1,
+            'unit_price' => 200,
+            'cost_price' => 80,
+        ]);
+
+        $this->actingAs($user)
+            ->patch("/orders/{$order2->id}/status", [
+                'status' => 'delivered',
+                'record_delivery' => true,
+                'delivery_date' => '2026-12-28',
+                'area' => 'Albay',
+                'personnel_id' => $driver->id,
+                'driver_fee' => 200,
+                'expenses' => [
+                    ['expense_category_id' => $fuel->id, 'amount' => 120, 'description' => 'Short trip fuel'],
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        $order2->refresh();
+        $singleTrip = Delivery::findOrFail($order2->delivery_id);
+        $this->assertEquals(120.0, (float) $singleTrip->other_expenses);
+        $this->assertSame(1, $singleTrip->expenses()->count());
+        $this->assertDatabaseHas('expenses', [
+            'delivery_id' => $singleTrip->id,
+            'expense_category_id' => $fuel->id,
+            'amount' => 120,
+            'description' => 'Short trip fuel',
+        ]);
+    }
 }
