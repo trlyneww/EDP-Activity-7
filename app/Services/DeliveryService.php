@@ -1062,6 +1062,7 @@ class DeliveryService
                             'plant_name' => $di->plant?->name ?? "Plant #{$pid}",
                             'qty' => 0,
                             'order_quantities' => [],
+                            'order_slices' => [],
                             'net_revenue' => 0.0,
                             'total_cost' => 0.0,
                             'own_fallback_cost' => (float) ($di->plant?->cost_price ?? $uCost),
@@ -1069,6 +1070,10 @@ class DeliveryService
                     }
                     $plantMap[$pid]['qty'] += $qty;
                     $plantMap[$pid]['order_quantities'][] = $qty;
+                    $plantMap[$pid]['order_slices'][] = [
+                        'qty' => $qty,
+                        'net_revenue' => $lineNet,
+                    ];
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
                 }
@@ -1108,6 +1113,7 @@ class DeliveryService
                             'plant_name' => $item->plant?->name ?? "Plant #{$pid}",
                             'qty' => 0,
                             'order_quantities' => [],
+                            'order_slices' => [],
                             'net_revenue' => 0.0,
                             'total_cost' => 0.0,
                             'own_fallback_cost' => (float) ($item->plant?->cost_price ?? $uCost),
@@ -1115,6 +1121,10 @@ class DeliveryService
                     }
                     $plantMap[$pid]['qty'] += $qty;
                     $plantMap[$pid]['order_quantities'][] = $qty;
+                    $plantMap[$pid]['order_slices'][] = [
+                        'qty' => $qty,
+                        'net_revenue' => $lineNet,
+                    ];
                     $plantMap[$pid]['net_revenue'] += $lineNet;
                     $plantMap[$pid]['total_cost'] += $uCost * $qty;
                 }
@@ -1213,30 +1223,40 @@ class DeliveryService
                 ];
             }
 
-            $qtyQueue = $pData['order_quantities'];
+            $sliceQueue = $pData['order_slices'];
             $allocatedRev = 0.0;
             $sliceCount = count($slices);
             foreach ($slices as $idx => $slice) {
                 $isLast = $idx === ($sliceCount - 1);
-                $rev = $isLast
-                    ? round($totalNetRev - $allocatedRev, 2)
-                    : round($totalNetRev * ($slice['qty'] / $totalQty), 2);
-                $allocatedRev += $rev;
 
                 $need = (int) $slice['qty'];
                 $sliceSubqtys = [];
-                while ($need > 0 && $qtyQueue !== []) {
-                    $take = min($need, $qtyQueue[0]);
+                $sliceRev = 0.0;
+                while ($need > 0 && $sliceQueue !== []) {
+                    $headQty = (int) $sliceQueue[0]['qty'];
+                    $headRev = (float) $sliceQueue[0]['net_revenue'];
+                    $take = min($need, $headQty);
                     $sliceSubqtys[] = $take;
                     $need -= $take;
-                    $qtyQueue[0] -= $take;
-                    if ($qtyQueue[0] <= 0) {
-                        array_shift($qtyQueue);
+
+                    if ($take >= $headQty) {
+                        $sliceRev += $headRev;
+                        array_shift($sliceQueue);
+                    } else {
+                        $takenRev = round($headRev * ($take / $headQty), 2);
+                        $sliceRev += $takenRev;
+                        $sliceQueue[0]['qty'] = $headQty - $take;
+                        $sliceQueue[0]['net_revenue'] = $headRev - $takenRev;
                     }
                 }
                 if ($need > 0) {
                     $sliceSubqtys[] = $need;
                 }
+
+                $rev = $isLast
+                    ? round($totalNetRev - $allocatedRev, 2)
+                    : round($sliceRev, 2);
+                $allocatedRev += $rev;
 
                 $cost = round((float) $slice['total_cost'], 2);
                 $subProfit = round($rev - $cost, 2);

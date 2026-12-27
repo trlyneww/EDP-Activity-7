@@ -398,5 +398,86 @@ class Dec26Dec27SalesAndStockResetMigrationTest extends TestCase
         // Stock counts stay at Dec 27 physical count (Paminta remains 8, total 268)
         $this->assertSame(8, (int) $plants['Paminta']->fresh()->stock_quantity);
         $this->assertSame(268, (int) Plant::sum('stock_quantity'));
+
+        // Run 000007 (Dec 26 selling price updates + Rambutan sourcing Mama -> Ate BB) TWICE
+        $dec26Reconcile = require database_path('migrations/2026_12_27_000007_reconcile_dec26_trip_prices_and_rambutan_source.php');
+        $dec26Reconcile->up();
+        $dec26Reconcile->up();
+
+        $reconciledTrips = app(DeliveryService::class)->listDeliveries();
+        $reconciledDec26 = collect($reconciledTrips)->firstWhere('delivery_date', '2026-12-26');
+        $this->assertEqualsWithDelta(14800.00, (float) $reconciledDec26['total_revenue'], 0.01);
+        $this->assertEqualsWithDelta(14800.00, (float) $reconciledDec26['revenue_sheet_totals']['total_sales'], 0.01);
+        $this->assertEqualsWithDelta(7190.00, (float) $reconciledDec26['revenue_sheet_totals']['total_capital'], 0.01);
+        $this->assertEqualsWithDelta(7610.00, (float) $reconciledDec26['revenue_sheet_totals']['total_subprofit'], 0.01);
+        $this->assertEqualsWithDelta(2547.00, (float) $reconciledDec26['total_profit'], 0.01);
+
+        $sheetRows = collect($reconciledDec26['revenue_sheet']);
+        $findRow = fn (string $plantName, string $sourceName) => $sheetRows
+            ->first(fn (array $r) => $r['plant_name'] === $plantName && $r['source_name'] === $sourceName);
+
+        $avocadoRow = $findRow('Avocado Cardinal', 'Ate BB');
+        $this->assertEqualsWithDelta(300.00, (float) $avocadoRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(1500.00, (float) $avocadoRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(700.00, (float) $avocadoRow['sub_profit'], 0.01);
+
+        $chicoRow = $findRow('Chico', 'Ate BB');
+        $this->assertEqualsWithDelta(200.00, (float) $chicoRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(400.00, (float) $chicoRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(160.00, (float) $chicoRow['sub_profit'], 0.01);
+
+        $chicoXlRow = $findRow('Chico XL', 'Own Nursery');
+        $this->assertEqualsWithDelta(350.00, (float) $chicoXlRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(700.00, (float) $chicoXlRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(510.00, (float) $chicoXlRow['sub_profit'], 0.01);
+
+        $eviarcRow = $findRow('Eviarc Langka', 'Ate BB');
+        $this->assertEqualsWithDelta(350.00, (float) $eviarcRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(700.00, (float) $eviarcRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(200.00, (float) $eviarcRow['sub_profit'], 0.01);
+
+        $kingMangoRow = $findRow('King Mango', 'Ate BB');
+        $this->assertEqualsWithDelta(350.00, (float) $kingMangoRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(1400.00, (float) $kingMangoRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(680.00, (float) $kingMangoRow['sub_profit'], 0.01);
+
+        $rambutanOwnRow = $findRow('Rambutan', 'Own Nursery');
+        $this->assertSame(2, (int) $rambutanOwnRow['qty']);
+        $this->assertEqualsWithDelta(170.00, (float) $rambutanOwnRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(340.00, (float) $rambutanOwnRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(220.00, (float) $rambutanOwnRow['sub_profit'], 0.01);
+
+        $rambutanAteBbRow = $findRow('Rambutan', 'Ate BB');
+        $this->assertSame(3, (int) $rambutanAteBbRow['qty']);
+        $this->assertEqualsWithDelta(200.00, (float) $rambutanAteBbRow['avg_unit_price'], 0.01);
+        $this->assertEqualsWithDelta(600.00, (float) $rambutanAteBbRow['revenue'], 0.01);
+        $this->assertEqualsWithDelta(300.00, (float) $rambutanAteBbRow['sub_profit'], 0.01);
+        $this->assertNull($findRow('Rambutan', 'Mama'));
+
+        $subtotals = collect($reconciledDec26['source_subtotals'])->keyBy('source_name');
+        $this->assertSame(23, (int) $subtotals['Own Nursery']['qty']);
+        $this->assertEqualsWithDelta(1580.00, (float) $subtotals['Own Nursery']['cost'], 0.01);
+        $this->assertEqualsWithDelta(4840.00, (float) $subtotals['Own Nursery']['revenue'], 0.01);
+        $this->assertEqualsWithDelta(3260.00, (float) $subtotals['Own Nursery']['sub_profit'], 0.01);
+
+        $this->assertSame(40, (int) $subtotals['Ate BB']['qty']);
+        $this->assertEqualsWithDelta(4750.00, (float) $subtotals['Ate BB']['cost'], 0.01);
+        $this->assertEqualsWithDelta(8350.00, (float) $subtotals['Ate BB']['revenue'], 0.01);
+        $this->assertEqualsWithDelta(3600.00, (float) $subtotals['Ate BB']['sub_profit'], 0.01);
+
+        $this->assertSame(19, (int) $subtotals['Mama']['qty']);
+        $this->assertEqualsWithDelta(860.00, (float) $subtotals['Mama']['cost'], 0.01);
+        $this->assertEqualsWithDelta(1610.00, (float) $subtotals['Mama']['revenue'], 0.01);
+        $this->assertEqualsWithDelta(750.00, (float) $subtotals['Mama']['sub_profit'], 0.01);
+
+        // Updated commissions on Dec 26 orders
+        $this->assertEqualsWithDelta(85.00, (float) $dekxOrder->fresh()->commission_amount, 0.01);
+        $this->assertEqualsWithDelta(218.20, (float) $magnoliaOrder->fresh()->commission_amount, 0.01);
+        $this->assertEqualsWithDelta(167.00, (float) $gerryOrder->fresh()->commission_amount, 0.01);
+        $this->assertEqualsWithDelta(121.00, (float) $papachitOrder->fresh()->commission_amount, 0.01);
+        $this->assertEqualsWithDelta(169.80, (float) $erksOrder->fresh()->commission_amount, 0.01);
+
+        // Stocks still untouched
+        $this->assertSame(268, (int) Plant::sum('stock_quantity'));
     }
 }
