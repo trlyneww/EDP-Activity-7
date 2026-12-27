@@ -256,4 +256,82 @@ class InventoryTest extends TestCase
                 ->where('plants.data.0.size', 'Medium')
             );
     }
+
+    public function test_plant_sizing_and_cleanup_data_migration_is_idempotent(): void
+    {
+        $buddedCal = Classification::create(['name' => 'Budded Calamansi']);
+        $grafted = Classification::create(['name' => 'Grafted']);
+        $seedlings = Classification::create(['name' => 'Seedlings']);
+        $cuttings = Classification::create(['name' => 'Cuttings']);
+        $seedGrown = Classification::create(['name' => 'Seed-grown']);
+        $trees = Classification::create(['name' => 'Trees']);
+        $forestTrees = Classification::create(['name' => 'Forest Trees']);
+        $soil = Classification::create(['name' => 'Soil']);
+
+        $kasoy = Plant::create(['classification_id' => $grafted->id, 'name' => 'Kasoy', 'size' => null, 'price' => 200, 'stock_quantity' => 10]);
+        $kasoyXl = Plant::create(['classification_id' => $grafted->id, 'name' => 'Kasoy XL', 'size' => null, 'price' => 250, 'stock_quantity' => 0]);
+        $macopa = Plant::create(['classification_id' => $grafted->id, 'name' => 'Macopa', 'size' => null, 'price' => 200, 'stock_quantity' => 5]);
+        $macopaXl = Plant::create(['classification_id' => $grafted->id, 'name' => 'Macopa XL', 'size' => null, 'price' => 250, 'stock_quantity' => 0]);
+        $kiat = Plant::create(['classification_id' => $grafted->id, 'name' => 'Kiat-kiat', 'size' => null, 'price' => 200, 'stock_quantity' => 3]);
+        $kiatXl = Plant::create(['classification_id' => $grafted->id, 'name' => 'Kiat-kiat XL', 'size' => null, 'price' => 250, 'stock_quantity' => 0]);
+        $santol = Plant::create(['classification_id' => $grafted->id, 'name' => 'Bangkok Santol', 'size' => null, 'price' => 250, 'stock_quantity' => 4]);
+        $santolXl = Plant::create(['classification_id' => $grafted->id, 'name' => 'Bangkok Santol XL', 'size' => null, 'price' => 250, 'stock_quantity' => 0]);
+
+        Plant::create(['classification_id' => $buddedCal->id, 'name' => 'Calamansi Small', 'size' => null, 'price' => 50, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $buddedCal->id, 'name' => 'Calamansi L Fruiting', 'size' => null, 'price' => 150, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $buddedCal->id, 'name' => 'Chico S', 'size' => null, 'price' => 50, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $seedlings->id, 'name' => 'Latexless Langka', 'size' => null, 'price' => 200, 'stock_quantity' => 1]);
+        Plant::create(['classification_id' => $seedGrown->id, 'name' => 'Kamias', 'size' => null, 'price' => 180, 'stock_quantity' => 4]);
+        Plant::create(['classification_id' => $grafted->id, 'name' => 'Siniguelas', 'size' => null, 'price' => 350, 'stock_quantity' => 1]);
+        Plant::create(['classification_id' => $grafted->id, 'name' => 'Mangosteen', 'size' => null, 'price' => 380, 'stock_quantity' => 1]);
+        Plant::create(['classification_id' => $cuttings->id, 'name' => 'Dragon Fruit', 'size' => null, 'price' => 50, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $seedlings->id, 'name' => 'Rooted Dragon Fruit', 'size' => null, 'price' => 180, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $trees->id, 'name' => 'Narra', 'size' => null, 'price' => 30, 'stock_quantity' => 0]);
+        Plant::create(['classification_id' => $soil->id, 'name' => 'Garden Soil', 'size' => null, 'price' => 200, 'stock_quantity' => 0]);
+
+        $migration = require database_path('migrations/2026_12_27_000002_apply_plant_classifications_xl_stocks_and_sizes.php');
+        $migration->up();
+        // Run a second time to verify idempotency
+        $migration->up();
+
+        $this->assertNull(Classification::where('name', 'Budded Calamansi')->first());
+        $this->assertNull(Classification::where('name', 'Seed-grown')->first());
+        $this->assertNull(Classification::where('name', 'Trees')->first());
+
+        $this->assertSame('Budded', $kiat->fresh()->classification->name);
+        $this->assertSame('Budded', $kiatXl->fresh()->classification->name);
+        $this->assertSame('Seedlings', Plant::where('name', 'Kamias')->firstOrFail()->classification->name);
+        $this->assertSame('Seedlings', Plant::where('name', 'Chico S')->firstOrFail()->classification->name);
+        $this->assertSame('Seedlings', $kasoy->fresh()->classification->name);
+        $this->assertSame('Grafted', Plant::where('name', 'Latexless Langka')->firstOrFail()->classification->name);
+        $this->assertSame('Rooted', Plant::where('name', 'Siniguelas')->firstOrFail()->classification->name);
+        $this->assertSame('Rooted', Plant::where('name', 'Rooted Dragon Fruit')->firstOrFail()->classification->name);
+        $this->assertSame('Cuttings', Plant::where('name', 'Dragon Fruit')->firstOrFail()->classification->name);
+        $this->assertSame('Forest Trees', Plant::where('name', 'Narra')->firstOrFail()->classification->name);
+
+        $this->assertSame(0, $kasoy->fresh()->stock_quantity);
+        $this->assertSame(10, $kasoyXl->fresh()->stock_quantity);
+        $this->assertSame(0, $macopa->fresh()->stock_quantity);
+        $this->assertSame(5, $macopaXl->fresh()->stock_quantity);
+        $this->assertSame(0, $kiat->fresh()->stock_quantity);
+        $this->assertSame(3, $kiatXl->fresh()->stock_quantity);
+        $this->assertSame(0, $santol->fresh()->stock_quantity);
+        $this->assertSame(4, $santolXl->fresh()->stock_quantity);
+
+        $this->assertSame('Small', Plant::where('name', 'Mangosteen')->firstOrFail()->size);
+        $this->assertSame('Small', Plant::where('name', 'Calamansi Small')->firstOrFail()->size);
+        $this->assertSame('Large', Plant::where('name', 'Calamansi L Fruiting')->firstOrFail()->size);
+        $this->assertSame('XL', Plant::where('name', 'Siniguelas')->firstOrFail()->size);
+        $this->assertSame('XL', $kasoyXl->fresh()->size);
+        $this->assertSame('Medium', Plant::where('name', 'Kamias')->firstOrFail()->size);
+        $this->assertNull(Plant::where('name', 'Garden Soil')->firstOrFail()->size);
+
+        $this->assertSame(1, Plant::where('name', 'Avocado Lagkitan')->count());
+        $this->assertSame('Medium', Plant::where('name', 'Avocado Lagkitan')->firstOrFail()->size);
+        $this->assertSame(0, Plant::where('name', 'Avocado Lagkitan')->firstOrFail()->stock_quantity);
+        $this->assertSame(1, Plant::where('name', 'Rambutan XL')->count());
+        $this->assertSame('XL', Plant::where('name', 'Rambutan XL')->firstOrFail()->size);
+        $this->assertSame(0, Plant::where('name', 'Rambutan XL')->firstOrFail()->stock_quantity);
+        $this->assertSame($forestTrees->id, Plant::where('name', 'Narra')->firstOrFail()->classification_id);
+    }
 }
