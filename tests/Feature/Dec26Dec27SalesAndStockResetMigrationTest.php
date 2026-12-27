@@ -370,5 +370,33 @@ class Dec26Dec27SalesAndStockResetMigrationTest extends TestCase
 
         $dashboard = app(DashboardService::class)->getAnalytics('delivered');
         $this->assertEqualsWithDelta(27070.00, (float) $dashboard['kpis']['net_revenue'], 0.01);
+
+        // Run 000006 (add 5 x Paminta @ 100 to Jason Oraa Dec 27 delivery) TWICE to verify idempotency
+        $pamintaMigration = require database_path('migrations/2026_12_27_000006_add_paminta_to_jason_oraa_dec27_delivery.php');
+        $pamintaMigration->up();
+        $pamintaMigration->up();
+
+        $jasonOrder->refresh();
+        $this->assertCount(4, $jasonOrder->items);
+        $pamintaItem = $jasonOrder->items()->where('plant_id', $plants['Paminta']->id)->firstOrFail();
+        $this->assertSame(5, (int) $pamintaItem->quantity);
+        $this->assertSame(5, (int) $pamintaItem->delivered_quantity);
+        $this->assertEqualsWithDelta(100.00, (float) $pamintaItem->unit_price, 0.01);
+        $this->assertEqualsWithDelta(60.00, (float) $pamintaItem->cost_price, 0.01);
+        $this->assertFalse((bool) $pamintaItem->is_freebie);
+        $this->assertEqualsWithDelta(640.50, (float) $jasonOrder->commission_amount, 0.01);
+
+        $dec27Items = DeliveryOrderItem::where('delivery_id', $dec27->id)->get();
+        $this->assertSame(59, (int) $dec27Items->sum('quantity'));
+        $this->assertEqualsWithDelta(11100.00, (float) $dec27Items->sum(fn ($di) => (float) $di->unit_price * (int) $di->quantity), 0.01);
+
+        $updatedTrips = app(DeliveryService::class)->listDeliveries();
+        $updatedDec27Trip = collect($updatedTrips)->firstWhere('delivery_date', '2026-12-27');
+        $this->assertEqualsWithDelta(11100.00, (float) $updatedDec27Trip['total_revenue'], 0.01);
+        $this->assertSame(59, (int) $updatedDec27Trip['total_plants']);
+
+        // Stock counts stay at Dec 27 physical count (Paminta remains 8, total 268)
+        $this->assertSame(8, (int) $plants['Paminta']->fresh()->stock_quantity);
+        $this->assertSame(268, (int) Plant::sum('stock_quantity'));
     }
 }
